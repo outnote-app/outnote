@@ -76,13 +76,22 @@ export const NoteList: React.FC<NoteListProps> = ({
       <button
         key={n.id}
         onClick={() => onSelectNote(n.id)}
-        className="group w-full rounded-xl px-3 py-2.5 text-left transition-all"
+        className={`group relative w-full rounded-xl px-3 py-2.5 text-left transition-all ${
+          active ? "" : "hover:bg-[var(--bg-hover)]"
+        }`}
         style={{
           paddingLeft: isChild ? 26 : 12,
-          background: active ? "var(--bg-list-active)" : "transparent",
+          background: active ? "var(--bg-list-active)" : undefined,
           boxShadow: active ? "var(--shadow-card)" : "none",
         }}
       >
+        {active && (
+          <span
+            aria-hidden="true"
+            className="absolute left-0 top-2.5 bottom-2.5 w-[2.5px] rounded-full"
+            style={{ background: "var(--accent)" }}
+          />
+        )}
         <div className="flex items-center gap-1.5">
           {hasChildren && (
             <span

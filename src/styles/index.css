@@ -287,7 +287,10 @@ body,
 }
 
 .outnote-editor p {
-  margin: 0.68em 0;
+  margin: var(--editor-para-gap, 0.52em) 0;
+}
+.outnote-editor p:has(> br.ProseMirror-trailingBreak:only-child) {
+  margin: 0.16em 0;
 }
 
 .outnote-editor h1,
@@ -296,24 +299,31 @@ body,
 .outnote-editor h4 {
   font-weight: 700;
   letter-spacing: -0.022em;
-  line-height: 1.3;
+  line-height: 1.28;
   color: var(--text-primary);
-  margin: 1.55em 0 0.45em;
 }
 .outnote-editor h1 {
-  font-size: 1.65em;
+  font-size: 1.48em;
+  margin: var(--editor-heading-top, 1.22rem) 0 0.28em;
 }
 .outnote-editor h2 {
-  font-size: 1.32em;
-  padding-bottom: 0.2em;
-  border-bottom: 1px solid var(--border-subtle);
+  font-size: 1.25em;
+  margin: calc(var(--editor-heading-top, 1.22rem) * 0.92) 0 0.24em;
 }
 .outnote-editor h3 {
-  font-size: 1.12em;
+  font-size: 1.08em;
+  margin: calc(var(--editor-heading-top, 1.22rem) * 0.8) 0 0.2em;
 }
 .outnote-editor h4 {
-  font-size: 1em;
+  font-size: 0.98em;
+  margin: calc(var(--editor-heading-top, 1.22rem) * 0.7) 0 0.18em;
   color: var(--text-secondary);
+}
+.outnote-editor :is(h1, h2, h3, h4) + :is(h1, h2, h3, h4) {
+  margin-top: 0.45em;
+}
+.outnote-editor p:has(> br.ProseMirror-trailingBreak:only-child) + :is(h1, h2, h3, h4) {
+  margin-top: 0.35rem;
 }
 
 .outnote-editor a {
@@ -332,7 +342,7 @@ body,
   color: var(--accent);
   background: var(--bg-tag);
   border-radius: 5px;
-  padding: 0.05em 0.34em;
+  padding: 0.03em 0.32em;
   font-size: 0.92em;
   font-weight: 500;
   cursor: pointer;
@@ -344,8 +354,8 @@ body,
 
 /* Outline-compatible Callouts */
 .outnote-callout {
-  margin: 1.2em 0;
-  padding: 0.85em 1.1em;
+  margin: 0.85em 0;
+  padding: 0.72em 1em;
   border-radius: 10px;
   border-left: 3px solid var(--callout-info-border);
   background: var(--callout-info-bg);
@@ -378,16 +388,26 @@ body,
 }
 
 .outnote-editor blockquote {
-  margin: 1.1em 0;
-  padding: 0.25em 0 0.25em 1.1em;
+  margin: 0.8em 0;
+  padding: 0.2em 0 0.2em 1em;
   border-left: 3px solid var(--accent);
   color: var(--text-secondary);
+}
+.outnote-editor blockquote > *:first-child {
+  margin-top: 0;
+}
+.outnote-editor blockquote > *:last-child {
+  margin-bottom: 0;
 }
 
 .outnote-editor ul,
 .outnote-editor ol {
-  margin: 0.65em 0;
-  padding-left: 1.45em;
+  margin: 0.35em 0 0.55em;
+  padding-left: 1.35em;
+}
+.outnote-editor li > ul,
+.outnote-editor li > ol {
+  margin: 0.16em 0;
 }
 .outnote-editor ul {
   list-style: disc;
@@ -395,44 +415,71 @@ body,
 .outnote-editor ol {
   list-style: decimal;
 }
+.outnote-editor ul > li::marker {
+  color: var(--text-muted);
+}
+.outnote-editor ol > li::marker {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
 .outnote-editor li {
-  margin: 0.24em 0;
+  margin: 0.16em 0;
 }
 .outnote-editor li > p {
-  margin: 0.14em 0;
+  margin: 0.08em 0;
+}
+.outnote-editor li > p:first-child {
+  margin-top: 0;
+}
+.outnote-editor li > p:last-child {
+  margin-bottom: 0;
 }
 
-/* Task Lists */
+/* Task Lists — mathematically locked to the active line-height box across all font sizes & spacings */
 .outnote-editor ul[data-type="taskList"] {
   list-style: none;
   padding-left: 0.1em;
+  margin: 0.35em 0 0.55em;
+}
+.outnote-editor ul[data-type="taskList"] ul[data-type="taskList"] {
+  padding-left: 1.55em;
+  margin: 0.18em 0 0.08em;
 }
 .outnote-editor ul[data-type="taskList"] li {
   display: flex;
   align-items: flex-start;
-  gap: 0.62em;
-  margin: 0.34em 0;
+  gap: 0.55em;
+  margin: 0.22em 0;
 }
 .outnote-editor ul[data-type="taskList"] li > label {
-  margin-top: 0.38em;
+  margin: 0;
+  height: calc(var(--editor-line-height, 1.65) * 1em);
   flex-shrink: 0;
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   user-select: none;
   cursor: pointer;
 }
 .outnote-editor ul[data-type="taskList"] li > label input[type="checkbox"] {
   appearance: none;
   -webkit-appearance: none;
-  width: 16px;
-  height: 16px;
+  margin: 0;
+  width: 1.02em;
+  height: 1.02em;
+  min-width: 14px;
+  min-height: 14px;
   border: 1.5px solid var(--border-strong);
-  border-radius: 4.5px;
+  border-radius: 0.28em;
   background: transparent;
   cursor: pointer;
   display: grid;
   place-content: center;
-  transition: all 120ms ease;
+  transform: translateY(-0.04em);
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.outnote-editor ul[data-type="taskList"] li > label input[type="checkbox"]:hover {
+  border-color: var(--accent);
 }
 .outnote-editor ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
   background: var(--accent);
@@ -440,11 +487,11 @@ body,
 }
 .outnote-editor ul[data-type="taskList"] li > label input[type="checkbox"]:checked::before {
   content: "";
-  width: 9px;
-  height: 5px;
-  border-left: 2px solid var(--accent-text);
-  border-bottom: 2px solid var(--accent-text);
-  transform: rotate(-45deg) translate(0.5px, -1px);
+  width: 0.56em;
+  height: 0.32em;
+  border-left: 1.8px solid var(--accent-text);
+  border-bottom: 1.8px solid var(--accent-text);
+  transform: rotate(-45deg) translate(0.03em, -0.06em);
 }
 .outnote-editor ul[data-type="taskList"] li[data-checked="true"] > div {
   color: var(--text-muted);
@@ -456,7 +503,13 @@ body,
   min-width: 0;
 }
 .outnote-editor ul[data-type="taskList"] li > div > p {
-  margin: 0.08em 0;
+  margin: 0.12em 0;
+}
+.outnote-editor ul[data-type="taskList"] li > div > p:first-child {
+  margin-top: 0;
+}
+.outnote-editor ul[data-type="taskList"] li > div > p:last-child {
+  margin-bottom: 0;
 }
 
 /* Inline Code & Fenced Code Blocks */
@@ -464,21 +517,23 @@ body,
   font-family: var(--font-mono);
   font-size: 0.85em;
   background: var(--bg-code);
-  padding: 0.14em 0.38em;
+  border: 1px solid var(--border-subtle);
+  padding: 0.08em 0.34em;
   border-radius: 5px;
   color: var(--text-primary);
 }
 .outnote-editor pre {
-  margin: 1.2em 0;
-  padding: 1em 1.2em;
+  margin: 0.85em 0;
+  padding: 0.85em 1.05em;
   border-radius: 10px;
   background: var(--bg-code);
   border: 1px solid var(--border-subtle);
   overflow-x: auto;
-  line-height: 1.56;
+  line-height: 1.54;
 }
 .outnote-editor pre code {
   background: transparent;
+  border: none;
   padding: 0;
   border-radius: 0;
   font-size: 0.83em;
@@ -532,7 +587,7 @@ body,
 .outnote-editor table {
   border-collapse: collapse;
   width: 100%;
-  margin: 1.2em 0;
+  margin: 0.85em 0;
   font-size: 0.91em;
   overflow: hidden;
   border-radius: 8px;
@@ -541,9 +596,17 @@ body,
 .outnote-editor th,
 .outnote-editor td {
   border: 1px solid var(--border-subtle);
-  padding: 0.55em 0.85em;
+  padding: 0.45em 0.75em;
   text-align: left;
   vertical-align: top;
+}
+.outnote-editor th > p,
+.outnote-editor td > p {
+  margin: 0;
+}
+.outnote-editor th > p + p,
+.outnote-editor td > p + p {
+  margin-top: 0.35em;
 }
 .outnote-editor th {
   background: var(--bg-code);
@@ -555,7 +618,7 @@ body,
 .outnote-editor hr {
   border: none;
   border-top: 1px solid var(--border-subtle);
-  margin: 2em 0;
+  margin: 1.35em 0;
 }
 .outnote-editor img {
   max-width: 100%;
@@ -629,19 +692,19 @@ body,
   display: flex;
   align-items: flex-start;
   gap: 0.45em;
-  margin: 0.9em 0;
-  padding: 0.65em 0.9em;
+  margin: 0.75em 0;
+  padding: 0.55em 0.85em;
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-code);
 }
 .outnote-details > button {
-  margin-top: 0.22em;
+  margin: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 1.35em;
+  height: calc(var(--editor-line-height, 1.65) * 1em);
   border-radius: 5px;
   border: none;
   background: transparent;

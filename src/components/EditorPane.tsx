@@ -548,6 +548,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
   const fontSizePx = Math.max(12, Math.min(24, settings.fontSize || 15));
   const lineHeightVal = Math.max(1.3, Math.min(2.1, settings.lineHeight || 1.65));
+  const headingTop =
+    lineHeightVal <= 1.52 ? "1rem" : lineHeightVal >= 1.8 ? "1.5rem" : "1.22rem";
+  const paraGap =
+    lineHeightVal <= 1.52 ? "0.4em" : lineHeightVal >= 1.8 ? "0.66em" : "0.52em";
 
   if (!note) {
     return (
@@ -785,12 +789,14 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       {/* Pure Writing Canvas */}
       <div
         ref={scrollWrapRef}
-        className="outnote-prose-wrap relative flex-1 overflow-y-auto px-10 pt-10 pb-28"
+        className="outnote-prose-wrap relative flex-1 overflow-y-auto px-10 pt-8 pb-28"
         data-font={settings.fontFamily}
         style={
           {
             "--editor-font-size": `${fontSizePx}px`,
             "--editor-line-height": `${lineHeightVal}`,
+            "--editor-heading-top": headingTop,
+            "--editor-para-gap": paraGap,
           } as React.CSSProperties
         }
         onKeyDown={handleEditorKeyDown}
@@ -799,11 +805,18 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           <input
             value={title}
             onChange={(e) => handleTitleChange(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === "ArrowDown") {
+                e.preventDefault();
+                editor?.commands.focus("start");
+              }
+            }}
             placeholder="Untitled"
-            className="mb-4 w-full bg-transparent font-bold tracking-[-0.026em] leading-[1.2] outline-none"
+            className="mb-3 w-full bg-transparent tracking-[-0.028em] leading-[1.2] outline-none"
             style={{
               color: "var(--text-primary)",
-              fontSize: `calc(${fontSizePx}px * 1.85)`,
+              fontWeight: 750,
+              fontSize: `calc(${fontSizePx}px * 1.75)`,
               fontFamily:
                 settings.fontFamily === "serif" ? "var(--font-serif)" : "var(--font-sans)",
             }}
