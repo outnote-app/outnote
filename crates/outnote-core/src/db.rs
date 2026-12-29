@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 
 use chrono::Utc;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -12,7 +13,7 @@ use crate::models::{
 };
 
 pub struct Database {
-    conn: Connection,
+    conn: Mutex<Connection>,
 }
 
 impl Database {
@@ -22,20 +23,30 @@ impl Database {
         }
         let conn = Connection::open(path)?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        let db = Self { conn };
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
         db.init()?;
         Ok(db)
     }
 
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()?;
-        let db = Self { conn };
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
         db.init()?;
         Ok(db)
     }
 
+    fn conn(&self) -> Result<MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|e| OutNoteError::Provider(format!("database mutex poisoned: {e}")))
+    }
+
     fn init(&self) -> Result<()> {
-        self.conn.execute_batch(
+        self.conn()?.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
             PRAGMA foreign_keys = ON;
@@ -143,7 +154,7 @@ impl Database {
             last_synced_at: None,
             created_at: now,
         };
-        self.conn.execute(
+        self.conn()?.execute(
             "INSERT INTO workspaces (id, name, kind, base_url, local_path, auth_mode, last_synced_at, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
@@ -161,7 +172,8 @@ impl Database {
     }
 
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {
-        let mut stmt = self.conn.prepare(
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
             "SELECT id, name, kind, base_url, local_path, auth_mode, last_synced_at, created_at
              FROM workspaces ORDER BY created_at ASC",
         )?;
@@ -170,7 +182,7 @@ impl Database {
     }
 
     pub fn get_workspace(&self, id: &str) -> Result<Workspace> {
-        self.conn
+        self.conn()?
             .query_row(
                 "SELECT id, name, kind, base_url, local_path, auth_mode, last_synced_at, created_at
                  FROM workspaces WHERE id = ?1",
@@ -182,7 +194,7 @@ impl Database {
     }
 
     pub fn update_workspace_sync_time(&self, id: &str, synced_at: &str) -> Result<()> {
-        self.conn.execute(
+        self.conn()?.execute(
             "UPDATE workspaces SET last_synced_at = ?1 WHERE id = ?2",
             params![synced_at, id],
         )?;
@@ -190,7 +202,7 @@ impl Database {
     }
 
     pub fn update_workspace_auth_mode(&self, id: &str, auth_mode: AuthMode) -> Result<()> {
-        self.conn.execute(
+        self.conn()?.execute(
             "UPDATE workspaces SET auth_mode = ?1 WHERE id = ?2",
             params![auth_mode.as_str(), id],
         )?;
@@ -198,19 +210,16 @@ impl Database {
     }
 
     pub fn delete_workspace(&self, id: &str) -> Result<()> {
+        let conn = self.conn()?;
         let note_ids: Vec<String> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id FROM notes WHERE workspace_id = ?1")?;
+            let mut stmt = conn.prepare("SELECT id FROM notes WHERE workspace_id = ?1")?;
             let rows = stmt.query_map(params![id], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
         for note_id in note_ids {
-            self.conn
-                .execute("DELETE FROM notes_fts WHERE note_id = ?1", params![note_id])?;
+            conn.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![note_id])?;
         }
-        self.conn
-            .execute("DELETE FROM workspaces WHERE id = ?1", params![id])?;
+        conn.execute("DELETE FROM workspaces WHERE id = ?1", params![id])?;
         Ok(())
     }
 
@@ -227,26 +236,25 @@ impl Database {
         color: Option<&str>,
         sort_order: i64,
     ) -> Result<Collection> {
+        let conn = self.conn()?;
         let existing_id: Option<String> = if let Some(rid) = remote_id {
-            self.conn
-                .query_row(
-                    "SELECT id FROM collections WHERE workspace_id = ?1 AND remote_id = ?2",
-                    params![workspace_id, rid],
-                    |r| r.get(0),
-                )
-                .optional()?
+            conn.query_row(
+                "SELECT id FROM collections WHERE workspace_id = ?1 AND remote_id = ?2",
+                params![workspace_id, rid],
+                |r| r.get(0),
+            )
+            .optional()?
         } else {
-            self.conn
-                .query_row(
-                    "SELECT id FROM collections WHERE workspace_id = ?1 AND remote_id IS NULL AND name = ?2",
-                    params![workspace_id, name],
-                    |r| r.get(0),
-                )
-                .optional()?
+            conn.query_row(
+                "SELECT id FROM collections WHERE workspace_id = ?1 AND remote_id IS NULL AND name = ?2",
+                params![workspace_id, name],
+                |r| r.get(0),
+            )
+            .optional()?
         };
 
         let id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-        self.conn.execute(
+        conn.execute(
             "INSERT INTO collections (id, workspace_id, remote_id, name, description, icon, color, sort_order)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
@@ -279,7 +287,8 @@ impl Database {
     }
 
     pub fn list_collections(&self, workspace_id: &str) -> Result<Vec<Collection>> {
-        let mut stmt = self.conn.prepare(
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
             "SELECT id, workspace_id, remote_id, name, description, icon, color, sort_order
              FROM collections WHERE workspace_id = ?1 ORDER BY sort_order ASC, name ASC",
         )?;
@@ -293,7 +302,7 @@ impl Database {
         remote_id: &str,
     ) -> Result<Option<Collection>> {
         Ok(self
-            .conn
+            .conn()?
             .query_row(
                 "SELECT id, workspace_id, remote_id, name, description, icon, color, sort_order
                  FROM collections WHERE workspace_id = ?1 AND remote_id = ?2",
@@ -319,28 +328,31 @@ impl Database {
         let tags = extract_tags(content_md);
         let excerpt = generate_excerpt_for_title(content_md, Some(title), 160);
 
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO notes (
-                id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
-                title, content_md, excerpt, pinned, is_draft, remote_revision, remote_updated_at,
-                local_dirty, conflict_remote_md, conflict_remote_title, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, 0, ?8, 0, NULL, 1, NULL, NULL, ?9, ?10)",
-            params![
-                id,
-                workspace_id,
-                collection_id,
-                parent_note_id,
-                title,
-                content_md,
-                excerpt,
-                is_draft as i32,
-                now,
-                now
-            ],
-        )?;
-        sync_note_indexes(&tx, &id, workspace_id, title, content_md, &tags)?;
-        tx.commit()?;
+        {
+            let conn = self.conn()?;
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO notes (
+                    id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
+                    title, content_md, excerpt, pinned, is_draft, remote_revision, remote_updated_at,
+                    local_dirty, conflict_remote_md, conflict_remote_title, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, ?6, ?7, 0, ?8, 0, NULL, 1, NULL, NULL, ?9, ?10)",
+                params![
+                    id,
+                    workspace_id,
+                    collection_id,
+                    parent_note_id,
+                    title,
+                    content_md,
+                    excerpt,
+                    is_draft as i32,
+                    now,
+                    now
+                ],
+            )?;
+            sync_note_indexes(&tx, &id, workspace_id, title, content_md, &tags)?;
+            tx.commit()?;
+        }
 
         self.get_note(&id)
     }
@@ -361,61 +373,64 @@ impl Database {
         created_at: Option<&str>,
     ) -> Result<Note> {
         let now = Utc::now().to_rfc3339();
-        let existing_id: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT id FROM notes WHERE workspace_id = ?1 AND remote_id = ?2",
-                params![workspace_id, remote_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-
-        let id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-        let created = created_at.unwrap_or(&now);
-        let updated = remote_updated_at.unwrap_or(&now);
         let tags = extract_tags(content_md);
         let excerpt = generate_excerpt_for_title(content_md, Some(title), 160);
+        let created = created_at.unwrap_or(&now);
+        let updated = remote_updated_at.unwrap_or(&now);
 
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "INSERT INTO notes (
-                id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
-                title, content_md, excerpt, pinned, is_draft, remote_revision, remote_updated_at,
-                local_dirty, conflict_remote_md, conflict_remote_title, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?12, 0, NULL, NULL, ?13, ?14)
-             ON CONFLICT(id) DO UPDATE SET
-                collection_id = excluded.collection_id,
-                parent_note_id = excluded.parent_note_id,
-                remote_url_id = excluded.remote_url_id,
-                title = excluded.title,
-                content_md = excluded.content_md,
-                excerpt = excluded.excerpt,
-                is_draft = excluded.is_draft,
-                remote_revision = excluded.remote_revision,
-                remote_updated_at = excluded.remote_updated_at,
-                local_dirty = 0,
-                conflict_remote_md = NULL,
-                conflict_remote_title = NULL,
-                updated_at = excluded.updated_at",
-            params![
-                id,
-                workspace_id,
-                collection_id,
-                parent_note_id,
-                remote_id,
-                remote_url_id,
-                title,
-                content_md,
-                excerpt,
-                is_draft as i32,
-                remote_revision,
-                remote_updated_at,
-                created,
-                updated
-            ],
-        )?;
-        sync_note_indexes(&tx, &id, workspace_id, title, content_md, &tags)?;
-        tx.commit()?;
+        let id = {
+            let conn = self.conn()?;
+            let existing_id: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM notes WHERE workspace_id = ?1 AND remote_id = ?2",
+                    params![workspace_id, remote_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+
+            let id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO notes (
+                    id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
+                    title, content_md, excerpt, pinned, is_draft, remote_revision, remote_updated_at,
+                    local_dirty, conflict_remote_md, conflict_remote_title, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?12, 0, NULL, NULL, ?13, ?14)
+                 ON CONFLICT(id) DO UPDATE SET
+                    collection_id = excluded.collection_id,
+                    parent_note_id = excluded.parent_note_id,
+                    remote_url_id = excluded.remote_url_id,
+                    title = excluded.title,
+                    content_md = excluded.content_md,
+                    excerpt = excluded.excerpt,
+                    is_draft = excluded.is_draft,
+                    remote_revision = excluded.remote_revision,
+                    remote_updated_at = excluded.remote_updated_at,
+                    local_dirty = 0,
+                    conflict_remote_md = NULL,
+                    conflict_remote_title = NULL,
+                    updated_at = excluded.updated_at",
+                params![
+                    id,
+                    workspace_id,
+                    collection_id,
+                    parent_note_id,
+                    remote_id,
+                    remote_url_id,
+                    title,
+                    content_md,
+                    excerpt,
+                    is_draft as i32,
+                    remote_revision,
+                    remote_updated_at,
+                    created,
+                    updated
+                ],
+            )?;
+            sync_note_indexes(&tx, &id, workspace_id, title, content_md, &tags)?;
+            tx.commit()?;
+            id
+        };
 
         self.get_note(&id)
     }
@@ -426,14 +441,17 @@ impl Database {
         let tags = extract_tags(content_md);
         let excerpt = generate_excerpt_for_title(content_md, Some(title), 160);
 
-        let tx = self.conn.unchecked_transaction()?;
-        tx.execute(
-            "UPDATE notes SET title = ?1, content_md = ?2, excerpt = ?3, local_dirty = 1, updated_at = ?4
-             WHERE id = ?5",
-            params![title, content_md, excerpt, now, id],
-        )?;
-        sync_note_indexes(&tx, id, &existing.workspace_id, title, content_md, &tags)?;
-        tx.commit()?;
+        {
+            let conn = self.conn()?;
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE notes SET title = ?1, content_md = ?2, excerpt = ?3, local_dirty = 1, updated_at = ?4
+                 WHERE id = ?5",
+                params![title, content_md, excerpt, now, id],
+            )?;
+            sync_note_indexes(&tx, id, &existing.workspace_id, title, content_md, &tags)?;
+            tx.commit()?;
+        }
 
         self.get_note(id)
     }
@@ -446,7 +464,7 @@ impl Database {
         remote_revision: i64,
         remote_updated_at: Option<&str>,
     ) -> Result<Note> {
-        self.conn.execute(
+        self.conn()?.execute(
             "UPDATE notes SET
                 remote_id = ?1,
                 remote_url_id = COALESCE(?2, remote_url_id),
@@ -468,7 +486,7 @@ impl Database {
     }
 
     pub fn set_note_conflict(&self, id: &str, remote_title: &str, remote_md: &str) -> Result<Note> {
-        self.conn.execute(
+        self.conn()?.execute(
             "UPDATE notes SET conflict_remote_title = ?1, conflict_remote_md = ?2 WHERE id = ?3",
             params![remote_title, remote_md, id],
         )?;
@@ -503,7 +521,7 @@ impl Database {
         let note = self.get_note(note_id)?;
         match resolution {
             ConflictResolution::KeepMine => {
-                self.conn.execute(
+                self.conn()?.execute(
                     "UPDATE notes SET
                         remote_revision = COALESCE(?1, remote_revision),
                         remote_updated_at = COALESCE(?2, remote_updated_at),
@@ -529,38 +547,41 @@ impl Database {
                 let now = Utc::now().to_rfc3339();
                 let updated = new_remote_updated_at.unwrap_or(&now);
 
-                let tx = self.conn.unchecked_transaction()?;
-                tx.execute(
-                    "UPDATE notes SET
-                        title = ?1,
-                        content_md = ?2,
-                        excerpt = ?3,
-                        remote_revision = COALESCE(?4, remote_revision),
-                        remote_updated_at = COALESCE(?5, remote_updated_at),
-                        local_dirty = 0,
-                        conflict_remote_md = NULL,
-                        conflict_remote_title = NULL,
-                        updated_at = ?6
-                     WHERE id = ?7",
-                    params![
-                        remote_title,
-                        remote_md,
-                        excerpt,
-                        new_remote_revision,
-                        new_remote_updated_at,
-                        updated,
-                        note_id
-                    ],
-                )?;
-                sync_note_indexes(
-                    &tx,
-                    note_id,
-                    &note.workspace_id,
-                    &remote_title,
-                    &remote_md,
-                    &tags,
-                )?;
-                tx.commit()?;
+                {
+                    let conn = self.conn()?;
+                    let tx = conn.unchecked_transaction()?;
+                    tx.execute(
+                        "UPDATE notes SET
+                            title = ?1,
+                            content_md = ?2,
+                            excerpt = ?3,
+                            remote_revision = COALESCE(?4, remote_revision),
+                            remote_updated_at = COALESCE(?5, remote_updated_at),
+                            local_dirty = 0,
+                            conflict_remote_md = NULL,
+                            conflict_remote_title = NULL,
+                            updated_at = ?6
+                         WHERE id = ?7",
+                        params![
+                            remote_title,
+                            remote_md,
+                            excerpt,
+                            new_remote_revision,
+                            new_remote_updated_at,
+                            updated,
+                            note_id
+                        ],
+                    )?;
+                    sync_note_indexes(
+                        &tx,
+                        note_id,
+                        &note.workspace_id,
+                        &remote_title,
+                        &remote_md,
+                        &tags,
+                    )?;
+                    tx.commit()?;
+                }
                 self.get_note(note_id)
             }
             ConflictResolution::SaveCopy => {
@@ -586,7 +607,7 @@ impl Database {
     }
 
     pub fn set_note_pinned(&self, id: &str, pinned: bool) -> Result<Note> {
-        self.conn.execute(
+        self.conn()?.execute(
             "UPDATE notes SET pinned = ?1 WHERE id = ?2",
             params![pinned as i32, id],
         )?;
@@ -594,7 +615,8 @@ impl Database {
     }
 
     pub fn delete_note(&self, id: &str) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let conn = self.conn()?;
+        let tx = conn.unchecked_transaction()?;
         tx.execute("DELETE FROM notes_fts WHERE note_id = ?1", params![id])?;
         tx.execute("DELETE FROM note_tags WHERE note_id = ?1", params![id])?;
         tx.execute("DELETE FROM notes WHERE id = ?1", params![id])?;
@@ -603,8 +625,8 @@ impl Database {
     }
 
     pub fn get_note(&self, id: &str) -> Result<Note> {
-        let mut note = self
-            .conn
+        let conn = self.conn()?;
+        let mut note = conn
             .query_row(
                 "SELECT id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
                         title, content_md, excerpt, pinned, is_draft, remote_revision,
@@ -616,7 +638,7 @@ impl Database {
             )
             .optional()?
             .ok_or_else(|| OutNoteError::NotFound(format!("note {id}")))?;
-        note.tags = self.get_note_tags(id)?;
+        note.tags = get_note_tags_with(&conn, id)?;
         Ok(note)
     }
 
@@ -626,7 +648,7 @@ impl Database {
         remote_id: &str,
     ) -> Result<Option<Note>> {
         let id: Option<String> = self
-            .conn
+            .conn()?
             .query_row(
                 "SELECT id FROM notes WHERE workspace_id = ?1 AND remote_id = ?2",
                 params![workspace_id, remote_id],
@@ -641,9 +663,9 @@ impl Database {
 
     pub fn list_dirty_notes(&self, workspace_id: &str) -> Result<Vec<Note>> {
         let ids: Vec<String> = {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id FROM notes WHERE workspace_id = ?1 AND local_dirty = 1")?;
+            let conn = self.conn()?;
+            let mut stmt =
+                conn.prepare("SELECT id FROM notes WHERE workspace_id = ?1 AND local_dirty = 1")?;
             let rows = stmt.query_map(params![workspace_id], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
         };
@@ -726,7 +748,8 @@ impl Database {
         sql.push_str(order);
 
         let params_refs: Vec<&dyn rusqlite::ToSql> = bind_vals.iter().map(|b| b.as_ref()).collect();
-        let mut stmt = self.conn.prepare(&sql)?;
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(&sql)?;
         let mut summaries = stmt
             .query_map(params_refs.as_slice(), |r| {
                 Ok(NoteSummary {
@@ -751,7 +774,7 @@ impl Database {
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
         for s in &mut summaries {
-            s.tags = self.get_note_tags(&s.id)?;
+            s.tags = get_note_tags_with(&conn, &s.id)?;
         }
         Ok(summaries)
     }
@@ -766,9 +789,10 @@ impl Database {
             return Ok(Vec::new());
         };
         let lim = limit.clamp(1, 200) as i64;
+        let conn = self.conn()?;
 
         if let Some(ws) = workspace_id.filter(|s| !s.is_empty()) {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = conn.prepare(
                 "SELECT n.id, n.workspace_id, n.collection_id, n.title,
                         snippet(notes_fts, 3, '<mark>', '</mark>', '…', 20),
                         n.updated_at, bm25(notes_fts, 0.0, 0.0, 10.0, 1.0, 5.0) AS rank
@@ -781,7 +805,7 @@ impl Database {
             let rows = stmt.query_map(params![sanitized, ws, lim], row_to_search_hit)?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         } else {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = conn.prepare(
                 "SELECT n.id, n.workspace_id, n.collection_id, n.title,
                         snippet(notes_fts, 3, '<mark>', '</mark>', '…', 20),
                         n.updated_at, bm25(notes_fts, 0.0, 0.0, 10.0, 1.0, 5.0) AS rank
@@ -797,8 +821,9 @@ impl Database {
     }
 
     pub fn list_tags(&self, workspace_id: Option<&str>) -> Result<Vec<TagCount>> {
+        let conn = self.conn()?;
         if let Some(ws) = workspace_id.filter(|s| !s.is_empty()) {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = conn.prepare(
                 "SELECT nt.tag, COUNT(*) as cnt
                  FROM note_tags nt
                  INNER JOIN notes n ON n.id = nt.note_id
@@ -814,7 +839,7 @@ impl Database {
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         } else {
-            let mut stmt = self.conn.prepare(
+            let mut stmt = conn.prepare(
                 "SELECT tag, COUNT(*) as cnt FROM note_tags GROUP BY tag ORDER BY tag ASC",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -827,18 +852,10 @@ impl Database {
         }
     }
 
-    fn get_note_tags(&self, note_id: &str) -> Result<Vec<String>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT tag FROM note_tags WHERE note_id = ?1 ORDER BY tag ASC")?;
-        let rows = stmt.query_map(params![note_id], |r| r.get(0))?;
-        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-    }
-
     // ── Attachments Cache ───────────────────────────────────────────────────
 
     pub fn put_cached_attachment(&self, item: &CachedAttachment) -> Result<()> {
-        self.conn.execute(
+        self.conn()?.execute(
             "INSERT INTO attachments_cache (cache_key, workspace_id, remote_url, local_path, content_type, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(cache_key) DO UPDATE SET
@@ -863,7 +880,7 @@ impl Database {
         remote_url: &str,
     ) -> Result<Option<CachedAttachment>> {
         Ok(self
-            .conn
+            .conn()?
             .query_row(
                 "SELECT cache_key, workspace_id, remote_url, local_path, content_type, updated_at
                  FROM attachments_cache WHERE workspace_id = ?1 AND remote_url = ?2",
@@ -886,7 +903,7 @@ impl Database {
 
     pub fn get_settings(&self) -> Result<AppSettings> {
         let raw: Option<String> = self
-            .conn
+            .conn()?
             .query_row(
                 "SELECT value FROM kv_settings WHERE key = 'app_settings'",
                 [],
@@ -901,13 +918,19 @@ impl Database {
 
     pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
         let json = serde_json::to_string(settings)?;
-        self.conn.execute(
+        self.conn()?.execute(
             "INSERT INTO kv_settings (key, value) VALUES ('app_settings', ?1)
              ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![json],
         )?;
         Ok(())
     }
+}
+
+fn get_note_tags_with(conn: &Connection, note_id: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT tag FROM note_tags WHERE note_id = ?1 ORDER BY tag ASC")?;
+    let rows = stmt.query_map(params![note_id], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 fn sync_note_indexes(

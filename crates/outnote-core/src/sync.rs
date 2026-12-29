@@ -600,4 +600,17 @@ mod tests {
         assert_eq!(accepted.content_md, "Remote v3");
         assert_eq!(accepted.remote_revision, 3);
     }
+
+    #[test]
+    fn sync_futures_and_database_are_send_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        fn assert_send_future<F: std::future::Future + Send>(_: &F) {}
+        assert_send_sync::<Database>();
+        let db = Database::open_in_memory().unwrap();
+        let provider = OutlineProvider::with_api_token("https://wiki.example", "tok").unwrap();
+        let f1 = SyncEngine::sync_workspace(&db, "ws", &provider);
+        assert_send_future(&f1);
+        let f2 = SyncEngine::resolve_conflict(&db, "n", ConflictResolution::UseRemote, &provider);
+        assert_send_future(&f2);
+    }
 }
