@@ -1230,4 +1230,14 @@ mod tests {
         assert_eq!(loaded.theme, "dark-graphite");
         assert_eq!(loaded.font_family, "serif");
     }
+
+    #[test]
+    fn partial_note_filter_deserializes_with_defaults() {
+        let filter: NoteFilter =
+            serde_json::from_value(serde_json::json!({ "sortBy": "updated" })).unwrap();
+        assert!(!filter.pinned_only);
+        assert!(!filter.drafts_only);
+        assert!(!filter.conflicts_only);
+        assert_eq!(filter.sort_by.as_deref(), Some("updated"));
+    }
 }

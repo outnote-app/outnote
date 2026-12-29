@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Folder,
@@ -45,6 +45,8 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const nameRef = useRef(name);
+  nameRef.current = name;
 
   useEffect(() => {
     if (!open) {
@@ -53,18 +55,23 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
       setSsoReady(null);
       return;
     }
+    let cancelled = false;
     let unlisten = () => {};
-    listenSsoReady((payload) => {
+    void listenSsoReady((payload) => {
       if (!payload.workspaceId) {
         setSsoWaiting(false);
         setSsoReady({ teamName: payload.teamName, userName: payload.userName });
-        if (!name.trim()) setName(payload.teamName);
+        if (!nameRef.current.trim()) setName(payload.teamName);
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) fn();
+      else unlisten = fn;
     });
-    return () => unlisten();
-  }, [open, name]);
+    return () => {
+      cancelled = true;
+      unlisten();
+    };
+  }, [open]);
 
   if (!open) return null;
 

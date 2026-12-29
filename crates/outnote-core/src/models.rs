@@ -144,7 +144,7 @@ impl From<&Note> for NoteSummary {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct NoteFilter {
     pub workspace_id: Option<String>,
     pub collection_id: Option<String>,

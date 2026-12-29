@@ -70,23 +70,47 @@ pub async fn add_outline_api_workspace(
 
     let ws = {
         let db = state.db.lock().map_err(err_str)?;
-        db.create_workspace(
-            &ws_name,
-            WorkspaceKind::Outline,
-            Some(&normalized),
-            None,
-            AuthMode::ApiToken,
-        )
-        .map_err(err_str)?
+        if let Some(existing) = db
+            .list_workspaces()
+            .map_err(err_str)?
+            .into_iter()
+            .find(|w| {
+                w.kind == WorkspaceKind::Outline
+                    && w.base_url.as_deref().map(|u| u.trim_end_matches('/'))
+                        == Some(normalized.as_str())
+            })
+        {
+            db.update_workspace_auth_mode(&existing.id, AuthMode::ApiToken)
+                .map_err(err_str)?;
+            db.get_workspace(&existing.id).map_err(err_str)?
+        } else {
+            db.create_workspace(
+                &ws_name,
+                WorkspaceKind::Outline,
+                Some(&normalized),
+                None,
+                AuthMode::ApiToken,
+            )
+            .map_err(err_str)?
+        }
     };
     state
         .secrets
         .set_secret(&ws.id, AuthMode::ApiToken, &token)?;
 
     let sync_db = state.open_sync_db()?;
-    let _ = SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
-        .await
-        .map_err(err_str)?;
+    match SyncEngine::sync_workspace(&sync_db, &ws.id, &provider).await {
+        Ok(res) if res.auth_expired => {
+            eprintln!(
+                "Outline API sync auth expired for {}: {:?}",
+                ws.id, res.message
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            eprintln!("Initial Outline API sync failed for {}: {err}", ws.id);
+        }
+    }
     let db = state.db.lock().map_err(err_str)?;
     db.get_workspace(&ws.id).map_err(err_str)
 }
@@ -113,14 +137,29 @@ pub async fn add_outline_sso_workspace(
     };
     let ws = {
         let db = state.db.lock().map_err(err_str)?;
-        db.create_workspace(
-            &ws_name,
-            WorkspaceKind::Outline,
-            Some(&normalized),
-            None,
-            AuthMode::SessionCookies,
-        )
-        .map_err(err_str)?
+        if let Some(existing) = db
+            .list_workspaces()
+            .map_err(err_str)?
+            .into_iter()
+            .find(|w| {
+                w.kind == WorkspaceKind::Outline
+                    && w.base_url.as_deref().map(|u| u.trim_end_matches('/'))
+                        == Some(normalized.as_str())
+            })
+        {
+            db.update_workspace_auth_mode(&existing.id, AuthMode::SessionCookies)
+                .map_err(err_str)?;
+            db.get_workspace(&existing.id).map_err(err_str)?
+        } else {
+            db.create_workspace(
+                &ws_name,
+                WorkspaceKind::Outline,
+                Some(&normalized),
+                None,
+                AuthMode::SessionCookies,
+            )
+            .map_err(err_str)?
+        }
     };
     state
         .secrets
@@ -128,9 +167,18 @@ pub async fn add_outline_sso_workspace(
 
     let provider = OutlineProvider::with_cookies(&normalized, pending.cookies).map_err(err_str)?;
     let sync_db = state.open_sync_db()?;
-    let _ = SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
-        .await
-        .map_err(err_str)?;
+    match SyncEngine::sync_workspace(&sync_db, &ws.id, &provider).await {
+        Ok(res) if res.auth_expired => {
+            eprintln!(
+                "Outline SSO sync auth expired for {}: {:?}",
+                ws.id, res.message
+            );
+        }
+        Ok(_) => {}
+        Err(err) => {
+            eprintln!("Initial Outline SSO sync failed for {}: {err}", ws.id);
+        }
+    }
     let db = state.db.lock().map_err(err_str)?;
     db.get_workspace(&ws.id).map_err(err_str)
 }

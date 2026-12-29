@@ -646,8 +646,18 @@ export const api = {
   },
 
   async listNotes(filter: NoteFilter): Promise<NoteSummary[]> {
-    if (isTauri) return tauriInvoke("list_notes", { filter });
-    return filterDemoNotes(filter).map(toSummary);
+    const normalizedFilter: NoteFilter = {
+      workspaceId: filter.workspaceId ?? null,
+      collectionId: filter.collectionId ?? null,
+      tag: filter.tag ?? null,
+      pinnedOnly: Boolean(filter.pinnedOnly),
+      draftsOnly: Boolean(filter.draftsOnly),
+      conflictsOnly: Boolean(filter.conflictsOnly),
+      query: filter.query ?? null,
+      sortBy: filter.sortBy ?? "updated",
+    };
+    if (isTauri) return tauriInvoke("list_notes", { filter: normalizedFilter });
+    return filterDemoNotes(normalizedFilter).map(toSummary);
   },
 
   async getNote(noteId: string): Promise<Note> {

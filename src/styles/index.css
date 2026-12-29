@@ -205,6 +205,28 @@ body,
   cursor: default;
 }
 
+/* Integrated frameless window controls (Windows / Chrome / Antigravity style) */
+.win-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 40px;
+  color: var(--text-secondary);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+.win-ctrl-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.win-ctrl-btn.win-ctrl-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
   width: 7px;

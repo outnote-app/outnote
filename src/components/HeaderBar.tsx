@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ChevronRight,
   Columns2,
@@ -8,15 +8,19 @@ import {
   FilePlus2,
   FolderInput,
   Layers,
+  Minus,
   MoreHorizontal,
   PanelLeft,
   Pin,
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Square,
   SquarePen,
   Trash2,
+  X,
 } from "lucide-react";
+import { isTauri } from "../lib/api";
 import type {
   AppSettings,
   Collection,
@@ -94,6 +98,38 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 }) => {
   const [openMenu, setOpenMenu] = useState<"appearance" | "more" | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let cancelled = false;
+    let unlisten = () => {};
+    void (async () => {
+      const { getCurrentWindow } = await import("@tauri-apps/api/window");
+      const win = getCurrentWindow();
+      const max = await win.isMaximized().catch(() => false);
+      if (!cancelled) setIsMaximized(max);
+      const fn = await win.onResized(async () => {
+        const nextMax = await win.isMaximized().catch(() => false);
+        if (!cancelled) setIsMaximized(nextMax);
+      });
+      if (cancelled) fn();
+      else unlisten = fn;
+    })();
+    return () => {
+      cancelled = true;
+      unlisten();
+    };
+  }, []);
+
+  const handleWindowAction = async (action: "min" | "max" | "close") => {
+    if (!isTauri) return;
+    const { getCurrentWindow } = await import("@tauri-apps/api/window");
+    const win = getCurrentWindow();
+    if (action === "min") await win.minimize();
+    else if (action === "max") await win.toggleMaximize();
+    else await win.close();
+  };
 
   const closeMenus = () => {
     setOpenMenu(null);
@@ -116,14 +152,35 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
   return (
     <header
-      className="relative z-30 flex h-[42px] shrink-0 items-center justify-between px-3 select-none"
+      className={`relative z-30 flex h-[40px] shrink-0 items-center justify-between select-none ${
+        isTauri ? "pl-3 pr-0" : "px-3"
+      }`}
       style={{
         background: "var(--bg-chrome)",
         borderBottom: "1px solid var(--border-subtle)",
       }}
     >
-      {/* Left: pane toggles + quiet breadcrumb */}
+      {/* Left: subtle app mark + pane toggles + quiet breadcrumb */}
       <div className="flex min-w-0 items-center gap-1">
+        <span
+          className="mr-1.5 flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[5px]"
+          style={{ background: "#2a2724" }}
+          aria-hidden="true"
+          data-tauri-drag-region
+        >
+          <span
+            className="relative flex h-[11px] w-[9px] flex-col justify-between rounded-[1.5px] p-[1.5px]"
+            style={{ background: "#faf6ee" }}
+          >
+            <span
+              className="absolute left-[1.5px] top-0 h-[4.5px] w-[1.8px] rounded-b-[1px]"
+              style={{ background: "#d44d49" }}
+            />
+            <span />
+            <span className="h-[1px] w-full rounded bg-[#8b8177]/60" />
+            <span className="h-[1px] w-[70%] rounded bg-[#d44d49]/85" />
+          </span>
+        </span>
         <button
           className="icon-btn"
           data-active={showSidebar}
@@ -169,7 +226,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         )}
       </div>
 
-      {/* Right: Antigravity-style icon toolbar */}
+      {/* Middle: frameless window drag region */}
+      <div
+        data-tauri-drag-region
+        onDoubleClick={() => void handleWindowAction("max")}
+        className="h-full min-w-[28px] flex-1"
+      />
+
+      {/* Right: Antigravity-style icon toolbar + native window controls */}
       <div className="flex items-center gap-0.5">
         <button
           className="icon-btn"
@@ -380,7 +444,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   className="mt-2.5 pt-2 text-[10.5px] flex justify-between"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.0.0</span>
+                  <span>OutNote v1.0.1</span>
                   <span>Ctrl+\ Focus</span>
                 </div>
               </div>
@@ -550,6 +614,42 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         >
           <Layers size={14} strokeWidth={1.75} />
         </button>
+
+        {isTauri && (
+          <div className="ml-2 flex items-center" style={{ borderLeft: "1px solid var(--border-subtle)" }}>
+            <button
+              type="button"
+              className="win-ctrl-btn"
+              onClick={() => void handleWindowAction("min")}
+              title="Minimize"
+              aria-label="Minimize window"
+            >
+              <Minus size={14} strokeWidth={1.6} />
+            </button>
+            <button
+              type="button"
+              className="win-ctrl-btn"
+              onClick={() => void handleWindowAction("max")}
+              title={isMaximized ? "Restore" : "Maximize"}
+              aria-label={isMaximized ? "Restore window" : "Maximize window"}
+            >
+              {isMaximized ? (
+                <Copy size={11} strokeWidth={1.6} style={{ transform: "scaleX(-1)" }} />
+              ) : (
+                <Square size={11} strokeWidth={1.6} />
+              )}
+            </button>
+            <button
+              type="button"
+              className="win-ctrl-btn win-ctrl-close"
+              onClick={() => void handleWindowAction("close")}
+              title="Close"
+              aria-label="Close window"
+            >
+              <X size={15} strokeWidth={1.6} />
+            </button>
+          </div>
+        )}
       </div>
     </header>
   );

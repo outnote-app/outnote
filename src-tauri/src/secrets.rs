@@ -33,8 +33,12 @@ impl SecretStore {
     ) -> Result<(), String> {
         let key = Self::entry_key(workspace_id, auth_mode.as_str());
         if self.set_os_keyring(&key, value).is_ok() {
+            let _ = self.delete_fallback(&key);
             return Ok(());
         }
+        // Delete any older OS keyring entry so it cannot shadow fresh fallback cookies
+        // (for example when SSO cookies exceed Windows Credential Manager's 2560-byte limit).
+        let _ = self.delete_os_keyring(&key);
         self.set_fallback(&key, value)
     }
 

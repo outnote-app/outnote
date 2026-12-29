@@ -97,54 +97,74 @@ export default function App() {
       query: string,
       sort: "updated" | "title" | "created",
     ) => {
-      const [wsList, cols, allMeta, tagList, scoped] = await Promise.all([
-        api.listWorkspaces(),
-        api.listAllCollections(),
-        api.listNotes({ sortBy: sort }),
-        api.listTags(null),
-        api.listNotes({
-          workspaceId: nextScope.kind === "collection" ? nextScope.workspaceId : null,
-          collectionId: nextScope.kind === "collection" ? nextScope.collectionId : null,
-          tag: nextScope.kind === "tag" ? nextScope.tag : null,
-          pinnedOnly: nextScope.kind === "pinned",
-          draftsOnly: nextScope.kind === "drafts",
-          conflictsOnly: nextScope.kind === "conflicts",
-          query: query.trim() || null,
-          sortBy: sort,
-        }),
-      ]);
+      const wsList = await api.listWorkspaces().catch((err) => {
+        showToast(err instanceof Error ? err.message : "Failed to load workspaces");
+        return [] as Workspace[];
+      });
       setWorkspaces(wsList);
+
+      const cols = await api.listAllCollections().catch((err) => {
+        showToast(err instanceof Error ? err.message : "Failed to load collections");
+        return [] as Collection[];
+      });
       setAllCollections(cols);
+
+      const [allMeta, tagList, scoped] = await Promise.all([
+        api.listNotes({ sortBy: sort }).catch((err) => {
+          showToast(err instanceof Error ? err.message : "Failed to load notes");
+          return [] as NoteSummary[];
+        }),
+        api.listTags(null).catch(() => [] as TagCount[]),
+        api
+          .listNotes({
+            workspaceId: nextScope.kind === "collection" ? nextScope.workspaceId : null,
+            collectionId: nextScope.kind === "collection" ? nextScope.collectionId : null,
+            tag: nextScope.kind === "tag" ? nextScope.tag : null,
+            pinnedOnly: nextScope.kind === "pinned",
+            draftsOnly: nextScope.kind === "drafts",
+            conflictsOnly: nextScope.kind === "conflicts",
+            query: query.trim() || null,
+            sortBy: sort,
+          })
+          .catch((err) => {
+            showToast(err instanceof Error ? err.message : "Failed to filter notes");
+            return [] as NoteSummary[];
+          }),
+      ]);
       setAllNotesMeta(allMeta);
       setTags(tagList);
       setVisibleNotes(scoped);
       return { wsList, scoped };
     },
-    [],
+    [showToast],
   );
 
   // Initial load — restores last note and pane layout cleanly
   useEffect(() => {
     void (async () => {
-      const loadedSettings = await api.getSettings();
-      setSettings(loadedSettings);
-      const { wsList, scoped } = await refreshData({ kind: "all" }, "", "updated");
-      if (wsList.length === 0) {
-        setWorkspacesOpen(true);
-        return;
-      }
-      const initialId =
-        loadedSettings.lastNoteId && scoped.some((n) => n.id === loadedSettings.lastNoteId)
-          ? loadedSettings.lastNoteId
-          : scoped[0]?.id;
-      if (initialId) {
-        const full = await api.getNote(initialId);
-        setActiveNote(full);
-        setExternalReloadVersion((v) => v + 1);
-        setSaveStatus(full.localDirty ? "dirty" : "saved");
+      try {
+        const loadedSettings = await api.getSettings();
+        setSettings(loadedSettings);
+        const { wsList, scoped } = await refreshData({ kind: "all" }, "", "updated");
+        if (wsList.length === 0) {
+          setWorkspacesOpen(true);
+          return;
+        }
+        const initialId =
+          loadedSettings.lastNoteId && scoped.some((n) => n.id === loadedSettings.lastNoteId)
+            ? loadedSettings.lastNoteId
+            : scoped[0]?.id;
+        if (initialId) {
+          const full = await api.getNote(initialId);
+          setActiveNote(full);
+          setExternalReloadVersion((v) => v + 1);
+          setSaveStatus(full.localDirty ? "dirty" : "saved");
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Failed to initialize OutNote");
       }
     })();
-  }, [refreshData]);
+  }, [refreshData, showToast]);
 
   // Reload list when scope/filter/sort changes
   useEffect(() => {
@@ -215,8 +235,9 @@ export default function App() {
 
   // Listen for SSO re-auth completing for an existing workspace
   useEffect(() => {
+    let cancelled = false;
     let unlisten = () => {};
-    listenSsoReady((payload) => {
+    void listenSsoReady((payload) => {
       if (payload.workspaceId) {
         setAuthExpiredWsIds((prev) => {
           const next = new Set(prev);
@@ -227,9 +248,13 @@ export default function App() {
         void handleSync(payload.workspaceId, true);
       }
     }).then((fn) => {
-      unlisten = fn;
+      if (cancelled) fn();
+      else unlisten = fn;
     });
-    return () => unlisten();
+    return () => {
+      cancelled = true;
+      unlisten();
+    };
   }, [handleSync, showToast]);
 
   const handleCreateNote = useCallback(
@@ -539,7 +564,10 @@ export default function App() {
       : null;
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden">
+    <div
+      className="flex h-screen w-screen flex-col overflow-hidden"
+      style={{ border: "1px solid var(--border-subtle)" }}
+    >
       <HeaderBar
         showSidebar={settings.showSidebar}
         showNoteList={settings.showNoteList}
