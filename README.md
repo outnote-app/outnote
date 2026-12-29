@@ -2,26 +2,27 @@
 
 A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
 
-> **OutNote v1.0.1** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux.
+> **OutNote v1.0.2** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **signed automatic updates**!
 
 ---
 
 ## Design Philosophy
 
-- **Calmer than UpNote, inspired by Bear:** Generous margins, warm editorial typography (*Paper Light*, *Warm Sepia*, *Dark Graphite*), inline `#tag` highlighting, and whisper-quiet hairlines.
-- **Modern icon-driven header bar:** Pane toggles, quick search, new note, sync, pin, appearance popover, note actions/stats, and workspace manager all sit cleanly as crisp icons in a single 42px header — leaving zero permanent toolbars or footers on the writing canvas.
+- **Calmer than UpNote, inspired by Bear:** Generous margins, warm editorial typography (*Paper Light*, *Warm Sepia*, *Dark Graphite*), inline `#tag` highlighting, global zoom (`Ctrl+-`/`+`/`0` & `Ctrl+Scroll`), adjustable text size & line spacing, typewriter mode, and optional word count pill.
+- **Signed automatic updates:** Background update checks verify releases cryptographically with Ed25519 signatures via GitHub Releases (`latest.json`) and install in one click from the top bar or Appearance menu.
+- **Modern icon-driven header bar:** Pane toggles, quick search, new note, sync, pin, appearance popover, note actions/stats, and workspace manager all sit cleanly as crisp icons in a single 40px integrated frameless titlebar.
 - **Unified navigation for Outline & local folders:** Forget workspace dropdowns and deeply nested wiki clutter. Every connected local folder and Outline collection appears cleanly in one collapsible sidebar, with Outline sub-documents tucked neatly into a calm 1-level tree.
-- **Native Outline Browser SSO:** Connect Outline deployments behind Google Cloud IAP, Cloudflare Access, Authentik, Okta, or any OIDC reverse proxy using a native WebView sign-in window — zero server changes required.
-- **Local-first speed:** Cached in **SQLite + FTS5** for instant startup, offline editing, and sub-10ms cross-workspace search via `Ctrl+K`.
+- **Native Outline Browser SSO (with automatic CSRF handling):** Connect Outline deployments behind Google Cloud IAP, Cloudflare Access, Authentik, Okta, or any OIDC reverse proxy using a native WebView sign-in window — zero server changes required.
+- **Local-first speed:** Cached in **SQLite + FTS5** for instant startup, offline editing, sub-10ms cross-workspace search (`Ctrl+K`), and in-note find (`Ctrl+F`).
 - **Conflict-safe sync:** Revision checks protect teammates' edits before pushing, offering clean *Keep both*, *Use remote*, or *Keep mine* choices with inline remote comparison.
-- **Outline-compatible callouts & rich Markdown:** Renders and round-trips `:::info`, `:::tip`, `:::warning`, and `:::success` callout blocks alongside checklists, tables, syntax-highlighted code blocks, clipboard image paste, `[[wiki links]]`, and a cursor-anchored `/` block menu.
+- **Full advanced Markdown:** Instant `[] ` / `- [ ] ` / `[x] ` checkboxes (including inside bullet lists), `==highlight==`, underline, strikethrough, `^super^` / `~sub~`, `:::info|tip|warning|success` callouts, `>>> ` collapsible toggles, tables with row/column controls, syntax-highlighted code blocks, clipboard image paste, smart Markdown paste, clickable `[[wiki links]]`, and a cursor-anchored `/` block menu.
 
 ---
 
 ## Quick Start (Windows)
 
-1. Download the latest `OutNote` installer (`OutNote_1.0.1_x64-setup.exe` or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
-2. Launch **OutNote**. *(Community builds are currently unsigned, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned.)*
+1. Download the latest `OutNote` installer (`OutNote_1.0.2_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
+2. Launch **OutNote**. *(Community builds are currently unsigned by Authenticode, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned. OutNote's in-app updater independently verifies every update with an embedded Ed25519 signing key.)*
 3. Click the **Workspaces** icon in the top-right header (or follow the first-run prompt):
    - **Outline SSO (recommended for SSO/IAP-protected instances):** Enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in with Browser**, and complete your normal sign-in/MFA flow. Session cookies are stored securely in Windows Credential Manager.
    - **Outline API Token:** Paste an `ol_api_...` token generated in Outline under **Settings → API**.
@@ -33,13 +34,19 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+K` | Global Search & Command Palette (across all workspaces) |
-| `Ctrl+N` | New Note |
-| `Ctrl+1` | Toggle Sidebar |
-| `Ctrl+2` | Toggle Note List |
+| `Ctrl+K` / `Ctrl+O` | Global Search & Command Palette (across all workspaces) |
+| `Ctrl+F` | Find inside current note |
+| `Ctrl+N` / `Ctrl+Shift+N` | New Note / New Sub-note |
+| `Ctrl+Shift+D` | Duplicate Note |
+| `Ctrl+Shift+P` | Pin / Unpin Note |
+| `Ctrl+1` / `Ctrl+2` | Toggle Sidebar / Note List |
 | `Ctrl+\` | Toggle Focus Mode (hide/show both panes) |
+| `Ctrl+-` / `Ctrl+=` / `Ctrl+0` | Zoom out / Zoom in / Reset zoom (`Ctrl+Scroll` supported) |
+| `Ctrl+T` / `Ctrl+Enter` | Toggle Checklist / Check off current task |
+| `Ctrl+Shift+H` | Highlight (`==text==`) |
 | `Ctrl+Shift+S` | Sync Workspace Now |
-| `/` | Cursor-anchored block menu (Headings, Callouts, Checklist, Table, Code, Quote, Divider) |
+| `Ctrl+/` | Keyboard Shortcuts & Markdown Cheat Sheet |
+| `/` | Cursor-anchored block menu (Headings, Toggles, Callouts, Checklist, Table, Code, Quote, Divider) |
 
 ---
 
@@ -90,7 +97,7 @@ pnpm tauri dev
 
 - **v1.1:** Real-time collaborative editing via Outline's Yjs / Hocuspocus WebSocket (`/collaboration`)
 - **v1.2:** Global quick-capture hotkey (`Ctrl+Alt+N`), system tray, and PDF/HTML export
-- **v1.3:** Windows code signing, WinGet package manifest, and signed auto-updates
+- **v1.3:** Windows Authenticode code signing and WinGet package manifest
 - **Future:** Additional backends (BookStack, Docmost, Git sync)
 
 ---

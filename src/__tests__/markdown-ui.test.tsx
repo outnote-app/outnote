@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { render, waitFor } from "@testing-library/react";
-import { MarkdownManager } from "@tiptap/markdown";
+import { fireEvent, render, waitFor } from "@testing-library/react";
+import { Editor } from "@tiptap/core";
+import { Markdown, MarkdownManager } from "@tiptap/markdown";
 import StarterKit from "@tiptap/starter-kit";
+import TaskList from "@tiptap/extension-task-list";
+import { TableKit } from "@tiptap/extension-table";
+import { Details, DetailsContent, DetailsSummary } from "@tiptap/extension-details";
 import {
   api,
   buildExcerpt,
@@ -11,9 +15,40 @@ import {
   resetDemoStateForTests,
 } from "../lib/api";
 import { Callout } from "../lib/calloutExtension";
+import {
+  looksLikeMarkdown,
+  OutNoteHighlight,
+  OutNoteMarkdownShortcuts,
+  OutNoteSubscript,
+  OutNoteSuperscript,
+  OutNoteTaskItem,
+} from "../lib/markdownExtensions";
+import { checkForAppUpdate } from "../lib/updater";
 import App from "../App";
 
-describe("OutNote v1.0 frontend helpers & editor extensions", () => {
+function createTestEditor(content = "") {
+  return new Editor({
+    extensions: [
+      StarterKit,
+      Markdown,
+      Callout,
+      OutNoteHighlight,
+      OutNoteSubscript,
+      OutNoteSuperscript,
+      TaskList,
+      OutNoteTaskItem.configure({ nested: true }),
+      Details.configure({ persist: true }),
+      DetailsSummary,
+      DetailsContent,
+      TableKit,
+      OutNoteMarkdownShortcuts,
+    ],
+    content,
+    contentType: "markdown",
+  });
+}
+
+describe("OutNote v1.0.2 frontend helpers, updater & advanced Markdown", () => {
   beforeEach(() => {
     resetDemoStateForTests();
   });
@@ -59,16 +94,108 @@ describe("OutNote v1.0 frontend helpers & editor extensions", () => {
     expect(tree[0].children.map((c) => c.title)).toEqual(["Rollback Procedure"]);
   });
 
-  it("round-trips Outline callouts cleanly through TipTap MarkdownManager", () => {
+  it("round-trips callouts, highlight, sub/sup, task lists, and tables through MarkdownManager", () => {
     const mgr = new MarkdownManager({
-      extensions: [StarterKit, Callout],
+      extensions: [
+        StarterKit,
+        Callout,
+        OutNoteHighlight,
+        OutNoteSubscript,
+        OutNoteSuperscript,
+        TaskList,
+        OutNoteTaskItem,
+        TableKit,
+      ],
     });
     const input = ":::tip\nCheck CI before publishing.\n:::";
     const parsed = mgr.parse(input);
     expect(parsed.content?.[0]?.type).toBe("callout");
     expect(parsed.content?.[0]?.attrs?.tone).toBe("tip");
-    const serialized = mgr.serialize(parsed);
-    expect(serialized.trim()).toBe(input);
+    expect(mgr.serialize(parsed).trim()).toBe(input);
+
+    const hlMd = "Important ==highlighted text== with H~2~O and X^2^.";
+    const hlOut = mgr.serialize(mgr.parse(hlMd)).trim();
+    expect(hlOut).toContain("==highlighted text==");
+    expect(hlOut).toContain("~2~");
+    expect(hlOut).toContain("^2^");
+
+    const taskMd = "- [ ] First item\n- [x] Done item";
+    const taskParsed = mgr.parse(taskMd);
+    expect(taskParsed.content?.[0]?.type).toBe("taskList");
+    const taskOut = mgr.serialize(taskParsed).trim();
+    expect(taskOut).toContain("[ ] First item");
+    expect(taskOut).toContain("[x] Done item");
+  });
+
+  it("converts [], - [ ], [x], and bullet-list [] input rules into checkboxes", () => {
+    const ed = createTestEditor("");
+    const fireInput = (text: string) => {
+      const { from, to } = ed.state.selection;
+      ed.view.someProp("handleTextInput", (fn) =>
+        fn(ed.view, from, to, text, () => ed.state.tr.insertText(text, from, to)),
+      );
+    };
+
+    // Plain `[] `
+    ed.commands.setContent("[]");
+    ed.commands.focus("end");
+    fireInput(" ");
+    expect(ed.isActive("taskList")).toBe(true);
+    expect(ed.isActive("taskItem", { checked: false })).toBe(true);
+
+    // Checked `[x] `
+    ed.commands.setContent("[x]");
+    ed.commands.focus("end");
+    fireInput(" ");
+    expect(ed.isActive("taskList")).toBe(true);
+    expect(ed.isActive("taskItem", { checked: true })).toBe(true);
+
+    // Spaced `[ ] `
+    ed.commands.setContent("[ ]");
+    ed.commands.focus("end");
+    fireInput(" ");
+    expect(ed.isActive("taskList")).toBe(true);
+    expect(ed.isActive("taskItem", { checked: false })).toBe(true);
+
+    // Real-user sequence: type `- ` (turns into bullet list), then `[] ` (converts to checkbox)
+    ed.commands.setContent("-");
+    ed.commands.focus("end");
+    fireInput(" ");
+    expect(ed.isActive("bulletList")).toBe(true);
+    ed.commands.insertContent("[]");
+    fireInput(" ");
+    expect(ed.isActive("taskList")).toBe(true);
+    expect(ed.isActive("bulletList")).toBe(false);
+
+    // `- [ ] ` directly in a paragraph
+    ed.commands.setContent("- [ ]");
+    ed.commands.focus("end");
+    fireInput(" ");
+    expect(ed.isActive("taskList")).toBe(true);
+
+    // Live callout `:::tip `
+    ed.commands.setContent(":::tip");
+    ed.commands.focus("end");
+    fireInput(" ");
+    expect(ed.isActive("callout", { tone: "tip" })).toBe(true);
+
+    // Live collapsible toggle `>>> `
+    ed.commands.setContent(">>>");
+    ed.commands.focus("end");
+    fireInput(" ");
+    expect(ed.isActive("details")).toBe(true);
+
+    ed.destroy();
+  });
+
+  it("detects plain-text Markdown pastes accurately", () => {
+    expect(looksLikeMarkdown("# Heading\n- [ ] Task")).toBe(true);
+    expect(looksLikeMarkdown("==highlight== and **bold**")).toBe(true);
+    expect(looksLikeMarkdown("Just a regular sentence.")).toBe(false);
+  });
+
+  it("safely returns null from checkForAppUpdate outside Tauri", async () => {
+    await expect(checkForAppUpdate()).resolves.toBeNull();
   });
 
   it("supports cross-workspace search, collection creation, moving, and conflict resolution", async () => {
@@ -91,14 +218,22 @@ describe("OutNote v1.0 frontend helpers & editor extensions", () => {
     expect(wikiNotes.some((n) => n.title.includes("(Local Copy)"))).toBe(true);
   });
 
-  it("smoke-renders App cleanly with HeaderBar, unified Sidebar, and Editor", async () => {
-    const { getByLabelText, findByDisplayValue } = render(<App />);
+  it("renders v1.0.2 Appearance controls, updater button, and Ctrl+/ Shortcuts modal", async () => {
+    const { getByLabelText, getByText, findByDisplayValue } = render(<App />);
     expect(getByLabelText("Toggle Sidebar")).toBeTruthy();
     expect(getByLabelText("Toggle Note List")).toBeTruthy();
-    expect(getByLabelText("Appearance")).toBeTruthy();
     expect(getByLabelText("Workspaces")).toBeTruthy();
     await waitFor(async () => {
       expect(await findByDisplayValue("Welcome to OutNote")).toBeTruthy();
     });
+
+    fireEvent.click(getByLabelText("Appearance"));
+    expect(getByText("OutNote v1.0.2")).toBeTruthy();
+    expect(getByText("Check for updates")).toBeTruthy();
+    expect(getByText("15px")).toBeTruthy();
+    expect(getByText("100%")).toBeTruthy();
+
+    fireEvent.keyDown(window, { key: "/", ctrlKey: true });
+    expect(getByText("Keyboard Shortcuts & Markdown")).toBeTruthy();
   });
 });

@@ -49,6 +49,8 @@
   --shadow-card: 0 1px 3px rgba(24, 20, 16, 0.055), 0 0 0 1px rgba(24, 20, 16, 0.055);
   --shadow-pop: 0 18px 46px rgba(20, 16, 12, 0.14), 0 2px 10px rgba(20, 16, 12, 0.07);
   --selection-bg: rgba(212, 77, 73, 0.17);
+  --highlight-bg: rgba(250, 214, 92, 0.42);
+  --highlight-text: inherit;
   color-scheme: light;
 }
 
@@ -96,6 +98,8 @@
   --shadow-card: 0 1px 3px rgba(48, 36, 24, 0.065), 0 0 0 1px rgba(48, 36, 24, 0.06);
   --shadow-pop: 0 18px 46px rgba(42, 30, 18, 0.17), 0 2px 10px rgba(42, 30, 18, 0.08);
   --selection-bg: rgba(185, 74, 56, 0.19);
+  --highlight-bg: rgba(238, 198, 72, 0.38);
+  --highlight-text: inherit;
   color-scheme: light;
 }
 
@@ -143,6 +147,8 @@
   --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --shadow-pop: 0 22px 54px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.36);
   --selection-bg: rgba(232, 110, 104, 0.28);
+  --highlight-bg: rgba(235, 192, 74, 0.28);
+  --highlight-text: #fbf4dd;
   color-scheme: dark;
 }
 
@@ -268,8 +274,8 @@ body,
 
 .outnote-editor {
   font-family: var(--editor-font, var(--font-sans));
-  font-size: 16.5px;
-  line-height: 1.74;
+  font-size: var(--editor-font-size, 15px);
+  line-height: var(--editor-line-height, 1.65);
   color: var(--text-primary);
   outline: none;
   min-height: 55vh;
@@ -575,4 +581,108 @@ body,
   border-radius: 3px;
   padding: 0 2px;
   font-weight: 600;
+}
+
+/* Bear-style inline highlight, underline, sub/sup */
+.outnote-editor mark {
+  background: var(--highlight-bg);
+  color: var(--highlight-text);
+  border-radius: 3px;
+  padding: 0.02em 0.16em;
+}
+.outnote-editor u {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1.25px;
+}
+.outnote-editor sub,
+.outnote-editor sup {
+  font-size: 0.75em;
+  line-height: 0;
+}
+
+/* Clickable [[Wiki Links]] */
+.outnote-wiki-link {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.outnote-wiki-link:hover {
+  text-decoration-style: solid;
+}
+
+/* In-note Ctrl+F search matches */
+.outnote-find-match {
+  background: rgba(250, 204, 72, 0.34);
+  border-radius: 2px;
+}
+.outnote-find-active {
+  background: rgba(212, 77, 73, 0.32);
+  box-shadow: 0 0 0 1px var(--accent);
+  border-radius: 2px;
+}
+
+/* Collapsible toggle blocks (>>> / <details>) */
+.outnote-details {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45em;
+  margin: 0.9em 0;
+  padding: 0.65em 0.9em;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+}
+.outnote-details > button {
+  margin-top: 0.22em;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.outnote-details > button:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.outnote-details > button::before {
+  content: "▸";
+  font-size: 12px;
+  transition: transform 130ms ease;
+}
+.outnote-details.is-open > button::before {
+  transform: rotate(90deg);
+}
+.outnote-details > div {
+  flex: 1;
+  min-width: 0;
+}
+.outnote-details summary {
+  font-weight: 600;
+  color: var(--text-primary);
+  list-style: none;
+  outline: none;
+  cursor: text;
+}
+.outnote-details summary::-webkit-details-marker {
+  display: none;
+}
+.outnote-details [data-type="detailsContent"] {
+  margin-top: 0.35em;
+}
+.outnote-details [data-type="detailsContent"][hidden] {
+  display: none;
+}
+
+/* Preview zoom fallback in browser mode */
+:root {
+  --preview-zoom: 1;
 }

@@ -1,6 +1,9 @@
+use std::sync::RwLock;
 use std::time::Duration;
 
-use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, COOKIE, LOCATION};
+use reqwest::header::{
+    HeaderMap, AUTHORIZATION, CONTENT_TYPE, COOKIE, LOCATION, ORIGIN, REFERER, SET_COOKIE,
+};
 use reqwest::multipart::{Form, Part};
 use reqwest::{redirect::Policy, Client, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -42,6 +45,81 @@ pub struct OutlineProvider {
     base_url: Url,
     auth: OutlineAuth,
     client: Client,
+    csrf_override: RwLock<Option<(String, String)>>,
+}
+
+fn is_mutating_method(method: &str) -> bool {
+    !matches!(
+        method,
+        "auth.info" | "collections.list" | "documents.list" | "documents.drafts" | "documents.info"
+    )
+}
+
+fn preferred_csrf_names(is_https: bool) -> [&'static str; 2] {
+    if is_https {
+        ["__Host-csrfToken", "csrfToken"]
+    } else {
+        ["csrfToken", "__Host-csrfToken"]
+    }
+}
+
+fn extract_csrf_token(cookies: &str, is_https: bool) -> Option<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for pair in cookies.split(';') {
+        let pair = pair.trim();
+        let Some((k, v)) = pair.split_once('=') else {
+            continue;
+        };
+        let name = k.trim();
+        let val = v.trim();
+        if !val.is_empty() && (name == "__Host-csrfToken" || name == "csrfToken") {
+            found.push((name.to_string(), val.to_string()));
+        }
+    }
+    for wanted in preferred_csrf_names(is_https) {
+        if let Some(hit) = found.iter().find(|(k, _)| k == wanted) {
+            return Some(hit.clone());
+        }
+    }
+    None
+}
+
+fn merge_cookie_header(base: &str, name: &str, value: &str) -> String {
+    let mut parts: Vec<String> = base
+        .split(';')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .filter(|p| p.split_once('=').map(|(k, _)| k.trim()) != Some(name))
+        .map(str::to_string)
+        .collect();
+    parts.push(format!("{name}={value}"));
+    parts.join("; ")
+}
+
+fn extract_csrf_from_set_cookie(headers: &HeaderMap, is_https: bool) -> Option<(String, String)> {
+    let mut found: Vec<(String, String)> = Vec::new();
+    for val in headers.get_all(SET_COOKIE) {
+        let Ok(raw) = val.to_str() else {
+            continue;
+        };
+        let Some(first) = raw.split(';').next() else {
+            continue;
+        };
+        let Some((k, v)) = first.trim().split_once('=') else {
+            continue;
+        };
+        let name = k.trim();
+        let token = v.trim();
+        if !token.is_empty() && (name == "__Host-csrfToken" || name == "csrfToken") {
+            found.push((name.to_string(), token.to_string()));
+        }
+    }
+    for wanted in preferred_csrf_names(is_https) {
+        if let Some(hit) = found.iter().find(|(k, _)| k == wanted) {
+            return Some(hit.clone());
+        }
+    }
+    None
 }
 
 impl OutlineProvider {
@@ -56,12 +134,13 @@ impl OutlineProvider {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
-            .user_agent("OutNote/1.0.1")
+            .user_agent("OutNote/1.0.2")
             .build()?;
         Ok(Self {
             base_url: parsed,
             auth,
             client,
+            csrf_override: RwLock::new(None),
         })
     }
 
@@ -83,11 +162,92 @@ impl OutlineProvider {
             && url.port_or_known_default() == self.base_url.port_or_known_default()
     }
 
+    fn is_https(&self) -> bool {
+        self.base_url.scheme() == "https"
+    }
+
+    fn effective_cookie_and_csrf(&self, base_cookies: &str) -> (String, Option<String>) {
+        let override_csrf = self.csrf_override.read().ok().and_then(|g| g.clone());
+        if let Some((name, val)) = override_csrf {
+            return (merge_cookie_header(base_cookies, &name, &val), Some(val));
+        }
+        let csrf = extract_csrf_token(base_cookies, self.is_https()).map(|(_, val)| val);
+        (base_cookies.to_string(), csrf)
+    }
+
+    fn has_csrf_token(&self) -> bool {
+        match &self.auth {
+            OutlineAuth::ApiToken(_) => true,
+            OutlineAuth::SessionCookies(cookies) => {
+                self.effective_cookie_and_csrf(cookies).1.is_some()
+            }
+        }
+    }
+
     fn apply_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match &self.auth {
             OutlineAuth::ApiToken(token) => req.header(AUTHORIZATION, format!("Bearer {token}")),
-            OutlineAuth::SessionCookies(cookies) => req.header(COOKIE, cookies),
+            OutlineAuth::SessionCookies(cookies) => {
+                let (cookie_header, csrf_token) = self.effective_cookie_and_csrf(cookies);
+                let origin = self.base_url.origin().ascii_serialization();
+                let referer = format!("{}/", self.base_url.as_str().trim_end_matches('/'));
+                let mut builder = req
+                    .header(COOKIE, cookie_header)
+                    .header(ORIGIN, origin)
+                    .header(REFERER, referer);
+                if let Some(token) = csrf_token {
+                    builder = builder.header("x-csrf-token", token);
+                }
+                builder
+            }
         }
+    }
+
+    async fn refresh_csrf_token(&self) -> Result<bool> {
+        if !matches!(self.auth, OutlineAuth::SessionCookies(_)) {
+            return Ok(false);
+        }
+        let mut current = Url::parse(&format!(
+            "{}/",
+            self.base_url.as_str().trim_end_matches('/')
+        ))?;
+        let is_https = self.is_https();
+
+        for _ in 0..3 {
+            let resp = self
+                .apply_auth(self.client.get(current.clone()))
+                .send()
+                .await?;
+            let status = resp.status();
+            if status == StatusCode::UNAUTHORIZED {
+                return Err(OutNoteError::AuthExpired(
+                    "Session expired while refreshing CSRF token".into(),
+                ));
+            }
+            if let Some((name, val)) = extract_csrf_from_set_cookie(resp.headers(), is_https) {
+                if let Ok(mut guard) = self.csrf_override.write() {
+                    *guard = Some((name, val));
+                }
+                return Ok(true);
+            }
+            if status.is_redirection() {
+                let Some(loc) = resp.headers().get(LOCATION).and_then(|v| v.to_str().ok()) else {
+                    return Err(OutNoteError::AuthExpired(
+                        "Redirected without Location while refreshing CSRF token".into(),
+                    ));
+                };
+                let next = current.join(loc)?;
+                if !self.is_same_origin(&next) {
+                    return Err(OutNoteError::AuthExpired(format!(
+                        "Redirected ({status}) to {next}"
+                    )));
+                }
+                current = next;
+                continue;
+            }
+            break;
+        }
+        Ok(false)
     }
 
     fn api_url(&self, method: &str) -> Result<Url> {
@@ -97,57 +257,113 @@ impl OutlineProvider {
 
     async fn rpc(&self, method: &str, body: Value) -> Result<Value> {
         let url = self.api_url(method)?;
-        let req = self.apply_auth(self.client.post(url).json(&body));
-        let resp = req.send().await?;
-        let status = resp.status();
+        if matches!(self.auth, OutlineAuth::SessionCookies(_))
+            && is_mutating_method(method)
+            && !self.has_csrf_token()
+        {
+            let _ = self.refresh_csrf_token().await;
+        }
 
-        if status.is_redirection() {
-            let loc = resp
+        for attempt in 0..2 {
+            let req = self.apply_auth(self.client.post(url.clone()).json(&body));
+            let resp = req.send().await?;
+            let status = resp.status();
+
+            if status.is_redirection() {
+                let loc = resp
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("sign-in page");
+                return Err(OutNoteError::AuthExpired(format!(
+                    "Redirected ({status}) to {loc}"
+                )));
+            }
+            if status == StatusCode::UNAUTHORIZED {
+                return Err(OutNoteError::AuthExpired(format!(
+                    "HTTP {status} from /api/{method}"
+                )));
+            }
+
+            let content_type = resp
                 .headers()
-                .get(LOCATION)
+                .get(CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
-                .unwrap_or("sign-in page");
-            return Err(OutNoteError::AuthExpired(format!(
-                "Redirected ({status}) to {loc}"
-            )));
-        }
-        if status == StatusCode::UNAUTHORIZED || status == StatusCode::FORBIDDEN {
-            return Err(OutNoteError::AuthExpired(format!(
-                "HTTP {status} from /api/{method}"
-            )));
+                .unwrap_or("")
+                .to_lowercase();
+            let text = resp.text().await?;
+
+            if content_type.contains("text/html") || text.trim_start().starts_with("<!DOCTYPE html")
+            {
+                return Err(OutNoteError::AuthExpired(
+                    "Server returned an HTML sign-in page instead of JSON".into(),
+                ));
+            }
+
+            if status == StatusCode::FORBIDDEN {
+                let parsed = serde_json::from_str::<Value>(&text).ok();
+                let err_code = parsed
+                    .as_ref()
+                    .and_then(|j| j.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_lowercase();
+                let msg = parsed
+                    .as_ref()
+                    .and_then(|j| j.get("message").or_else(|| j.get("error")))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(&text)
+                    .to_string();
+                let msg_lower = msg.to_lowercase();
+
+                if err_code == "csrf_error" || msg_lower.contains("csrf") {
+                    if attempt == 0 && matches!(self.auth, OutlineAuth::SessionCookies(_)) {
+                        let _ = self.refresh_csrf_token().await?;
+                        continue;
+                    }
+                    return Err(OutNoteError::AuthExpired(
+                        "CSRF verification failed — please sign in again".into(),
+                    ));
+                }
+                if matches!(
+                    err_code.as_str(),
+                    "authentication_required"
+                        | "token_expired"
+                        | "invalid_token"
+                        | "authentication_error"
+                ) {
+                    return Err(OutNoteError::AuthExpired(format!(
+                        "HTTP {status} from /api/{method}: {msg}"
+                    )));
+                }
+                return Err(OutNoteError::Provider(format!(
+                    "Outline API /api/{method} forbidden ({status}): {}",
+                    msg.chars().take(300).collect::<String>()
+                )));
+            }
+
+            if !status.is_success() {
+                return Err(OutNoteError::Provider(format!(
+                    "Outline API /api/{method} failed with HTTP {status}: {}",
+                    text.chars().take(300).collect::<String>()
+                )));
+            }
+
+            let json: Value = serde_json::from_str(&text)?;
+            if json.get("ok") == Some(&Value::Bool(false)) {
+                let msg = json
+                    .get("message")
+                    .or_else(|| json.get("error"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("Unknown Outline error");
+                return Err(OutNoteError::Provider(msg.to_string()));
+            }
+            return Ok(json);
         }
 
-        let content_type = resp
-            .headers()
-            .get(CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_lowercase();
-        let text = resp.text().await?;
-
-        if content_type.contains("text/html") || text.trim_start().starts_with("<!DOCTYPE html") {
-            return Err(OutNoteError::AuthExpired(
-                "Server returned an HTML sign-in page instead of JSON".into(),
-            ));
-        }
-
-        if !status.is_success() {
-            return Err(OutNoteError::Provider(format!(
-                "Outline API /api/{method} failed with HTTP {status}: {}",
-                text.chars().take(300).collect::<String>()
-            )));
-        }
-
-        let json: Value = serde_json::from_str(&text)?;
-        if json.get("ok") == Some(&Value::Bool(false)) {
-            let msg = json
-                .get("message")
-                .or_else(|| json.get("error"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("Unknown Outline error");
-            return Err(OutNoteError::Provider(msg.to_string()));
-        }
-        Ok(json)
+        Err(OutNoteError::AuthExpired(
+            "CSRF verification failed — please sign in again".into(),
+        ))
     }
 
     pub async fn auth_info(&self) -> Result<OutlineAuthInfo> {
@@ -787,5 +1003,132 @@ mod tests {
         assert_eq!(dl.bytes, b"PNGDATA");
         assert_eq!(dl.content_type, "image/png");
         storage_task.await.unwrap();
+    }
+
+    #[test]
+    fn extract_and_merge_csrf_tokens_work_for_https_and_http() {
+        let cookies = "accessToken=tok; csrfToken=plain.sig; __Host-csrfToken=host.sig";
+        assert_eq!(
+            extract_csrf_token(cookies, true),
+            Some(("__Host-csrfToken".into(), "host.sig".into()))
+        );
+        assert_eq!(
+            extract_csrf_token(cookies, false),
+            Some(("csrfToken".into(), "plain.sig".into()))
+        );
+        let merged = merge_cookie_header("accessToken=tok; csrfToken=old", "csrfToken", "new.sig");
+        assert!(merged.contains("accessToken=tok"));
+        assert!(merged.contains("csrfToken=new.sig"));
+        assert!(!merged.contains("csrfToken=old"));
+    }
+
+    #[tokio::test]
+    async fn cookie_auth_sends_csrf_header_and_bootstraps_on_403_csrf_error() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            // 1. Proactive GET / returns 200 without cookie (simulating missing pre-seed)
+            let (mut s0, _) = listener.accept().await.unwrap();
+            let (m0, p0, _, _) = read_http_request(&mut s0).await;
+            assert_eq!(m0, "GET");
+            assert_eq!(p0, "/");
+            write_http_response(&mut s0, "200 OK", "text/html", &[], b"ok").await;
+
+            // 2. First POST /api/documents.update has no x-csrf-token -> 403 csrf_error
+            let (mut s1, _) = listener.accept().await.unwrap();
+            let (m1, p1, h1, _) = read_http_request(&mut s1).await;
+            assert_eq!(m1, "POST");
+            assert_eq!(p1, "/api/documents.update");
+            assert!(!h1.to_ascii_lowercase().contains("x-csrf-token:"));
+            write_http_response(
+                &mut s1,
+                "403 Forbidden",
+                "application/json",
+                &[],
+                br#"{"ok":false,"error":"csrf_error","message":"CSRF token missing from request"}"#,
+            )
+            .await;
+
+            // 3. Recovery GET / returns 302 same-origin with Set-Cookie: csrfToken=abc.def
+            let (mut s2, _) = listener.accept().await.unwrap();
+            let (m2, p2, _, _) = read_http_request(&mut s2).await;
+            assert_eq!(m2, "GET");
+            assert_eq!(p2, "/");
+            write_http_response(
+                &mut s2,
+                "302 Found",
+                "text/plain",
+                &[
+                    ("Location", "/home"),
+                    ("Set-Cookie", "csrfToken=abc.def; Path=/; SameSite=Lax"),
+                ],
+                b"",
+            )
+            .await;
+
+            // 4. Retried POST /api/documents.update includes both cookie and x-csrf-token
+            let (mut s3, _) = listener.accept().await.unwrap();
+            let (m3, p3, h3, _) = read_http_request(&mut s3).await;
+            assert_eq!(m3, "POST");
+            assert_eq!(p3, "/api/documents.update");
+            let h3_lower = h3.to_ascii_lowercase();
+            assert!(h3_lower.contains("x-csrf-token: abc.def"));
+            assert!(h3_lower.contains("csrftoken=abc.def"));
+            assert!(h3_lower.contains("access_token=sid1"));
+            let ok_body = json!({
+                "ok": true,
+                "data": {
+                    "id": "doc-1",
+                    "urlId": "doc-1",
+                    "title": "Test",
+                    "text": "Updated",
+                    "revision": 2
+                }
+            });
+            write_http_response(
+                &mut s3,
+                "200 OK",
+                "application/json",
+                &[],
+                ok_body.to_string().as_bytes(),
+            )
+            .await;
+        });
+
+        let provider =
+            OutlineProvider::with_cookies(&format!("http://{addr}"), "access_token=sid1").unwrap();
+        let note = provider
+            .update_note("doc-1", "Test", "Updated")
+            .await
+            .unwrap();
+        assert_eq!(note.revision, 2);
+        assert_eq!(note.content_md, "Updated");
+    }
+
+    #[tokio::test]
+    async fn forbidden_authorization_error_is_provider_error_not_auth_expired() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = read_http_request(&mut s).await;
+            write_http_response(
+                &mut s,
+                "403 Forbidden",
+                "application/json",
+                &[],
+                br#"{"ok":false,"error":"authorization_error","message":"You do not have permission"}"#,
+            )
+            .await;
+        });
+
+        let provider = OutlineProvider::with_api_token(&format!("http://{addr}"), "tok-1").unwrap();
+        let err = provider
+            .update_note("doc-1", "T", "Body")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, OutNoteError::Provider(_)));
     }
 }

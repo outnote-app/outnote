@@ -1240,4 +1240,25 @@ mod tests {
         assert!(!filter.conflicts_only);
         assert_eq!(filter.sort_by.as_deref(), Some("updated"));
     }
+
+    #[test]
+    fn legacy_settings_deserialize_with_new_defaults() {
+        let s: AppSettings = serde_json::from_value(serde_json::json!({
+            "theme": "warm-sepia",
+            "fontFamily": "serif",
+            "editorWidth": "narrow",
+            "autoSync": true,
+            "syncIntervalSecs": 60,
+            "spellcheck": true,
+            "showSidebar": true,
+            "showNoteList": false
+        }))
+        .unwrap();
+        assert_eq!(s.theme, "warm-sepia");
+        assert_eq!(s.font_size, 15);
+        assert!((s.line_height - 1.65).abs() < 0.001);
+        assert!((s.zoom_level - 1.0).abs() < 0.001);
+        assert!(!s.typewriter_mode);
+        assert!(!s.show_word_count);
+    }
 }

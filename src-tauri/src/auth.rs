@@ -129,13 +129,19 @@ pub async fn open_sso_window(
                             .and_then(|mut m| m.remove(&normalized))
                             .map(|s| s.cookies);
                         if let Some(cookies) = cookies_opt {
-                            let _ =
+                            if let Err(e) =
                                 state
                                     .secrets
-                                    .set_secret(ws_id, AuthMode::SessionCookies, &cookies);
+                                    .set_secret(ws_id, AuthMode::SessionCookies, &cookies)
+                            {
+                                eprintln!("Failed to persist SSO cookies for {ws_id}: {e}");
+                            }
                             if let Ok(db) = state.db.lock() {
-                                let _ =
-                                    db.update_workspace_auth_mode(ws_id, AuthMode::SessionCookies);
+                                if let Err(e) =
+                                    db.update_workspace_auth_mode(ws_id, AuthMode::SessionCookies)
+                                {
+                                    eprintln!("Failed to update auth mode for {ws_id}: {e}");
+                                }
                             }
                         }
                     }

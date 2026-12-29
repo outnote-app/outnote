@@ -3,7 +3,7 @@ export type AuthMode = "none" | "api_token" | "session_cookies";
 export type ConflictResolution = "keep_mine" | "use_remote" | "save_copy";
 export type ThemeId = "paper-light" | "warm-sepia" | "dark-graphite";
 export type FontFamilyId = "sans" | "serif" | "mono";
-export type EditorWidthId = "narrow" | "comfortable" | "wide";
+export type EditorWidthId = "narrow" | "comfortable" | "wide" | "full";
 
 export interface Workspace {
   id: string;
@@ -117,7 +117,12 @@ export interface SyncResult {
 export interface AppSettings {
   theme: ThemeId;
   fontFamily: FontFamilyId;
+  fontSize: number;
+  lineHeight: number;
+  zoomLevel: number;
   editorWidth: EditorWidthId;
+  typewriterMode: boolean;
+  showWordCount: boolean;
   autoSync: boolean;
   syncIntervalSecs: number;
   spellcheck: boolean;

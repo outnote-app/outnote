@@ -4,6 +4,7 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
 const tagDecoKey = new PluginKey<DecorationSet>("outnoteTagHighlight");
 const TAG_RE = /(?:^|[\s(\[{"',;:])(#[a-zA-Z][\w\-/]*)/g;
+const WIKI_LINK_RE = /\[\[([^\]\n]+)\]\]/g;
 
 function buildTagDecorations(doc: Parameters<typeof DecorationSet.create>[0]): DecorationSet {
   const decos: Decoration[] = [];
@@ -15,7 +16,27 @@ function buildTagDecorations(doc: Parameters<typeof DecorationSet.create>[0]): D
       return;
     }
     const parent = doc.resolve(pos).parent;
-    if (parent.type.name === "codeBlock" || parent.type.name === "heading") {
+    if (parent.type.name === "codeBlock") {
+      return;
+    }
+
+    // Bear-style clickable `[[Wiki Link]]` pills
+    WIKI_LINK_RE.lastIndex = 0;
+    let wikiMatch: RegExpExecArray | null;
+    while ((wikiMatch = WIKI_LINK_RE.exec(node.text)) !== null) {
+      const start = pos + wikiMatch.index;
+      const end = start + wikiMatch[0].length;
+      const target = wikiMatch[1].trim();
+      if (!target) continue;
+      decos.push(
+        Decoration.inline(start, end, {
+          class: "outnote-wiki-link",
+          "data-outnote-wikilink": target,
+        }),
+      );
+    }
+
+    if (parent.type.name === "heading") {
       return;
     }
 

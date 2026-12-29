@@ -33,6 +33,22 @@ export async function openExternalUrl(url: string): Promise<void> {
   window.open(url, "_blank", "noopener,noreferrer");
 }
 
+/**
+ * Applies global UI zoom across the whole OutNote window via WebView2/WKWebView
+ * `setZoom` when running in Tauri, or via CSS zoom in browser preview mode.
+ */
+export async function applyWebviewZoom(zoomLevel: number): Promise<void> {
+  const clamped = Math.max(0.7, Math.min(1.6, Number(zoomLevel.toFixed(2))));
+  if (isTauri) {
+    const { getCurrentWebview } = await import("@tauri-apps/api/webview");
+    await getCurrentWebview().setZoom(clamped).catch(() => {});
+    return;
+  }
+  if (typeof document !== "undefined") {
+    document.documentElement.style.setProperty("--preview-zoom", String(clamped));
+  }
+}
+
 export async function pickLocalFolder(): Promise<string | null> {
   if (!isTauri) return null;
   const { open } = await import("@tauri-apps/plugin-dialog");
@@ -438,7 +454,12 @@ Tagged #ops/releases #eng/docs.`,
   const settings: AppSettings = {
     theme: "paper-light",
     fontFamily: "sans",
+    fontSize: 15,
+    lineHeight: 1.65,
+    zoomLevel: 1.0,
     editorWidth: "comfortable",
+    typewriterMode: false,
+    showWordCount: false,
     autoSync: true,
     syncIntervalSecs: 60,
     spellcheck: true,

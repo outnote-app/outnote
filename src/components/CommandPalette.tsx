@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from "react";
-import { Command, FileText, RefreshCw, Search, SquarePen } from "lucide-react";
+import {
+  ArrowUpCircle,
+  Command,
+  Copy,
+  FileText,
+  Keyboard,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  SquarePen,
+} from "lucide-react";
 import { api } from "../lib/api";
 import type { Collection, SearchHit, Workspace } from "../lib/types";
 
@@ -10,6 +20,11 @@ interface CommandPaletteProps {
   collections: Collection[];
   onSelectNote: (noteId: string, workspaceId: string) => void;
   onCreateNote: () => void;
+  onDuplicateNote: () => void;
+  onFindInNote: () => void;
+  onResetZoom: () => void;
+  onOpenShortcuts: () => void;
+  onCheckForUpdates: () => void;
   onToggleFocus: () => void;
   onSync: () => void;
   onOpenWorkspaces: () => void;
@@ -22,6 +37,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   collections,
   onSelectNote,
   onCreateNote,
+  onDuplicateNote,
+  onFindInNote,
+  onResetZoom,
+  onOpenShortcuts,
+  onCheckForUpdates,
   onToggleFocus,
   onSync,
   onOpenWorkspaces,
@@ -63,8 +83,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const quickActions = [
     { id: "new", label: "New Note", shortcut: "Ctrl+N", icon: <SquarePen size={14} />, run: onCreateNote },
+    { id: "find", label: "Find in Note", shortcut: "Ctrl+F", icon: <Search size={14} />, run: onFindInNote },
+    { id: "dup", label: "Duplicate Note", shortcut: "Ctrl+Shift+D", icon: <Copy size={14} />, run: onDuplicateNote },
     { id: "focus", label: "Toggle Focus Mode", shortcut: "Ctrl+\\", icon: <Command size={14} />, run: onToggleFocus },
+    { id: "zoom", label: "Reset Zoom to 100%", shortcut: "Ctrl+0", icon: <RotateCcw size={14} />, run: onResetZoom },
     { id: "sync", label: "Sync Workspace", shortcut: "Ctrl+Shift+S", icon: <RefreshCw size={14} />, run: onSync },
+    { id: "shortcuts", label: "Keyboard Shortcuts", shortcut: "Ctrl+/", icon: <Keyboard size={14} />, run: onOpenShortcuts },
+    { id: "update", label: "Check for Updates", shortcut: "", icon: <ArrowUpCircle size={14} />, run: onCheckForUpdates },
     { id: "ws", label: "Manage Workspaces", shortcut: "", icon: <Command size={14} />, run: onOpenWorkspaces },
   ];
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import {
+  ArrowUpCircle,
   ChevronRight,
   Columns2,
   Copy,
@@ -7,11 +8,14 @@ import {
   ExternalLink,
   FilePlus2,
   FolderInput,
+  Keyboard,
   Layers,
+  Loader2,
   Minus,
   MoreHorizontal,
   PanelLeft,
   Pin,
+  Plus,
   RefreshCw,
   Search,
   SlidersHorizontal,
@@ -21,6 +25,7 @@ import {
   X,
 } from "lucide-react";
 import { isTauri } from "../lib/api";
+import type { UpdateState } from "../lib/updater";
 import type {
   AppSettings,
   Collection,
@@ -47,6 +52,10 @@ interface HeaderBarProps {
   saveStatus: "saved" | "saving" | "dirty" | "synced";
   settings: AppSettings;
   onUpdateSettings: (next: AppSettings) => void;
+  updateState: UpdateState;
+  onCheckForUpdates: () => void;
+  onInstallUpdate: () => void;
+  onOpenShortcuts: () => void;
   onOpenSearch: () => void;
   onCreateNote: () => void;
   onCreateSubNote: () => void;
@@ -67,6 +76,12 @@ const THEMES: Array<{ id: ThemeId; label: string; bg: string; accent: string }> 
   { id: "dark-graphite", label: "Graphite", bg: "#232325", accent: "#e86e68" },
 ];
 
+const LINE_HEIGHTS: Array<{ value: number; label: string }> = [
+  { value: 1.48, label: "Compact" },
+  { value: 1.65, label: "Cozy" },
+  { value: 1.85, label: "Relaxed" },
+];
+
 export const HeaderBar: React.FC<HeaderBarProps> = ({
   showSidebar,
   showNoteList,
@@ -83,6 +98,10 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   saveStatus,
   settings,
   onUpdateSettings,
+  updateState,
+  onCheckForUpdates,
+  onInstallUpdate,
+  onOpenShortcuts,
   onOpenSearch,
   onCreateNote,
   onCreateSubNote,
@@ -140,6 +159,16 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     onUpdateSettings({ ...settings, [key]: value });
   };
 
+  const adjustFontSize = (delta: number) => {
+    const next = Math.max(12, Math.min(24, (settings.fontSize || 15) + delta));
+    setSetting("fontSize", next);
+  };
+
+  const adjustZoom = (nextZoom: number) => {
+    const clamped = Math.max(0.7, Math.min(1.6, Number(nextZoom.toFixed(2))));
+    setSetting("zoomLevel", clamped);
+  };
+
   const segBtn = (active: boolean): React.CSSProperties => ({
     background: active ? "var(--bg-active)" : "var(--bg-sidebar)",
     color: active ? "var(--accent)" : "var(--text-secondary)",
@@ -149,6 +178,71 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const wsCollections = activeNote
     ? collections.filter((c) => c.workspaceId === activeNote.workspaceId)
     : [];
+
+  const renderUpdateStatusButton = () => {
+    if (updateState.status === "available") {
+      return (
+        <button
+          type="button"
+          onClick={() => {
+            closeMenus();
+            onInstallUpdate();
+          }}
+          className="font-semibold hover:underline"
+          style={{ color: "var(--accent)" }}
+        >
+          Install v{updateState.version}
+        </button>
+      );
+    }
+    if (updateState.status === "downloading") {
+      return (
+        <span style={{ color: "var(--accent)" }}>
+          {updateState.progress !== null
+            ? `Downloading ${updateState.progress}%…`
+            : "Downloading…"}
+        </span>
+      );
+    }
+    if (updateState.status === "installing") {
+      return <span style={{ color: "var(--accent)" }}>Restarting…</span>;
+    }
+    if (updateState.status === "checking") {
+      return <span>Checking…</span>;
+    }
+    if (updateState.status === "up-to-date") {
+      return (
+        <button
+          type="button"
+          onClick={onCheckForUpdates}
+          className="hover:underline"
+        >
+          Up to date
+        </button>
+      );
+    }
+    if (updateState.status === "error") {
+      return (
+        <button
+          type="button"
+          onClick={onCheckForUpdates}
+          className="hover:underline"
+          style={{ color: "var(--accent)" }}
+        >
+          Retry check
+        </button>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={onCheckForUpdates}
+        className="hover:underline"
+      >
+        Check for updates
+      </button>
+    );
+  };
 
   return (
     <header
@@ -233,8 +327,39 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         className="h-full min-w-[28px] flex-1"
       />
 
-      {/* Right: Antigravity-style icon toolbar + native window controls */}
+      {/* Right: Antigravity-style icon toolbar + quiet update pill + native window controls */}
       <div className="flex items-center gap-0.5">
+        {updateState.status === "available" && (
+          <button
+            type="button"
+            onClick={onInstallUpdate}
+            title={`Install OutNote v${updateState.version} and restart`}
+            className="mr-1 flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold transition-opacity hover:opacity-85"
+            style={{ background: "var(--bg-active)", color: "var(--accent)" }}
+          >
+            <ArrowUpCircle size={12.5} strokeWidth={2} />
+            <span>v{updateState.version}</span>
+          </button>
+        )}
+        {updateState.status === "downloading" && (
+          <span
+            className="mr-1 flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium tabular-nums"
+            style={{ background: "var(--bg-active)", color: "var(--accent)" }}
+          >
+            <Loader2 size={11.5} className="animate-spin" />
+            <span>{updateState.progress !== null ? `${updateState.progress}%` : "Updating…"}</span>
+          </span>
+        )}
+        {updateState.status === "installing" && (
+          <span
+            className="mr-1 flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+            style={{ background: "var(--bg-active)", color: "var(--accent)" }}
+          >
+            <Loader2 size={11.5} className="animate-spin" />
+            <span>Restarting…</span>
+          </span>
+        )}
+
         <button
           className="icon-btn"
           onClick={onOpenSearch}
@@ -287,14 +412,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             className="icon-btn"
             data-accent={activeNote.pinned}
             onClick={onTogglePin}
-            title={activeNote.pinned ? "Unpin note" : "Pin note"}
+            title={activeNote.pinned ? "Unpin note (Ctrl+Shift+P)" : "Pin note (Ctrl+Shift+P)"}
             aria-label={activeNote.pinned ? "Unpin note" : "Pin note"}
           >
             <Pin size={14} strokeWidth={1.75} />
           </button>
         )}
 
-        {/* Appearance Popover */}
+        {/* Appearance & Preferences Popover */}
         <div className="relative">
           <button
             className="icon-btn"
@@ -313,7 +438,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <>
               <div className="fixed inset-0 z-30" onClick={closeMenus} />
               <div
-                className="absolute right-0 top-[36px] z-40 w-[268px] rounded-2xl p-3.5"
+                className="absolute right-0 top-[36px] z-40 w-[284px] rounded-2xl p-3.5"
                 style={{
                   background: "var(--bg-elevated)",
                   boxShadow: "var(--shadow-pop)",
@@ -326,7 +451,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 >
                   Theme
                 </div>
-                <div className="grid grid-cols-3 gap-2 mb-3.5">
+                <div className="grid grid-cols-3 gap-2 mb-3">
                   {THEMES.map((t) => {
                     const active = settings.theme === t.id;
                     return (
@@ -342,7 +467,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                         }}
                       >
                         <div
-                          className="flex h-7 w-full items-center justify-center rounded-md"
+                          className="flex h-6 w-full items-center justify-center rounded-md"
                           style={{ background: t.bg, border: "1px solid rgba(128,128,128,0.18)" }}
                         >
                           <span
@@ -364,7 +489,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 >
                   Font
                 </div>
-                <div className="grid grid-cols-3 gap-1.5 mb-3.5">
+                <div className="grid grid-cols-3 gap-1.5 mb-3">
                   {(
                     [
                       ["sans", "Sans"],
@@ -391,24 +516,129 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   ))}
                 </div>
 
+                {/* Text Size & Global Zoom steppers */}
+                <div className="grid grid-cols-2 gap-2 mb-3">
+                  <div>
+                    <div
+                      className="mb-1 text-[10px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Text Size
+                    </div>
+                    <div
+                      className="flex items-center justify-between rounded-lg px-1 py-0.5"
+                      style={{ background: "var(--bg-sidebar)" }}
+                    >
+                      <button
+                        type="button"
+                        aria-label="Decrease text size"
+                        className="icon-btn"
+                        style={{ width: 22, height: 22 }}
+                        onClick={() => adjustFontSize(-1)}
+                      >
+                        <Minus size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Reset to 15px"
+                        className="text-[11.5px] font-medium tabular-nums"
+                        style={{ color: "var(--text-primary)" }}
+                        onClick={() => setSetting("fontSize", 15)}
+                      >
+                        {settings.fontSize || 15}px
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Increase text size"
+                        className="icon-btn"
+                        style={{ width: 22, height: 22 }}
+                        onClick={() => adjustFontSize(1)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div>
+                    <div
+                      className="mb-1 text-[10px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Zoom
+                    </div>
+                    <div
+                      className="flex items-center justify-between rounded-lg px-1 py-0.5"
+                      style={{ background: "var(--bg-sidebar)" }}
+                    >
+                      <button
+                        type="button"
+                        aria-label="Zoom out"
+                        className="icon-btn"
+                        style={{ width: 22, height: 22 }}
+                        onClick={() => adjustZoom((settings.zoomLevel || 1) - 0.1)}
+                      >
+                        <Minus size={12} />
+                      </button>
+                      <button
+                        type="button"
+                        title="Reset zoom to 100% (Ctrl+0)"
+                        className="text-[11.5px] font-medium tabular-nums"
+                        style={{ color: "var(--text-primary)" }}
+                        onClick={() => adjustZoom(1)}
+                      >
+                        {Math.round((settings.zoomLevel || 1) * 100)}%
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Zoom in"
+                        className="icon-btn"
+                        style={{ width: 22, height: 22 }}
+                        onClick={() => adjustZoom((settings.zoomLevel || 1) + 0.1)}
+                      >
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Line Spacing
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 mb-3">
+                  {LINE_HEIGHTS.map((lh) => (
+                    <button
+                      key={lh.label}
+                      onClick={() => setSetting("lineHeight", lh.value)}
+                      className="rounded-lg py-1 text-[11.5px]"
+                      style={segBtn(Math.abs((settings.lineHeight || 1.65) - lh.value) < 0.05)}
+                    >
+                      {lh.label}
+                    </button>
+                  ))}
+                </div>
+
                 <div
                   className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
                   style={{ color: "var(--text-muted)" }}
                 >
                   Width
                 </div>
-                <div className="grid grid-cols-3 gap-1.5 mb-3.5">
+                <div className="grid grid-cols-4 gap-1 mb-3">
                   {(
                     [
                       ["narrow", "Narrow"],
                       ["comfortable", "Medium"],
                       ["wide", "Wide"],
+                      ["full", "Full"],
                     ] as Array<[EditorWidthId, string]>
                   ).map(([id, label]) => (
                     <button
                       key={id}
                       onClick={() => setSetting("editorWidth", id)}
-                      className="rounded-lg py-1.5 text-[12px]"
+                      className="rounded-lg py-1 text-[11px]"
                       style={segBtn(settings.editorWidth === id)}
                     >
                       {label}
@@ -417,9 +647,27 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 </div>
 
                 <div
-                  className="space-y-2 pt-2.5 text-[12.5px]"
+                  className="grid grid-cols-2 gap-y-2 gap-x-3 pt-2.5 text-[12px]"
                   style={{ borderTop: "1px solid var(--border-subtle)" }}
                 >
+                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                    <span>Typewriter</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.typewriterMode)}
+                      onChange={(e) => setSetting("typewriterMode", e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#d44d49]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                    <span>Word count</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.showWordCount)}
+                      onChange={(e) => setSetting("showWordCount", e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#d44d49]"
+                    />
+                  </label>
                   <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
                     <span>Auto-sync</span>
                     <input
@@ -441,11 +689,23 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 </div>
 
                 <div
-                  className="mt-2.5 pt-2 text-[10.5px] flex justify-between"
+                  className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.0.1</span>
-                  <span>Ctrl+\ Focus</span>
+                  <span>OutNote v1.0.2</span>
+                  {renderUpdateStatusButton()}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      closeMenus();
+                      onOpenShortcuts();
+                    }}
+                    className="inline-flex items-center gap-1 hover:underline"
+                    title="Keyboard Shortcuts (Ctrl+/)"
+                  >
+                    <Keyboard size={11} />
+                    <span>Ctrl+/</span>
+                  </button>
                 </div>
               </div>
             </>
@@ -479,7 +739,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     border: "1px solid var(--border-subtle)",
                   }}
                 >
-                  {/* Quiet document stats header */}
                   <div
                     className="px-2.5 py-2 text-[11px] flex items-center justify-between tabular-nums"
                     style={{

@@ -229,8 +229,18 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default = "default_font")]
     pub font_family: String,
+    #[serde(default = "default_font_size")]
+    pub font_size: u8,
+    #[serde(default = "default_line_height")]
+    pub line_height: f32,
+    #[serde(default = "default_zoom_level")]
+    pub zoom_level: f32,
     #[serde(default = "default_width")]
     pub editor_width: String,
+    #[serde(default)]
+    pub typewriter_mode: bool,
+    #[serde(default)]
+    pub show_word_count: bool,
     #[serde(default = "default_true")]
     pub auto_sync: bool,
     #[serde(default = "default_sync_interval")]
@@ -255,6 +265,18 @@ fn default_font() -> String {
     "sans".to_string()
 }
 
+fn default_font_size() -> u8 {
+    15
+}
+
+fn default_line_height() -> f32 {
+    1.65
+}
+
+fn default_zoom_level() -> f32 {
+    1.0
+}
+
 fn default_width() -> String {
     "comfortable".to_string()
 }
@@ -268,7 +290,12 @@ impl Default for AppSettings {
         Self {
             theme: default_theme(),
             font_family: default_font(),
+            font_size: default_font_size(),
+            line_height: default_line_height(),
+            zoom_level: default_zoom_level(),
             editor_width: default_width(),
+            typewriter_mode: false,
+            show_word_count: false,
             auto_sync: true,
             sync_interval_secs: default_sync_interval(),
             spellcheck: true,

@@ -4,8 +4,22 @@ import { CommandPalette } from "./components/CommandPalette";
 import { EditorPane } from "./components/EditorPane";
 import { HeaderBar } from "./components/HeaderBar";
 import { NoteList } from "./components/NoteList";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 import { Sidebar } from "./components/Sidebar";
-import { api, listenSsoReady, openExternalUrl, pickSaveMarkdownPath, slugifyFilename } from "./lib/api";
+import {
+  api,
+  applyWebviewZoom,
+  isTauri,
+  listenSsoReady,
+  openExternalUrl,
+  pickSaveMarkdownPath,
+  slugifyFilename,
+} from "./lib/api";
+import {
+  checkForAppUpdate,
+  type AppUpdateHandle,
+  type UpdateState,
+} from "./lib/updater";
 import type {
   ActiveScope,
   AppSettings,
@@ -20,7 +34,12 @@ import type {
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "paper-light",
   fontFamily: "sans",
+  fontSize: 15,
+  lineHeight: 1.65,
+  zoomLevel: 1.0,
   editorWidth: "comfortable",
+  typewriterMode: false,
+  showWordCount: false,
   autoSync: true,
   syncIntervalSecs: 60,
   spellcheck: true,
@@ -52,10 +71,17 @@ export default function App() {
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [workspacesOpen, setWorkspacesOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
+  const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
 
   const localSaveTimerRef = useRef<number | null>(null);
   const bgSyncTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<{ noteId: string; title: string; contentMd: string } | null>(null);
+  const pendingUpdateRef = useRef<AppUpdateHandle | null>(null);
+  const updateStateRef = useRef<UpdateState>(updateState);
+  updateStateRef.current = updateState;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -90,6 +116,10 @@ export default function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
   }, [settings.theme]);
+
+  useEffect(() => {
+    void applyWebviewZoom(settings.zoomLevel || 1.0);
+  }, [settings.zoomLevel]);
 
   const refreshData = useCallback(
     async (
@@ -295,12 +325,16 @@ export default function App() {
 
   const handleSaveContent = useCallback(
     (noteId: string, title: string, contentMd: string) => {
+      pendingSaveRef.current = { noteId, title, contentMd };
       setSaveStatus("saving");
       if (localSaveTimerRef.current) window.clearTimeout(localSaveTimerRef.current);
       localSaveTimerRef.current = window.setTimeout(() => {
         void (async () => {
-          const updated = await api.updateNote(noteId, title, contentMd);
-          setActiveNote((curr) => (curr?.id === noteId ? updated : curr));
+          const pending = pendingSaveRef.current;
+          pendingSaveRef.current = null;
+          if (!pending) return;
+          const updated = await api.updateNote(pending.noteId, pending.title, pending.contentMd);
+          setActiveNote((curr) => (curr?.id === pending.noteId ? updated : curr));
           setSaveStatus("dirty");
           await refreshData(scope, filterQuery, sortBy);
           const ws = workspaces.find((w) => w.id === updated.workspaceId);
@@ -314,6 +348,130 @@ export default function App() {
       }, 320);
     },
     [refreshData, scope, filterQuery, sortBy, workspaces, handleSync],
+  );
+
+  const flushPendingSave = useCallback(async () => {
+    if (localSaveTimerRef.current) {
+      window.clearTimeout(localSaveTimerRef.current);
+      localSaveTimerRef.current = null;
+    }
+    const pending = pendingSaveRef.current;
+    if (!pending) return;
+    pendingSaveRef.current = null;
+    try {
+      await api.updateNote(pending.noteId, pending.title, pending.contentMd);
+    } catch {
+      // Best-effort flush before restart/duplicate
+    }
+  }, []);
+
+  const handleDuplicateNote = useCallback(async () => {
+    if (!activeNote) return;
+    await flushPendingSave();
+    const copy = await api.createNote(
+      activeNote.workspaceId,
+      activeNote.collectionId,
+      `${activeNote.title || "Untitled"} Copy`,
+      activeNote.contentMd,
+      activeNote.isDraft,
+      activeNote.parentNoteId,
+    );
+    await refreshData(scope, filterQuery, sortBy);
+    setActiveNote(copy);
+    setExternalReloadVersion((v) => v + 1);
+    setSaveStatus("dirty");
+    showToast("Note duplicated");
+  }, [activeNote, flushPendingSave, refreshData, scope, filterQuery, sortBy, showToast]);
+
+  const handleCheckForUpdates = useCallback(
+    async (silent: boolean) => {
+      const currentStatus = updateStateRef.current.status;
+      if (
+        currentStatus === "checking" ||
+        currentStatus === "downloading" ||
+        currentStatus === "installing"
+      ) {
+        return;
+      }
+      if (!isTauri) {
+        if (!silent) showToast("Auto-updates are available in the desktop app");
+        return;
+      }
+      setUpdateState({ status: "checking" });
+      try {
+        const handle = await checkForAppUpdate();
+        if (handle) {
+          if (pendingUpdateRef.current) {
+            await pendingUpdateRef.current.close().catch(() => {});
+          }
+          pendingUpdateRef.current = handle;
+          setUpdateState({
+            status: "available",
+            version: handle.version,
+            body: handle.body,
+          });
+          if (!silent) showToast(`OutNote v${handle.version} is ready to install`);
+        } else {
+          setUpdateState({ status: "up-to-date" });
+          if (!silent) showToast("You're on the latest version");
+        }
+      } catch (err) {
+        if (silent) {
+          setUpdateState({ status: "idle" });
+        } else {
+          const message = err instanceof Error ? err.message : "Could not check for updates";
+          setUpdateState({ status: "error", message });
+          showToast(message);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const handleInstallUpdate = useCallback(async () => {
+    const handle = pendingUpdateRef.current;
+    if (!handle) return;
+    await flushPendingSave();
+    setUpdateState({ status: "downloading", version: handle.version, progress: null });
+    try {
+      await handle.install(
+        (progress) => {
+          setUpdateState({ status: "downloading", version: handle.version, progress });
+        },
+        () => {
+          setUpdateState({ status: "installing", version: handle.version });
+        },
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Update failed — please try again";
+      setUpdateState({ status: "available", version: handle.version, body: handle.body });
+      showToast(message);
+    }
+  }, [flushPendingSave, showToast]);
+
+  // Silent background update check on desktop launch (4s delay) and every 6 hours
+  useEffect(() => {
+    if (!isTauri) return;
+    const startupTimer = window.setTimeout(() => {
+      void handleCheckForUpdates(true);
+    }, 4000);
+    const interval = window.setInterval(() => {
+      void handleCheckForUpdates(true);
+    }, 6 * 60 * 60 * 1000);
+    return () => {
+      window.clearTimeout(startupTimer);
+      window.clearInterval(interval);
+      void pendingUpdateRef.current?.close().catch(() => {});
+    };
+  }, [handleCheckForUpdates]);
+
+  const setZoom = useCallback(
+    (nextZoom: number) => {
+      const clamped = Math.max(0.7, Math.min(1.6, Number(nextZoom.toFixed(2))));
+      persistSettings({ ...settingsRef.current, zoomLevel: clamped });
+      showToast(`Zoom ${Math.round(clamped * 100)}%`);
+    },
+    [persistSettings, showToast],
   );
 
   const handleTogglePin = useCallback(async () => {
@@ -492,33 +650,86 @@ export default function App() {
     });
   }, [persistSettings]);
 
-  // Global keyboard shortcuts
+  // Global keyboard shortcuts & Ctrl+Wheel smooth zoom
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === "k") {
+      if (e.key === "Escape" && shortcutsOpen) {
+        setShortcutsOpen(false);
+        return;
+      }
+      if (!mod) return;
+      const lower = e.key.toLowerCase();
+      if (lower === "k" || lower === "o") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
-      } else if (mod && e.key.toLowerCase() === "n") {
+      } else if (lower === "f" && !e.shiftKey) {
+        e.preventDefault();
+        setFindOpen(true);
+      } else if (e.key === "/") {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (lower === "n" && e.shiftKey) {
+        e.preventDefault();
+        void handleCreateNote(activeNote?.id ?? null);
+      } else if (lower === "n") {
         e.preventDefault();
         void handleCreateNote(null);
-      } else if (mod && e.key === "1") {
+      } else if (lower === "d" && e.shiftKey) {
+        e.preventDefault();
+        void handleDuplicateNote();
+      } else if (lower === "p" && e.shiftKey) {
+        e.preventDefault();
+        void handleTogglePin();
+      } else if (e.key === "1") {
         e.preventDefault();
         toggleSidebar();
-      } else if (mod && e.key === "2") {
+      } else if (e.key === "2") {
         e.preventDefault();
         toggleNoteList();
-      } else if (mod && e.key === "\\") {
+      } else if (e.key === "\\") {
         e.preventDefault();
         toggleFocusMode();
-      } else if (mod && e.shiftKey && e.key.toLowerCase() === "s") {
+      } else if (e.shiftKey && lower === "s") {
         e.preventDefault();
         void handleSync(undefined, false);
+      } else if (e.key === "=" || e.key === "+" || e.code === "NumpadAdd") {
+        e.preventDefault();
+        setZoom((settingsRef.current.zoomLevel || 1) + 0.1);
+      } else if (e.key === "-" || e.key === "_" || e.code === "NumpadSubtract") {
+        e.preventDefault();
+        setZoom((settingsRef.current.zoomLevel || 1) - 0.1);
+      } else if (e.key === "0" || e.code === "Numpad0") {
+        e.preventDefault();
+        setZoom(1.0);
       }
     };
+
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      const delta = e.deltaY < 0 ? 0.1 : -0.1;
+      setZoom((settingsRef.current.zoomLevel || 1) + delta);
+    };
+
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleCreateNote, toggleSidebar, toggleNoteList, toggleFocusMode, handleSync]);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("wheel", onWheel);
+    };
+  }, [
+    shortcutsOpen,
+    activeNote?.id,
+    handleCreateNote,
+    handleDuplicateNote,
+    handleTogglePin,
+    toggleSidebar,
+    toggleNoteList,
+    toggleFocusMode,
+    handleSync,
+    setZoom,
+  ]);
 
   const conflictCount = useMemo(
     () => allNotesMeta.filter((n) => n.hasConflict).length,
@@ -584,6 +795,10 @@ export default function App() {
         saveStatus={saveStatus}
         settings={settings}
         onUpdateSettings={persistSettings}
+        updateState={updateState}
+        onCheckForUpdates={() => void handleCheckForUpdates(false)}
+        onInstallUpdate={() => void handleInstallUpdate()}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onOpenSearch={() => setPaletteOpen(true)}
         onCreateNote={() => void handleCreateNote(null)}
         onCreateSubNote={() => void handleCreateNote(activeNote?.id ?? null)}
@@ -641,6 +856,8 @@ export default function App() {
           note={activeNote}
           externalReloadVersion={externalReloadVersion}
           settings={settings}
+          findOpen={findOpen}
+          onCloseFind={() => setFindOpen(false)}
           onSaveContent={handleSaveContent}
           onStatsChange={(w, c) => {
             setWordCount(w);
@@ -661,9 +878,19 @@ export default function App() {
         collections={allCollections}
         onSelectNote={(id) => void handleSelectNote(id)}
         onCreateNote={() => void handleCreateNote(null)}
+        onDuplicateNote={() => void handleDuplicateNote()}
+        onFindInNote={() => setFindOpen(true)}
+        onResetZoom={() => setZoom(1.0)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
+        onCheckForUpdates={() => void handleCheckForUpdates(false)}
         onToggleFocus={toggleFocusMode}
         onSync={() => void handleSync(undefined, false)}
         onOpenWorkspaces={() => setWorkspacesOpen(true)}
+      />
+
+      <ShortcutsModal
+        open={shortcutsOpen}
+        onClose={() => setShortcutsOpen(false)}
       />
 
       <AddWorkspaceModal
