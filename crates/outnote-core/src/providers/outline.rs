@@ -56,7 +56,7 @@ impl OutlineProvider {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
-            .user_agent("OutNote/0.1.0")
+            .user_agent("OutNote/1.0.0")
             .build()?;
         Ok(Self {
             base_url: parsed,
@@ -357,6 +357,23 @@ impl WorkspaceProvider for OutlineProvider {
         Ok(all)
     }
 
+    async fn create_collection(&self, name: &str) -> Result<RemoteCollection> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(OutNoteError::InvalidConfig(
+                "Collection name cannot be empty".into(),
+            ));
+        }
+        let resp = self
+            .rpc("collections.create", json!({ "name": trimmed }))
+            .await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in collections.create".into()))?;
+        parse_collection(data, 999)
+            .ok_or_else(|| OutNoteError::Provider("Invalid collection payload".into()))
+    }
+
     async fn list_notes(&self) -> Result<Vec<RemoteNote>> {
         let mut all = Vec::new();
         let mut offset = 0usize;
@@ -470,6 +487,37 @@ impl WorkspaceProvider for OutlineProvider {
             .ok_or_else(|| OutNoteError::Provider("Missing data in documents.update".into()))?;
         parse_document(data)
             .ok_or_else(|| OutNoteError::Provider("Invalid document payload".into()))
+    }
+
+    async fn move_note(
+        &self,
+        remote_id: &str,
+        collection_remote_id: &str,
+        parent_remote_id: Option<&str>,
+    ) -> Result<RemoteNote> {
+        let mut payload = json!({
+            "id": remote_id,
+            "collectionId": collection_remote_id,
+        });
+        if let Some(pid) = parent_remote_id {
+            payload["parentDocumentId"] = json!(pid);
+        } else {
+            payload["parentDocumentId"] = Value::Null;
+        }
+        let resp = self.rpc("documents.move", payload).await?;
+        if let Some(doc) = resp
+            .get("data")
+            .and_then(|d| d.get("documents"))
+            .and_then(|a| a.as_array())
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|v| v.get("id").and_then(|x| x.as_str()) == Some(remote_id))
+            })
+            .and_then(parse_document)
+        {
+            return Ok(doc);
+        }
+        self.get_note(remote_id).await
     }
 
     async fn delete_note(&self, remote_id: &str) -> Result<()> {

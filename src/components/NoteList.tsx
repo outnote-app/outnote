@@ -1,9 +1,12 @@
-import React from "react";
-import { AlertTriangle, CloudOff, Pin, Plus, Search, X } from "lucide-react";
+import React, { useMemo, useState } from "react";
+import { ArrowUpDown, Check, ChevronDown, ChevronRight, Pin, Search, X } from "lucide-react";
+import { buildNoteTree } from "../lib/api";
 import type { NoteSummary } from "../lib/types";
 
 interface NoteListProps {
+  visible: boolean;
   scopeTitle: string;
+  groupHierarchy: boolean;
   notes: NoteSummary[];
   activeNoteId: string | null;
   onSelectNote: (noteId: string) => void;
@@ -29,7 +32,9 @@ function formatRelativeTime(iso: string): string {
 }
 
 export const NoteList: React.FC<NoteListProps> = ({
+  visible,
   scopeTitle,
+  groupHierarchy,
   notes,
   activeNoteId,
   onSelectNote,
@@ -39,184 +44,248 @@ export const NoteList: React.FC<NoteListProps> = ({
   sortBy,
   onSortByChange,
 }) => {
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [sortOpen, setSortOpen] = useState(false);
+  const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
+
+  const treeItems = useMemo(
+    () => (groupHierarchy ? buildNoteTree(notes) : notes.map((n) => ({ note: n, children: [] }))),
+    [groupHierarchy, notes],
+  );
+
+  const toggleParent = (noteId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setCollapsedParents((prev) => {
+      const next = new Set(prev);
+      if (next.has(noteId)) next.delete(noteId);
+      else next.add(noteId);
+      return next;
+    });
+  };
+
+  const renderCard = (n: NoteSummary, isChild = false, hasChildren = false) => {
+    const active = n.id === activeNoteId;
+    const isCollapsed = collapsedParents.has(n.id);
+    const statusDot = n.hasConflict
+      ? "var(--accent)"
+      : n.localDirty
+        ? "var(--text-faint)"
+        : null;
+
+    return (
+      <button
+        key={n.id}
+        onClick={() => onSelectNote(n.id)}
+        className="group w-full rounded-xl px-3 py-2.5 text-left transition-all"
+        style={{
+          paddingLeft: isChild ? 26 : 12,
+          background: active ? "var(--bg-list-active)" : "transparent",
+          boxShadow: active ? "var(--shadow-card)" : "none",
+        }}
+      >
+        <div className="flex items-center gap-1.5">
+          {hasChildren && (
+            <span
+              onClick={(e) => toggleParent(n.id, e)}
+              className="flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-55 hover:opacity-100"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+            </span>
+          )}
+          <span
+            className="min-w-0 flex-1 truncate text-[13.2px] font-semibold leading-snug"
+            style={{ color: "var(--text-primary)" }}
+          >
+            {n.title || "Untitled"}
+          </span>
+          {n.pinned && (
+            <Pin
+              size={10}
+              className="shrink-0 opacity-70"
+              style={{ color: "var(--accent)" }}
+            />
+          )}
+          {statusDot && (
+            <span
+              className="h-[5px] w-[5px] shrink-0 rounded-full"
+              style={{ background: statusDot }}
+              title={n.hasConflict ? "Conflict needs review" : "Pending sync"}
+            />
+          )}
+        </div>
+
+        {n.excerpt && (
+          <p
+            className="mt-1 line-clamp-2 text-[12px] leading-[1.48]"
+            style={{ color: "var(--text-secondary)" }}
+          >
+            {n.excerpt}
+          </p>
+        )}
+
+        <div
+          className="mt-1.5 text-[10.8px] tabular-nums"
+          style={{ color: "var(--text-muted)" }}
+        >
+          {formatRelativeTime(n.updatedAt)}
+        </div>
+      </button>
+    );
+  };
+
   return (
     <section
-      className="flex h-full w-[276px] shrink-0 flex-col"
+      aria-label="Notes"
+      className="pane-shell h-full shrink-0"
       style={{
+        width: visible ? 256 : 0,
+        opacity: visible ? 1 : 0,
         background: "var(--bg-list)",
-        borderRight: "1px solid var(--border-subtle)",
+        borderRight: visible ? "1px solid var(--border-subtle)" : "none",
       }}
     >
-      {/* Header */}
-      <div className="flex items-center justify-between px-3.5 pt-3.5 pb-2">
-        <div className="min-w-0 flex-1">
+      <div className="flex h-full w-[256px] flex-col">
+        {/* Minimal 36px Header */}
+        <div className="relative flex h-[38px] shrink-0 items-center justify-between px-3">
           <h2
-            className="truncate text-[14px] font-semibold tracking-tight"
-            style={{ color: "var(--text-primary)" }}
+            className="truncate text-[12.5px] font-semibold tracking-tight"
+            style={{ color: "var(--text-secondary)" }}
           >
             {scopeTitle}
           </h2>
-          <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-            {notes.length} {notes.length === 1 ? "note" : "notes"}
+          <div className="flex items-center gap-0.5">
+            <button
+              className="icon-btn"
+              style={{ width: 24, height: 24 }}
+              data-active={filterOpen || Boolean(filterQuery)}
+              onClick={() => {
+                if (filterOpen && filterQuery) onFilterQueryChange("");
+                setFilterOpen((v) => !v);
+                setSortOpen(false);
+              }}
+              title="Filter list"
+              aria-label="Filter list"
+            >
+              <Search size={13} strokeWidth={1.75} />
+            </button>
+            <div className="relative">
+              <button
+                className="icon-btn"
+                style={{ width: 24, height: 24 }}
+                data-active={sortOpen}
+                onClick={() => setSortOpen((v) => !v)}
+                title="Sort notes"
+                aria-label="Sort notes"
+              >
+                <ArrowUpDown size={13} strokeWidth={1.75} />
+              </button>
+              {sortOpen && (
+                <>
+                  <div className="fixed inset-0 z-20" onClick={() => setSortOpen(false)} />
+                  <div
+                    className="absolute right-0 top-[28px] z-30 w-[136px] rounded-xl p-1"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      boxShadow: "var(--shadow-pop)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    {(
+                      [
+                        ["updated", "Last updated"],
+                        ["created", "Date created"],
+                        ["title", "Title (A–Z)"],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        onClick={() => {
+                          onSortByChange(id);
+                          setSortOpen(false);
+                        }}
+                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--bg-hover)]"
+                        style={{
+                          color: sortBy === id ? "var(--accent)" : "var(--text-primary)",
+                          fontWeight: sortBy === id ? 600 : 450,
+                        }}
+                      >
+                        <span>{label}</span>
+                        {sortBy === id && <Check size={12} />}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
           </div>
         </div>
-        <button
-          onClick={onCreateNote}
-          title="New note (Ctrl+N)"
-          className="flex h-7 w-7 items-center justify-center rounded-lg transition-colors"
-          style={{
-            background: "var(--accent)",
-            color: "var(--accent-text)",
-          }}
-        >
-          <Plus size={15} strokeWidth={2.2} />
-        </button>
-      </div>
 
-      {/* Inline filter + sort */}
-      <div className="flex items-center gap-1.5 px-3 pb-2.5">
-        <div
-          className="flex flex-1 items-center gap-1.5 rounded-lg px-2 py-1"
-          style={{
-            background: "var(--bg-editor)",
-            border: "1px solid var(--border-subtle)",
-          }}
-        >
-          <Search size={12} style={{ color: "var(--text-muted)" }} />
-          <input
-            value={filterQuery}
-            onChange={(e) => onFilterQueryChange(e.target.value)}
-            placeholder="Filter…"
-            className="w-full bg-transparent text-[12px] outline-none"
-            style={{ color: "var(--text-primary)" }}
-          />
-          {filterQuery && (
-            <button
-              onClick={() => onFilterQueryChange("")}
-              className="opacity-60 hover:opacity-100"
-              style={{ color: "var(--text-muted)" }}
+        {/* Toggleable inline filter input */}
+        {(filterOpen || filterQuery) && (
+          <div className="px-2.5 pb-2">
+            <div
+              className="flex items-center gap-1.5 rounded-lg px-2 py-1"
+              style={{
+                background: "var(--bg-editor)",
+                border: "1px solid var(--border-subtle)",
+              }}
             >
-              <X size={12} />
-            </button>
+              <Search size={11.5} style={{ color: "var(--text-muted)" }} />
+              <input
+                autoFocus
+                value={filterQuery}
+                onChange={(e) => onFilterQueryChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") {
+                    onFilterQueryChange("");
+                    setFilterOpen(false);
+                  }
+                }}
+                placeholder="Filter notes…"
+                className="w-full bg-transparent text-[12px] outline-none"
+                style={{ color: "var(--text-primary)" }}
+              />
+              {filterQuery && (
+                <button
+                  onClick={() => onFilterQueryChange("")}
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <X size={11.5} />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Calm Bear cards */}
+        <div className="flex-1 overflow-y-auto px-2 pb-4 space-y-0.5">
+          {treeItems.length === 0 ? (
+            <div className="px-4 py-14 text-center">
+              <p className="text-[12.5px]" style={{ color: "var(--text-muted)" }}>
+                No notes yet.
+              </p>
+              <button
+                onClick={onCreateNote}
+                className="mt-3 rounded-lg px-3 py-1.5 text-[12px] font-medium"
+                style={{ background: "var(--bg-tag)", color: "var(--accent)" }}
+              >
+                New note
+              </button>
+            </div>
+          ) : (
+            treeItems.map(({ note, children }) => (
+              <div key={note.id}>
+                {renderCard(note, false, children.length > 0)}
+                {children.length > 0 && !collapsedParents.has(note.id) && (
+                  <div className="space-y-0.5">
+                    {children.map((child) => renderCard(child, true, false))}
+                  </div>
+                )}
+              </div>
+            ))
           )}
         </div>
-        <select
-          aria-label="Sort notes"
-          value={sortBy}
-          onChange={(e) => onSortByChange(e.target.value as "updated" | "title" | "created")}
-          className="rounded-lg px-1.5 py-1 text-[11.5px] outline-none"
-          style={{
-            background: "var(--bg-editor)",
-            border: "1px solid var(--border-subtle)",
-            color: "var(--text-secondary)",
-          }}
-        >
-          <option value="updated">Updated</option>
-          <option value="created">Created</option>
-          <option value="title">Title</option>
-        </select>
-      </div>
-
-      {/* Note cards */}
-      <div className="flex-1 overflow-y-auto px-2 pb-4 space-y-1">
-        {notes.length === 0 ? (
-          <div className="px-4 py-12 text-center">
-            <p className="text-[13px]" style={{ color: "var(--text-muted)" }}>
-              No notes here yet.
-            </p>
-            <button
-              onClick={onCreateNote}
-              className="mt-3 rounded-lg px-3 py-1.5 text-[12.5px] font-medium"
-              style={{ background: "var(--bg-tag)", color: "var(--accent)" }}
-            >
-              Create a note
-            </button>
-          </div>
-        ) : (
-          notes.map((n) => {
-            const active = n.id === activeNoteId;
-            return (
-              <button
-                key={n.id}
-                onClick={() => onSelectNote(n.id)}
-                className="w-full rounded-xl px-3 py-2.5 text-left transition-all"
-                style={{
-                  background: active ? "var(--bg-list-active)" : "transparent",
-                  boxShadow: active ? "var(--shadow-card)" : "none",
-                }}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span
-                    className="truncate text-[13.5px] font-semibold leading-snug"
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    {n.title || "Untitled"}
-                  </span>
-                  <span
-                    className="mt-0.5 shrink-0 text-[11px] tabular-nums"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    {formatRelativeTime(n.updatedAt)}
-                  </span>
-                </div>
-
-                {n.excerpt && (
-                  <p
-                    className="mt-1 line-clamp-2 text-[12.2px] leading-relaxed"
-                    style={{ color: "var(--text-secondary)" }}
-                  >
-                    {n.excerpt}
-                  </p>
-                )}
-
-                <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  {n.pinned && (
-                    <span
-                      className="inline-flex items-center gap-0.5 text-[10.5px] font-medium"
-                      style={{ color: "var(--accent)" }}
-                    >
-                      <Pin size={10} /> Pinned
-                    </span>
-                  )}
-                  {n.hasConflict && (
-                    <span
-                      className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-semibold"
-                      style={{ background: "var(--danger-bg)", color: "var(--danger-text)" }}
-                    >
-                      <AlertTriangle size={10} /> Conflict
-                    </span>
-                  )}
-                  {n.localDirty && !n.hasConflict && (
-                    <span
-                      className="inline-flex items-center gap-0.5 text-[10.5px]"
-                      style={{ color: "var(--text-muted)" }}
-                      title="Pending sync"
-                    >
-                      <CloudOff size={10} /> Unsynced
-                    </span>
-                  )}
-                  {n.isDraft && (
-                    <span
-                      className="rounded px-1.5 py-0.5 text-[10px] font-medium"
-                      style={{ background: "var(--bg-sidebar-hover)", color: "var(--text-muted)" }}
-                    >
-                      Draft
-                    </span>
-                  )}
-                  {n.tags.slice(0, 2).map((tag) => (
-                    <span
-                      key={tag}
-                      className="rounded px-1.5 py-0.5 text-[10.5px] font-medium"
-                      style={{ background: "var(--bg-tag)", color: "var(--accent)" }}
-                    >
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              </button>
-            );
-          })
-        )}
       </div>
     </section>
   );

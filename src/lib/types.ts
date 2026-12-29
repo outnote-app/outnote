@@ -121,6 +121,10 @@ export interface AppSettings {
   autoSync: boolean;
   syncIntervalSecs: number;
   spellcheck: boolean;
+  showSidebar: boolean;
+  showNoteList: boolean;
+  lastWorkspaceId: string | null;
+  lastNoteId: string | null;
 }
 
 export interface SsoReadyPayload {
@@ -136,5 +140,5 @@ export type ActiveScope =
   | { kind: "pinned" }
   | { kind: "drafts" }
   | { kind: "conflicts" }
-  | { kind: "collection"; collectionId: string }
+  | { kind: "collection"; workspaceId: string; collectionId: string }
   | { kind: "tag"; tag: string };

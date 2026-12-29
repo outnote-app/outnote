@@ -1,31 +1,31 @@
 # OutNote
 
-A sleek, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
+A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
 
-> **Status:** Early `v0.1` alpha. Windows installers (`.msi` / `.exe`) are built automatically on every push to `main` via GitHub Actions.
+> **OutNote v1.0.0** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux.
 
 ---
 
-## Why OutNote?
+## Design Philosophy
 
-- **Calm, Bear-inspired 3-pane writing experience:** Sidebar, note cards, and a generous distraction-free editor with *Paper Light*, *Warm Sepia*, and *Dark Graphite* themes plus Focus Mode (`Ctrl+\`).
-- **Native Outline integration — including SSO-protected servers:** Connect via a standard **Outline API Token** *or* via **Browser SSO**, which opens a native WebView window so OutNote works out of the box behind Google Cloud IAP, Cloudflare Access, Authentik, Okta, or any OIDC reverse proxy — with zero server changes required.
-- **Multiple workspaces in one sidebar:** Keep personal plain-text `.md` folders right alongside one or more team Outline wikis.
-- **Local-first speed:** Notes are cached in **SQLite + FTS5**, enabling instant startup, offline reading/editing, and sub-10ms search via `Ctrl+K`.
-- **Conflict-safe sync:** Before pushing edits to Outline, OutNote checks the document's remote revision. If a teammate updated the document in the browser, OutNote preserves both versions instead of silently overwriting their work.
-- **Rich Markdown editing:** Headings, bold/italic/strikethrough, interactive checklists, syntax-highlighted code blocks, tables, `/` slash commands, clipboard image paste, internal `[[wiki links]]`, and nested `#tags`.
-- **Lightweight native shell:** Built on Tauri v2 (uses Windows' built-in WebView2 instead of bundling Chromium).
+- **Calmer than UpNote, inspired by Bear:** Generous margins, warm editorial typography (*Paper Light*, *Warm Sepia*, *Dark Graphite*), inline `#tag` highlighting, and whisper-quiet hairlines.
+- **Modern icon-driven header bar:** Pane toggles, quick search, new note, sync, pin, appearance popover, note actions/stats, and workspace manager all sit cleanly as crisp icons in a single 42px header — leaving zero permanent toolbars or footers on the writing canvas.
+- **Unified navigation for Outline & local folders:** Forget workspace dropdowns and deeply nested wiki clutter. Every connected local folder and Outline collection appears cleanly in one collapsible sidebar, with Outline sub-documents tucked neatly into a calm 1-level tree.
+- **Native Outline Browser SSO:** Connect Outline deployments behind Google Cloud IAP, Cloudflare Access, Authentik, Okta, or any OIDC reverse proxy using a native WebView sign-in window — zero server changes required.
+- **Local-first speed:** Cached in **SQLite + FTS5** for instant startup, offline editing, and sub-10ms cross-workspace search via `Ctrl+K`.
+- **Conflict-safe sync:** Revision checks protect teammates' edits before pushing, offering clean *Keep both*, *Use remote*, or *Keep mine* choices with inline remote comparison.
+- **Outline-compatible callouts & rich Markdown:** Renders and round-trips `:::info`, `:::tip`, `:::warning`, and `:::success` callout blocks alongside checklists, tables, syntax-highlighted code blocks, clipboard image paste, `[[wiki links]]`, and a cursor-anchored `/` block menu.
 
 ---
 
 ## Quick Start (Windows)
 
-1. Download the latest `OutNote` installer (`.exe` NSIS setup or `.msi`) from the **Actions** tab (artifact `outnote-windows-installers`) or **Releases**.
-2. Launch **OutNote**. *(Early alpha builds are unsigned, so Windows SmartScreen may show "More info → Run anyway". Code signing for open-source releases is on the roadmap.)*
-3. Add a workspace:
-   - **Outline SSO (recommended for SSO/IAP-protected instances):** Select **Outline SSO**, enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in with Browser**, and complete your normal login/MFA flow. OutNote captures the session cookies securely in Windows Credential Manager and syncs automatically.
+1. Download the latest `OutNote` installer (`OutNote_1.0.0_x64-setup.exe` or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
+2. Launch **OutNote**. *(Community builds are currently unsigned, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned.)*
+3. Click the **Workspaces** icon in the top-right header (or follow the first-run prompt):
+   - **Outline SSO (recommended for SSO/IAP-protected instances):** Enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in with Browser**, and complete your normal sign-in/MFA flow. Session cookies are stored securely in Windows Credential Manager.
    - **Outline API Token:** Paste an `ol_api_...` token generated in Outline under **Settings → API**.
-   - **Local Folder:** Point OutNote at any folder of `.md` files (subfolders map to collections; pasted images live in `_assets/`).
+   - **Local Folder:** Point OutNote at any folder of `.md` files (subfolders become collections; pasted images live in `_assets/`).
 
 ---
 
@@ -33,12 +33,13 @@ A sleek, Bear-inspired, local-first desktop client for **Outline** wikis and **l
 
 | Shortcut | Action |
 | --- | --- |
-| `Ctrl+K` | Quick Switcher & Instant FTS5 Search |
+| `Ctrl+K` | Global Search & Command Palette (across all workspaces) |
 | `Ctrl+N` | New Note |
-| `Ctrl+\` | Toggle Focus Mode |
+| `Ctrl+1` | Toggle Sidebar |
+| `Ctrl+2` | Toggle Note List |
+| `Ctrl+\` | Toggle Focus Mode (hide/show both panes) |
 | `Ctrl+Shift+S` | Sync Workspace Now |
-| `Ctrl+,` | Appearance & Sync Settings |
-| `/` | Insert block (Heading, Checklist, Table, Code, Quote, Divider) |
+| `/` | Cursor-anchored block menu (Headings, Callouts, Checklist, Table, Code, Quote, Divider) |
 
 ---
 
@@ -50,37 +51,36 @@ outnote/
 │                          # LocalFolderProvider, OutlineProvider, conflict-safe SyncEngine
 ├── src-tauri/             # Thin Tauri v2 shell: WebView2 window, native SSO cookie capture,
 │                          # OS Credential Manager / Keychain secret store, IPC commands
-└── src/                   # React 19 + Tailwind v4 + TipTap v3 Bear-inspired frontend
+└── src/                   # React 19 + Tailwind v4 + TipTap v3 Bear-inspired minimalist UI
 ```
 
-Credentials are stored in the native OS keyring (**Windows Credential Manager** / **macOS Keychain**) with a `0600` local file fallback where an OS keyring isn't available.
+Credentials are stored in the native OS keyring (**Windows Credential Manager** / **macOS Keychain**) with a `0600` local fallback where an OS keyring isn't available.
 
-When downloading or uploading Outline attachments, OutNote forwards authentication credentials **only** on same-origin requests — never to cross-origin presigned S3/GCS URLs.
+When uploading or downloading Outline attachments, OutNote forwards authentication credentials **only** on same-origin requests — never to cross-origin presigned S3/GCS URLs.
 
 ---
 
 ## Local Development
 
-Prerequisites: Node.js 22+, `pnpm`, Rust stable, and (for running the desktop shell) platform Tauri prerequisites (WebView2 on Windows, Xcode CLT on macOS, `webkit2gtk-4.1` on Linux).
+Prerequisites: Node.js 22+, `pnpm`, Rust stable, and platform Tauri prerequisites (WebView2 on Windows, Xcode CLT on macOS, `webkit2gtk-4.1` on Linux).
 
 ```bash
-# Install frontend dependencies
 pnpm install
 
-# Run pure Rust core tests & lints (no GUI deps required)
+# Pure Rust core checks (runs on headless Linux with zero GUI deps)
 cargo fmt --all -- --check
 cargo clippy -p outnote-core --all-targets -- -D warnings
 cargo test -p outnote-core
 
-# Typecheck, test, and build the frontend
+# Frontend checks
 pnpm typecheck
 pnpm test
 pnpm build
 
-# Launch browser preview mode (in-memory demo workspace)
+# Browser preview mode (in-memory demo workspace)
 pnpm dev
 
-# Launch the full Tauri desktop app
+# Full native desktop app
 pnpm tauri dev
 ```
 
@@ -88,10 +88,10 @@ pnpm tauri dev
 
 ## Roadmap
 
-- **v0.2:** Real-time collaborative editing via Outline's Yjs / Hocuspocus WebSocket (`/collaboration`)
-- **v0.3:** Global quick-capture hotkey (`Ctrl+Alt+N`), PDF/HTML export, and nested page tree drag-and-drop
-- **v0.4:** Windows code signing (SignPath.io / Trusted Signing), WinGet package manifest, and signed auto-updates
-- **Future:** Optional additional providers (BookStack, Docmost, Git sync)
+- **v1.1:** Real-time collaborative editing via Outline's Yjs / Hocuspocus WebSocket (`/collaboration`)
+- **v1.2:** Global quick-capture hotkey (`Ctrl+Alt+N`), system tray, and PDF/HTML export
+- **v1.3:** Windows code signing, WinGet package manifest, and signed auto-updates
+- **Future:** Additional backends (BookStack, Docmost, Git sync)
 
 ---
 

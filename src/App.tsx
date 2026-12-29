@@ -2,10 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AddWorkspaceModal } from "./components/AddWorkspaceModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { EditorPane } from "./components/EditorPane";
+import { HeaderBar } from "./components/HeaderBar";
 import { NoteList } from "./components/NoteList";
-import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
-import { api, listenSsoReady } from "./lib/api";
+import { api, listenSsoReady, openExternalUrl, pickSaveMarkdownPath, slugifyFilename } from "./lib/api";
 import type {
   ActiveScope,
   AppSettings,
@@ -24,60 +24,86 @@ const DEFAULT_SETTINGS: AppSettings = {
   autoSync: true,
   syncIntervalSecs: 60,
   spellcheck: true,
+  showSidebar: true,
+  showNoteList: true,
+  lastWorkspaceId: null,
+  lastNoteId: null,
 };
 
 export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null);
-  const [collections, setCollections] = useState<Collection[]>([]);
+  const [allCollections, setAllCollections] = useState<Collection[]>([]);
   const [allNotesMeta, setAllNotesMeta] = useState<NoteSummary[]>([]);
   const [visibleNotes, setVisibleNotes] = useState<NoteSummary[]>([]);
   const [tags, setTags] = useState<TagCount[]>([]);
+
   const [scope, setScope] = useState<ActiveScope>({ kind: "all" });
   const [filterQuery, setFilterQuery] = useState("");
   const [sortBy, setSortBy] = useState<"updated" | "title" | "created">("updated");
 
   const [activeNote, setActiveNote] = useState<Note | null>(null);
   const [externalReloadVersion, setExternalReloadVersion] = useState(0);
+  const [wordCount, setWordCount] = useState(0);
+  const [charCount, setCharCount] = useState(0);
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "dirty" | "synced">("saved");
   const [syncing, setSyncing] = useState(false);
   const [authExpiredWsIds, setAuthExpiredWsIds] = useState<Set<string>>(() => new Set());
   const [toast, setToast] = useState<string | null>(null);
 
-  const [focusMode, setFocusMode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [addWsOpen, setAddWsOpen] = useState(false);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [workspacesOpen, setWorkspacesOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
 
   const localSaveTimerRef = useRef<number | null>(null);
   const bgSyncTimerRef = useRef<number | null>(null);
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
-  const activeWorkspace = useMemo(
-    () => workspaces.find((w) => w.id === activeWorkspaceId) ?? null,
-    [workspaces, activeWorkspaceId],
-  );
+  const activeWorkspace = useMemo(() => {
+    const wsId =
+      activeNote?.workspaceId ??
+      (scope.kind === "collection" ? scope.workspaceId : null) ??
+      workspaces[0]?.id ??
+      null;
+    return workspaces.find((w) => w.id === wsId) ?? null;
+  }, [workspaces, activeNote?.workspaceId, scope]);
+
+  const activeCollection = useMemo(() => {
+    const cid =
+      activeNote?.collectionId ??
+      (scope.kind === "collection" ? scope.collectionId : null);
+    return allCollections.find((c) => c.id === cid) ?? null;
+  }, [allCollections, activeNote?.collectionId, scope]);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((curr) => (curr === msg ? null : curr));
-    }, 3200);
+    }, 2800);
   }, []);
 
-  // Apply theme to root document
+  const persistSettings = useCallback((next: AppSettings) => {
+    setSettings(next);
+    void api.saveSettings(next);
+  }, []);
+
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
   }, [settings.theme]);
 
-  const refreshWorkspaceData = useCallback(
-    async (wsId: string, nextScope: ActiveScope, query: string, sort: "updated" | "title" | "created") => {
-      const [cols, allMeta, tagList, scopedNotes] = await Promise.all([
-        api.listCollections(wsId),
-        api.listNotes({ workspaceId: wsId, sortBy: sort }),
-        api.listTags(wsId),
+  const refreshData = useCallback(
+    async (
+      nextScope: ActiveScope,
+      query: string,
+      sort: "updated" | "title" | "created",
+    ) => {
+      const [wsList, cols, allMeta, tagList, scoped] = await Promise.all([
+        api.listWorkspaces(),
+        api.listAllCollections(),
+        api.listNotes({ sortBy: sort }),
+        api.listTags(null),
         api.listNotes({
-          workspaceId: wsId,
+          workspaceId: nextScope.kind === "collection" ? nextScope.workspaceId : null,
           collectionId: nextScope.kind === "collection" ? nextScope.collectionId : null,
           tag: nextScope.kind === "tag" ? nextScope.tag : null,
           pinnedOnly: nextScope.kind === "pinned",
@@ -87,77 +113,96 @@ export default function App() {
           sortBy: sort,
         }),
       ]);
-      setCollections(cols);
+      setWorkspaces(wsList);
+      setAllCollections(cols);
       setAllNotesMeta(allMeta);
       setTags(tagList);
-      setVisibleNotes(scopedNotes);
-      return scopedNotes;
+      setVisibleNotes(scoped);
+      return { wsList, scoped };
     },
     [],
   );
 
-  // Initial load
+  // Initial load — restores last note and pane layout cleanly
   useEffect(() => {
     void (async () => {
-      const [s, wsList] = await Promise.all([api.getSettings(), api.listWorkspaces()]);
-      setSettings(s);
-      setWorkspaces(wsList);
-      if (wsList.length > 0) {
-        const first = wsList[0].id;
-        setActiveWorkspaceId(first);
-        const notes = await refreshWorkspaceData(first, { kind: "all" }, "", "updated");
-        if (notes.length > 0) {
-          const full = await api.getNote(notes[0].id);
-          setActiveNote(full);
-          setExternalReloadVersion((v) => v + 1);
-        }
-      } else {
-        setAddWsOpen(true);
+      const loadedSettings = await api.getSettings();
+      setSettings(loadedSettings);
+      const { wsList, scoped } = await refreshData({ kind: "all" }, "", "updated");
+      if (wsList.length === 0) {
+        setWorkspacesOpen(true);
+        return;
+      }
+      const initialId =
+        loadedSettings.lastNoteId && scoped.some((n) => n.id === loadedSettings.lastNoteId)
+          ? loadedSettings.lastNoteId
+          : scoped[0]?.id;
+      if (initialId) {
+        const full = await api.getNote(initialId);
+        setActiveNote(full);
+        setExternalReloadVersion((v) => v + 1);
+        setSaveStatus(full.localDirty ? "dirty" : "saved");
       }
     })();
-  }, [refreshWorkspaceData]);
+  }, [refreshData]);
 
-  // Reload list when workspace/scope/filter/sort changes
+  // Reload list when scope/filter/sort changes
   useEffect(() => {
-    if (!activeWorkspaceId) return;
-    void refreshWorkspaceData(activeWorkspaceId, scope, filterQuery, sortBy);
-  }, [activeWorkspaceId, scope, filterQuery, sortBy, refreshWorkspaceData]);
+    void refreshData(scope, filterQuery, sortBy);
+  }, [scope, filterQuery, sortBy, refreshData]);
+
+  const handleSelectNote = useCallback(
+    async (noteId: string) => {
+      const full = await api.getNote(noteId);
+      setActiveNote(full);
+      setExternalReloadVersion((v) => v + 1);
+      setSaveStatus(full.localDirty ? "dirty" : "saved");
+      const curr = settingsRef.current;
+      if (curr.lastNoteId !== full.id || curr.lastWorkspaceId !== full.workspaceId) {
+        persistSettings({
+          ...curr,
+          lastNoteId: full.id,
+          lastWorkspaceId: full.workspaceId,
+        });
+      }
+    },
+    [persistSettings],
+  );
 
   const handleSync = useCallback(
-    async (silent = false) => {
-      if (!activeWorkspaceId || syncing) return;
+    async (targetWsId?: string, silent = false) => {
+      const wsId = targetWsId ?? activeWorkspace?.id;
+      if (!wsId || syncing) return;
       setSyncing(true);
       try {
-        const res = await api.syncWorkspace(activeWorkspaceId);
+        const res = await api.syncWorkspace(wsId);
         if (res.authExpired) {
-          setAuthExpiredWsIds((prev) => new Set(prev).add(activeWorkspaceId));
+          setAuthExpiredWsIds((prev) => new Set(prev).add(wsId));
           if (!silent) showToast("Session expired — please sign in again.");
           return;
         }
         setAuthExpiredWsIds((prev) => {
           const next = new Set(prev);
-          next.delete(activeWorkspaceId);
+          next.delete(wsId);
           return next;
         });
-        await refreshWorkspaceData(activeWorkspaceId, scope, filterQuery, sortBy);
-        if (activeNote) {
+        await refreshData(scope, filterQuery, sortBy);
+        if (activeNote && activeNote.workspaceId === wsId) {
           const refreshed = await api.getNote(activeNote.id).catch(() => null);
           if (refreshed) {
             setActiveNote(refreshed);
-            if (!refreshed.localDirty) {
-              setSaveStatus("synced");
-            }
+            if (!refreshed.localDirty) setSaveStatus("synced");
             if (res.notesPulled > 0 || res.conflicts > 0) {
               setExternalReloadVersion((v) => v + 1);
             }
           }
         }
         if (!silent) {
-          if (res.conflicts > 0) {
-            showToast(`Synced with ${res.conflicts} conflict${res.conflicts > 1 ? "s" : ""} to review.`);
-          } else {
-            showToast(res.message || `Synced (${res.notesPulled} pulled, ${res.notesPushed} pushed).`);
-          }
+          showToast(
+            res.conflicts > 0
+              ? `Synced — ${res.conflicts} conflict${res.conflicts > 1 ? "s" : ""} to review.`
+              : res.message || `Synced (${res.notesPulled}↓ ${res.notesPushed}↑)`,
+          );
         }
       } catch (err) {
         if (!silent) showToast(err instanceof Error ? err.message : "Sync failed");
@@ -165,10 +210,10 @@ export default function App() {
         setSyncing(false);
       }
     },
-    [activeWorkspaceId, syncing, refreshWorkspaceData, scope, filterQuery, sortBy, activeNote, showToast],
+    [activeWorkspace?.id, syncing, refreshData, scope, filterQuery, sortBy, activeNote, showToast],
   );
 
-  // Listen for SSO re-authentication completing for an existing workspace
+  // Listen for SSO re-auth completing for an existing workspace
   useEffect(() => {
     let unlisten = () => {};
     listenSsoReady((payload) => {
@@ -178,63 +223,50 @@ export default function App() {
           next.delete(payload.workspaceId!);
           return next;
         });
-        showToast(`Signed back in to ${payload.teamName}.`);
-        if (payload.workspaceId === activeWorkspaceId) {
-          void handleSync(true);
-        }
+        showToast(`Signed back in to ${payload.teamName}`);
+        void handleSync(payload.workspaceId, true);
       }
     }).then((fn) => {
       unlisten = fn;
     });
     return () => unlisten();
-  }, [activeWorkspaceId, handleSync, showToast]);
+  }, [handleSync, showToast]);
 
-  const handleSelectNote = useCallback(async (noteId: string) => {
-    const full = await api.getNote(noteId);
-    setActiveNote(full);
-    setExternalReloadVersion((v) => v + 1);
-    setSaveStatus(full.localDirty ? "dirty" : "saved");
-  }, []);
-
-  const handleSelectWorkspace = useCallback(
-    async (wsId: string) => {
-      setActiveWorkspaceId(wsId);
-      setScope({ kind: "all" });
-      setFilterQuery("");
-      const notes = await refreshWorkspaceData(wsId, { kind: "all" }, "", sortBy);
-      if (notes.length > 0) {
-        const full = await api.getNote(notes[0].id);
-        setActiveNote(full);
-        setExternalReloadVersion((v) => v + 1);
-      } else {
-        setActiveNote(null);
+  const handleCreateNote = useCallback(
+    async (parentNoteId: string | null = null) => {
+      if (workspaces.length === 0) {
+        setWorkspacesOpen(true);
+        return;
       }
-    },
-    [refreshWorkspaceData, sortBy],
-  );
+      const wsId =
+        parentNoteId && activeNote
+          ? activeNote.workspaceId
+          : scope.kind === "collection"
+            ? scope.workspaceId
+            : activeWorkspace?.id ?? workspaces[0].id;
+      const collectionId =
+        parentNoteId && activeNote
+          ? activeNote.collectionId
+          : scope.kind === "collection"
+            ? scope.collectionId
+            : allCollections.find((c) => c.workspaceId === wsId)?.id ?? null;
+      const seedMd = scope.kind === "tag" && !parentNoteId ? `#${scope.tag}\n\n` : "";
 
-  const handleCreateNote = useCallback(async () => {
-    if (!activeWorkspaceId) {
-      setAddWsOpen(true);
-      return;
-    }
-    const collectionId =
-      scope.kind === "collection"
-        ? scope.collectionId
-        : collections[0]?.id ?? null;
-    const seedMd = scope.kind === "tag" ? `#${scope.tag}\n\n` : "";
-    const created = await api.createNote(
-      activeWorkspaceId,
-      collectionId,
-      "Untitled",
-      seedMd,
-      scope.kind === "drafts",
-    );
-    await refreshWorkspaceData(activeWorkspaceId, scope, filterQuery, sortBy);
-    setActiveNote(created);
-    setExternalReloadVersion((v) => v + 1);
-    setSaveStatus("dirty");
-  }, [activeWorkspaceId, scope, collections, refreshWorkspaceData, filterQuery, sortBy]);
+      const created = await api.createNote(
+        wsId,
+        collectionId,
+        "Untitled",
+        seedMd,
+        scope.kind === "drafts",
+        parentNoteId,
+      );
+      await refreshData(scope, filterQuery, sortBy);
+      setActiveNote(created);
+      setExternalReloadVersion((v) => v + 1);
+      setSaveStatus("dirty");
+    },
+    [workspaces, activeNote, scope, activeWorkspace?.id, allCollections, refreshData, filterQuery, sortBy],
+  );
 
   const handleSaveContent = useCallback(
     (noteId: string, title: string, contentMd: string) => {
@@ -245,51 +277,75 @@ export default function App() {
           const updated = await api.updateNote(noteId, title, contentMd);
           setActiveNote((curr) => (curr?.id === noteId ? updated : curr));
           setSaveStatus("dirty");
-          if (activeWorkspaceId) {
-            await refreshWorkspaceData(activeWorkspaceId, scope, filterQuery, sortBy);
-          }
-          if (settings.autoSync && activeWorkspace?.kind === "outline") {
+          await refreshData(scope, filterQuery, sortBy);
+          const ws = workspaces.find((w) => w.id === updated.workspaceId);
+          if (settingsRef.current.autoSync && ws?.kind === "outline") {
             if (bgSyncTimerRef.current) window.clearTimeout(bgSyncTimerRef.current);
             bgSyncTimerRef.current = window.setTimeout(() => {
-              void handleSync(true);
+              void handleSync(ws.id, true);
             }, 3000);
           }
         })();
-      }, 350);
+      }, 320);
     },
-    [activeWorkspaceId, scope, filterQuery, sortBy, refreshWorkspaceData, settings.autoSync, activeWorkspace?.kind, handleSync],
+    [refreshData, scope, filterQuery, sortBy, workspaces, handleSync],
   );
 
-  const handleTogglePin = useCallback(
-    async (noteId: string, pinned: boolean) => {
-      const updated = await api.setNotePinned(noteId, pinned);
-      setActiveNote((curr) => (curr?.id === noteId ? updated : curr));
-      if (activeWorkspaceId) {
-        await refreshWorkspaceData(activeWorkspaceId, scope, filterQuery, sortBy);
+  const handleTogglePin = useCallback(async () => {
+    if (!activeNote) return;
+    const updated = await api.setNotePinned(activeNote.id, !activeNote.pinned);
+    setActiveNote(updated);
+    await refreshData(scope, filterQuery, sortBy);
+  }, [activeNote, refreshData, scope, filterQuery, sortBy]);
+
+  const handleMoveNote = useCallback(
+    async (collectionId: string) => {
+      if (!activeNote) return;
+      try {
+        const moved = await api.moveNote(activeNote.id, collectionId, null);
+        setActiveNote(moved);
+        await refreshData(scope, filterQuery, sortBy);
+        const colName = allCollections.find((c) => c.id === collectionId)?.name;
+        showToast(colName ? `Moved to ${colName}` : "Note moved");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not move note");
       }
     },
-    [activeWorkspaceId, scope, filterQuery, sortBy, refreshWorkspaceData],
+    [activeNote, refreshData, scope, filterQuery, sortBy, allCollections, showToast],
   );
 
-  const handleDeleteNote = useCallback(
-    async (noteId: string) => {
-      await api.deleteNote(noteId);
-      if (activeWorkspaceId) {
-        const remaining = await refreshWorkspaceData(activeWorkspaceId, scope, filterQuery, sortBy);
-        if (activeNote?.id === noteId) {
-          if (remaining.length > 0) {
-            const full = await api.getNote(remaining[0].id);
-            setActiveNote(full);
-            setExternalReloadVersion((v) => v + 1);
-          } else {
-            setActiveNote(null);
-          }
-        }
-      }
-      showToast("Note deleted");
-    },
-    [activeWorkspaceId, scope, filterQuery, sortBy, refreshWorkspaceData, activeNote?.id, showToast],
-  );
+  const handleCopyMarkdown = useCallback(() => {
+    if (!activeNote) return;
+    const md = activeNote.contentMd.trimStart().startsWith("# ")
+      ? activeNote.contentMd
+      : `# ${activeNote.title}\n\n${activeNote.contentMd}`;
+    void navigator.clipboard?.writeText(md);
+    showToast("Markdown copied");
+  }, [activeNote, showToast]);
+
+  const handleExportMarkdown = useCallback(async () => {
+    if (!activeNote) return;
+    const suggested = slugifyFilename(activeNote.title);
+    const dest = await pickSaveMarkdownPath(suggested);
+    await api.exportNoteMarkdown(activeNote.id, dest ?? suggested);
+    showToast(`Exported ${suggested}`);
+  }, [activeNote, showToast]);
+
+  const handleDeleteNote = useCallback(async () => {
+    if (!activeNote) return;
+    if (!window.confirm(`Delete “${activeNote.title || "Untitled"}”?`)) return;
+    const deletedId = activeNote.id;
+    await api.deleteNote(deletedId);
+    const { scoped } = await refreshData(scope, filterQuery, sortBy);
+    if (scoped.length > 0) {
+      const next = await api.getNote(scoped[0].id);
+      setActiveNote(next);
+      setExternalReloadVersion((v) => v + 1);
+    } else {
+      setActiveNote(null);
+    }
+    showToast("Note deleted");
+  }, [activeNote, refreshData, scope, filterQuery, sortBy, showToast]);
 
   const handleResolveConflict = useCallback(
     async (noteId: string, resolution: ConflictResolution) => {
@@ -298,21 +354,33 @@ export default function App() {
         setActiveNote(resolved);
         setExternalReloadVersion((v) => v + 1);
         setSaveStatus("synced");
-        if (activeWorkspaceId) {
-          await refreshWorkspaceData(activeWorkspaceId, scope, filterQuery, sortBy);
-        }
+        await refreshData(scope, filterQuery, sortBy);
         showToast(
           resolution === "save_copy"
-            ? "Saved your local copy as a draft and accepted remote."
+            ? "Saved your copy & accepted remote"
             : resolution === "use_remote"
-              ? "Replaced local version with remote."
-              : "Overwrote remote with your version.",
+              ? "Replaced with remote version"
+              : "Overwrote remote with your version",
         );
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Failed to resolve conflict");
+        showToast(err instanceof Error ? err.message : "Could not resolve conflict");
       }
     },
-    [activeWorkspaceId, scope, filterQuery, sortBy, refreshWorkspaceData, showToast],
+    [refreshData, scope, filterQuery, sortBy, showToast],
+  );
+
+  const handleCreateCollection = useCallback(
+    async (workspaceId: string, name: string) => {
+      try {
+        const col = await api.createCollection(workspaceId, name);
+        await refreshData(scope, filterQuery, sortBy);
+        setScope({ kind: "collection", workspaceId, collectionId: col.id });
+        showToast(`Created ${col.name}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not create collection");
+      }
+    },
+    [refreshData, scope, filterQuery, sortBy, showToast],
   );
 
   const handleNavigateInternalLink = useCallback(
@@ -326,7 +394,7 @@ export default function App() {
       if (match) {
         void handleSelectNote(match.id);
       } else {
-        showToast(`Linked note not found locally: ${target}`);
+        showToast(`Note not found: ${target}`);
       }
     },
     [allNotesMeta, handleSelectNote, showToast],
@@ -334,46 +402,70 @@ export default function App() {
 
   const handleWorkspaceAdded = useCallback(
     async (ws: Workspace) => {
-      const list = await api.listWorkspaces();
-      setWorkspaces(list);
-      await handleSelectWorkspace(ws.id);
+      const { scoped } = await refreshData({ kind: "all" }, "", sortBy);
+      setScope({ kind: "all" });
+      if (!activeNote && scoped.length > 0) {
+        const full = await api.getNote(scoped[0].id);
+        setActiveNote(full);
+        setExternalReloadVersion((v) => v + 1);
+      }
       showToast(`Connected ${ws.name}`);
     },
-    [handleSelectWorkspace, showToast],
+    [refreshData, sortBy, activeNote, showToast],
   );
 
   const handleDeleteWorkspace = useCallback(
     async (wsId: string) => {
-      if (!window.confirm("Remove this workspace from OutNote? Remote/disk files are not deleted.")) {
+      if (!window.confirm("Remove this workspace from OutNote? Files on disk/server are kept.")) {
         return;
       }
       await api.deleteWorkspace(wsId);
-      const list = await api.listWorkspaces();
-      setWorkspaces(list);
-      if (list.length > 0) {
-        await handleSelectWorkspace(list[0].id);
-      } else {
-        setActiveWorkspaceId(null);
-        setActiveNote(null);
+      const { scoped } = await refreshData({ kind: "all" }, "", sortBy);
+      setScope({ kind: "all" });
+      if (activeNote?.workspaceId === wsId) {
+        if (scoped.length > 0) {
+          const full = await api.getNote(scoped[0].id);
+          setActiveNote(full);
+          setExternalReloadVersion((v) => v + 1);
+        } else {
+          setActiveNote(null);
+        }
       }
     },
-    [handleSelectWorkspace],
+    [refreshData, sortBy, activeNote?.workspaceId],
   );
 
-  const handleUpdateSettings = useCallback((next: AppSettings) => {
-    setSettings(next);
-    void api.saveSettings(next);
-  }, []);
+  const handleReauthSso = useCallback(
+    async (ws?: Workspace) => {
+      const target = ws ?? activeWorkspace;
+      if (!target?.baseUrl) return;
+      try {
+        await api.startOutlineSsoLogin(target.baseUrl, target.id);
+        showToast("Complete sign-in in the browser window");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not open SSO window");
+      }
+    },
+    [activeWorkspace, showToast],
+  );
 
-  const handleReauthSso = useCallback(async () => {
-    if (!activeWorkspace?.baseUrl) return;
-    try {
-      await api.startOutlineSsoLogin(activeWorkspace.baseUrl, activeWorkspace.id);
-      showToast("Complete sign-in in the browser window.");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not open SSO window");
-    }
-  }, [activeWorkspace, showToast]);
+  const toggleSidebar = useCallback(() => {
+    persistSettings({ ...settingsRef.current, showSidebar: !settingsRef.current.showSidebar });
+  }, [persistSettings]);
+
+  const toggleNoteList = useCallback(() => {
+    persistSettings({ ...settingsRef.current, showNoteList: !settingsRef.current.showNoteList });
+  }, [persistSettings]);
+
+  const toggleFocusMode = useCallback(() => {
+    const curr = settingsRef.current;
+    const anyVisible = curr.showSidebar || curr.showNoteList;
+    persistSettings({
+      ...curr,
+      showSidebar: !anyVisible,
+      showNoteList: !anyVisible,
+    });
+  }, [persistSettings]);
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -384,21 +476,24 @@ export default function App() {
         setPaletteOpen((v) => !v);
       } else if (mod && e.key.toLowerCase() === "n") {
         e.preventDefault();
-        void handleCreateNote();
+        void handleCreateNote(null);
+      } else if (mod && e.key === "1") {
+        e.preventDefault();
+        toggleSidebar();
+      } else if (mod && e.key === "2") {
+        e.preventDefault();
+        toggleNoteList();
       } else if (mod && e.key === "\\") {
         e.preventDefault();
-        setFocusMode((v) => !v);
+        toggleFocusMode();
       } else if (mod && e.shiftKey && e.key.toLowerCase() === "s") {
         e.preventDefault();
-        void handleSync(false);
-      } else if (mod && e.key === ",") {
-        e.preventDefault();
-        setSettingsOpen(true);
+        void handleSync(undefined, false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleCreateNote, handleSync]);
+  }, [handleCreateNote, toggleSidebar, toggleNoteList, toggleFocusMode, handleSync]);
 
   const conflictCount = useMemo(
     () => allNotesMeta.filter((n) => n.hasConflict).length,
@@ -419,97 +514,143 @@ export default function App() {
     if (scope.kind === "drafts") return "Drafts";
     if (scope.kind === "conflicts") return "Conflicts";
     if (scope.kind === "tag") return `#${scope.tag}`;
-    return collections.find((c) => c.id === scope.collectionId)?.name ?? "Collection";
-  }, [scope, collections]);
+    return allCollections.find((c) => c.id === scope.collectionId)?.name ?? "Collection";
+  }, [scope, allCollections]);
 
-  const activeCollection = useMemo(
-    () => collections.find((c) => c.id === activeNote?.collectionId) ?? null,
-    [collections, activeNote?.collectionId],
-  );
+  const authExpired = activeWorkspace ? authExpiredWsIds.has(activeWorkspace.id) : false;
+
+  const syncDotColor = authExpired
+    ? "#d9922b"
+    : activeNote?.conflictRemoteMd
+      ? "var(--accent)"
+      : saveStatus === "dirty"
+        ? "var(--text-faint)"
+        : null;
+
+  const openInBrowser =
+    activeWorkspace?.kind === "outline" && activeWorkspace.baseUrl && activeNote
+      ? () => {
+          const base = activeWorkspace.baseUrl!.replace(/\/$/, "");
+          const url = activeNote.remoteUrlId
+            ? `${base}/doc/${activeNote.remoteUrlId}`
+            : base;
+          void openExternalUrl(url);
+        }
+      : null;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden">
-      {!focusMode && (
-        <>
-          <Sidebar
-            workspaces={workspaces}
-            activeWorkspace={activeWorkspace}
-            onSelectWorkspace={(id) => void handleSelectWorkspace(id)}
-            onOpenAddWorkspace={() => setAddWsOpen(true)}
-            onDeleteWorkspace={(id) => void handleDeleteWorkspace(id)}
-            collections={collections}
-            tags={tags}
-            scope={scope}
-            onSelectScope={setScope}
-            conflictCount={conflictCount}
-            draftCount={draftCount}
-            pinnedCount={pinnedCount}
-            totalCount={allNotesMeta.length}
-            syncing={syncing}
-            onSync={() => void handleSync(false)}
-            onOpenSearch={() => setPaletteOpen(true)}
-            onOpenSettings={() => setSettingsOpen(true)}
-          />
-          <NoteList
-            scopeTitle={scopeTitle}
-            notes={visibleNotes}
-            activeNoteId={activeNote?.id ?? null}
-            onSelectNote={(id) => void handleSelectNote(id)}
-            onCreateNote={() => void handleCreateNote()}
-            filterQuery={filterQuery}
-            onFilterQueryChange={setFilterQuery}
-            sortBy={sortBy}
-            onSortByChange={setSortBy}
-          />
-        </>
-      )}
-
-      <EditorPane
-        workspace={activeWorkspace}
-        collection={activeCollection}
-        note={activeNote}
-        externalReloadVersion={externalReloadVersion}
-        settings={settings}
-        focusMode={focusMode}
-        onToggleFocus={() => setFocusMode((v) => !v)}
-        onSaveContent={handleSaveContent}
-        onTogglePin={(id, pinned) => void handleTogglePin(id, pinned)}
-        onDeleteNote={(id) => void handleDeleteNote(id)}
-        onResolveConflict={(id, res) => void handleResolveConflict(id, res)}
-        onReauthSso={() => void handleReauthSso()}
-        authExpired={activeWorkspaceId ? authExpiredWsIds.has(activeWorkspaceId) : false}
-        onNavigateInternalLink={handleNavigateInternalLink}
-        onSelectTag={(tag) => setScope({ kind: "tag", tag })}
+    <div className="flex h-screen w-screen flex-col overflow-hidden">
+      <HeaderBar
+        showSidebar={settings.showSidebar}
+        showNoteList={settings.showNoteList}
+        onToggleSidebar={toggleSidebar}
+        onToggleNoteList={toggleNoteList}
+        activeWorkspace={activeWorkspace}
+        activeCollection={activeCollection}
+        collections={allCollections}
+        activeNote={activeNote}
+        wordCount={wordCount}
+        charCount={charCount}
+        syncing={syncing}
+        syncDotColor={syncDotColor}
         saveStatus={saveStatus}
+        settings={settings}
+        onUpdateSettings={persistSettings}
+        onOpenSearch={() => setPaletteOpen(true)}
+        onCreateNote={() => void handleCreateNote(null)}
+        onCreateSubNote={() => void handleCreateNote(activeNote?.id ?? null)}
+        onSync={() => void handleSync(undefined, false)}
+        onTogglePin={() => void handleTogglePin()}
+        onMoveNote={(cid) => void handleMoveNote(cid)}
+        onCopyMarkdown={handleCopyMarkdown}
+        onExportMarkdown={() => void handleExportMarkdown()}
+        onOpenInBrowser={openInBrowser}
+        onDeleteNote={() => void handleDeleteNote()}
+        onOpenWorkspaces={() => setWorkspacesOpen(true)}
+        onBreadcrumbClick={() => {
+          if (activeWorkspace && activeCollection) {
+            setScope({
+              kind: "collection",
+              workspaceId: activeWorkspace.id,
+              collectionId: activeCollection.id,
+            });
+            if (!settings.showNoteList) {
+              persistSettings({ ...settings, showNoteList: true });
+            }
+          }
+        }}
       />
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar
+          visible={settings.showSidebar}
+          workspaces={workspaces}
+          collections={allCollections}
+          tags={tags}
+          scope={scope}
+          onSelectScope={setScope}
+          onCreateCollection={handleCreateCollection}
+          conflictCount={conflictCount}
+          draftCount={draftCount}
+          pinnedCount={pinnedCount}
+          totalCount={allNotesMeta.length}
+        />
+        <NoteList
+          visible={settings.showNoteList}
+          scopeTitle={scopeTitle}
+          groupHierarchy={scope.kind === "collection"}
+          notes={visibleNotes}
+          activeNoteId={activeNote?.id ?? null}
+          onSelectNote={(id) => void handleSelectNote(id)}
+          onCreateNote={() => void handleCreateNote(null)}
+          filterQuery={filterQuery}
+          onFilterQueryChange={setFilterQuery}
+          sortBy={sortBy}
+          onSortByChange={setSortBy}
+        />
+        <EditorPane
+          workspace={activeWorkspace}
+          note={activeNote}
+          externalReloadVersion={externalReloadVersion}
+          settings={settings}
+          onSaveContent={handleSaveContent}
+          onStatsChange={(w, c) => {
+            setWordCount(w);
+            setCharCount(c);
+          }}
+          onResolveConflict={(id, res) => void handleResolveConflict(id, res)}
+          onReauthSso={() => void handleReauthSso()}
+          authExpired={authExpired}
+          onNavigateInternalLink={handleNavigateInternalLink}
+          onSelectTag={(tag) => setScope({ kind: "tag", tag })}
+        />
+      </div>
 
       <CommandPalette
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
-        activeWorkspace={activeWorkspace}
+        workspaces={workspaces}
+        collections={allCollections}
         onSelectNote={(id) => void handleSelectNote(id)}
-        onCreateNote={() => void handleCreateNote()}
-        onToggleFocus={() => setFocusMode((v) => !v)}
-        onSync={() => void handleSync(false)}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onCreateNote={() => void handleCreateNote(null)}
+        onToggleFocus={toggleFocusMode}
+        onSync={() => void handleSync(undefined, false)}
+        onOpenWorkspaces={() => setWorkspacesOpen(true)}
       />
 
       <AddWorkspaceModal
-        open={addWsOpen}
-        onClose={() => setAddWsOpen(false)}
+        open={workspacesOpen}
+        onClose={() => setWorkspacesOpen(false)}
+        workspaces={workspaces}
         onWorkspaceAdded={(ws) => void handleWorkspaceAdded(ws)}
-      />
-
-      <SettingsModal
-        open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
-        settings={settings}
-        onUpdate={handleUpdateSettings}
+        onDeleteWorkspace={(id) => void handleDeleteWorkspace(id)}
+        onSyncWorkspace={(id) => void handleSync(id, false)}
+        onReauthWorkspace={(ws) => void handleReauthSso(ws)}
       />
 
       {toast && (
         <div
-          className="fixed bottom-11 right-5 z-50 rounded-xl px-3.5 py-2 text-[12.5px] font-medium"
+          className="fixed bottom-5 right-5 z-50 rounded-xl px-3.5 py-2 text-[12.5px] font-medium"
           style={{
             background: "var(--text-primary)",
             color: "var(--bg-editor)",

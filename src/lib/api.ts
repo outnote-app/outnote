@@ -34,20 +34,28 @@ export async function openExternalUrl(url: string): Promise<void> {
 }
 
 export async function pickLocalFolder(): Promise<string | null> {
-  if (!isTauri) {
-    return null;
-  }
+  if (!isTauri) return null;
   const { open } = await import("@tauri-apps/plugin-dialog");
   const selected = await open({ directory: true, multiple: false });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickSaveMarkdownPath(
+  suggestedName: string,
+): Promise<string | null> {
+  if (!isTauri) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const selected = await save({
+    defaultPath: suggestedName,
+    filters: [{ name: "Markdown", extensions: ["md"] }],
+  });
   return typeof selected === "string" ? selected : null;
 }
 
 export async function listenSsoReady(
   cb: (payload: SsoReadyPayload) => void,
 ): Promise<() => void> {
-  if (!isTauri) {
-    return () => {};
-  }
+  if (!isTauri) return () => {};
   const { listen } = await import("@tauri-apps/api/event");
   return listen<SsoReadyPayload>("outline-sso-ready", (event) => {
     cb(event.payload);
@@ -84,7 +92,7 @@ export function extractTagsClient(md: string): string[] {
   return Array.from(tags).sort();
 }
 
-export function buildExcerpt(md: string, title: string, maxLen = 150): string {
+export function buildExcerpt(md: string, title: string, maxLen = 135): string {
   const stripped = md
     .replace(/^#\s+.+$/m, (line) =>
       line.replace(/^#\s+/, "").trim().toLowerCase() === title.trim().toLowerCase()
@@ -92,8 +100,11 @@ export function buildExcerpt(md: string, title: string, maxLen = 150): string {
         : line,
     )
     .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^:::(?:info|tip|warning|success)\s*$/gm, " ")
+    .replace(/^:::\s*$/gm, " ")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/\[\[([^\]]+)\]\]/g, "$1")
     .replace(/[#*_>`~-]{1,3}/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -131,7 +142,6 @@ export function buildTagTree(tags: TagCount[]): TagTreeNode[] {
   for (const item of tags) {
     const node = ensureNode(item.tag);
     node.count += item.count;
-    // Propagate count up to ancestors so `#product` shows total nested count.
     const parts = item.tag.split("/");
     for (let i = 1; i < parts.length; i++) {
       const parent = ensureNode(parts.slice(0, i).join("/"));
@@ -147,13 +157,52 @@ export function buildTagTree(tags: TagCount[]): TagTreeNode[] {
   return roots;
 }
 
+export interface NoteTreeItem {
+  note: NoteSummary;
+  children: NoteSummary[];
+}
+
+/**
+ * Simplifies nested Outline document hierarchies into a clean, 1-level parent → child list
+ * for calm scanning in the NoteList pane.
+ */
+export function buildNoteTree(notes: NoteSummary[]): NoteTreeItem[] {
+  const byId = new Set(notes.map((n) => n.id));
+  const childrenMap = new Map<string, NoteSummary[]>();
+  const roots: NoteSummary[] = [];
+
+  for (const n of notes) {
+    if (n.parentNoteId && byId.has(n.parentNoteId) && n.parentNoteId !== n.id) {
+      const list = childrenMap.get(n.parentNoteId) ?? [];
+      list.push(n);
+      childrenMap.set(n.parentNoteId, list);
+    } else {
+      roots.push(n);
+    }
+  }
+
+  return roots.map((root) => ({
+    note: root,
+    children: childrenMap.get(root.id) ?? [],
+  }));
+}
+
+export function slugifyFilename(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `${slug || "untitled"}.md`;
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // In-memory demo store for browser previews & Vitest when Tauri IPC is absent
 // ───────────────────────────────────────────────────────────────────────────
 
 function createDemoState() {
   const now = new Date().toISOString();
-  const earlier = new Date(Date.now() - 1000 * 60 * 48).toISOString();
+  const earlier = new Date(Date.now() - 1000 * 60 * 42).toISOString();
+  const twoHours = new Date(Date.now() - 1000 * 60 * 140).toISOString();
   const yesterday = new Date(Date.now() - 1000 * 60 * 60 * 26).toISOString();
 
   const workspaces: Workspace[] = [
@@ -180,40 +229,42 @@ function createDemoState() {
   ];
 
   const collections: Collection[] = [
-    { id: "col-inbox", workspaceId: "ws-personal", remoteId: "__root__", name: "Notes", description: "Everyday writing", icon: null, color: null, sortOrder: 0 },
-    { id: "col-journal", workspaceId: "ws-personal", remoteId: "Journal", name: "Journal", description: "Daily reflections", icon: null, color: null, sortOrder: 1 },
-    { id: "col-eng", workspaceId: "ws-wiki", remoteId: "c-eng", name: "Engineering", description: "Architecture & runbooks", icon: null, color: null, sortOrder: 0 },
-    { id: "col-handbook", workspaceId: "ws-wiki", remoteId: "c-hb", name: "Handbook", description: "Team guides", icon: null, color: null, sortOrder: 1 },
+    { id: "col-inbox", workspaceId: "ws-personal", remoteId: "__root__", name: "Notes", description: "Everyday writing", icon: null, color: "#d9534f", sortOrder: 0 },
+    { id: "col-journal", workspaceId: "ws-personal", remoteId: "Journal", name: "Journal", description: "Daily reflections", icon: null, color: "#c28c45", sortOrder: 1 },
+    { id: "col-eng", workspaceId: "ws-wiki", remoteId: "c-eng", name: "Engineering", description: "Architecture & runbooks", icon: null, color: "#4e7ab5", sortOrder: 0 },
+    { id: "col-handbook", workspaceId: "ws-wiki", remoteId: "c-hb", name: "Handbook", description: "Team guides", icon: null, color: "#4d9170", sortOrder: 1 },
   ];
 
-  const welcomeMd = `Welcome to **OutNote** — a calm, Bear-inspired writing space built for both local Markdown folders and self-hosted [Outline](https://www.getoutline.com) wikis.
+  const welcomeMd = `A quiet, local-first home for your personal Markdown notes and team [Outline](https://www.getoutline.com) wikis.
 
-## Why this feels fast
+:::tip
+Press \`Ctrl+1\` or \`Ctrl+2\` to fold away panes, or \`Ctrl+\\\` for pure Focus Mode. Every option sits cleanly in the top icon bar.
+:::
 
-- **Local-first SQLite + FTS5 cache:** Instant startup and sub-10ms full-text search via \`Ctrl+K\`.
-- **Browser SSO built in:** Connect Outline instances behind Google IAP, Cloudflare Access, Authentik, or Okta with zero server changes.
-- **Conflict-safe sync:** Revision checks prevent silently overwriting teammates' edits.
+## Designed to stay out of your way
 
-### Quick checklist
+- **Unified sidebar:** Jump between local folders and Outline collections in one click — no workspace dropdowns.
+- **Inline tags:** Type tags like #design/writing or #outnote/welcome directly in prose.
+- **Conflict-safe sync:** Revision checks protect teammates' edits before pushing.
 
-- [x] Try toggling **Focus Mode** with \`Ctrl+\\\`
-- [x] Switch themes between *Paper Light*, *Warm Sepia*, and *Dark Graphite*
-- [ ] Type \`/\` anywhere on a blank line to open the block menu
-- [ ] Click a tag like #outnote/welcome or #design/writing
+### Today
+
+- [x] Try **Paper Light**, **Warm Sepia**, and **Dark Graphite** in the header sliders menu
+- [x] Press \`Ctrl+K\` to search across every workspace instantaneously
+- [ ] Type \`/\` on a new line to insert headings, callouts, checklists, or tables
 
 \`\`\`rust
-// Powered by Rust + Tauri v2 + TipTap v3
-pub fn sync_status() -> &'static str {
-    "calm and fast"
+pub fn philosophy() -> &'static str {
+    "quiet chrome, crisp typography, instant speed"
 }
 \`\`\`
 
 | Shortcut | Action |
 | --- | --- |
-| \`Ctrl+K\` | Quick Switcher & Search |
+| \`Ctrl+K\` | Search & Jump Anywhere |
 | \`Ctrl+N\` | New Note |
+| \`Ctrl+1\` / \`Ctrl+2\` | Toggle Sidebar / Note List |
 | \`Ctrl+\\\` | Focus Mode |
-| \`Ctrl+Shift+S\` | Sync Workspace |
 `;
 
   const rawNotes: Array<Omit<Note, "excerpt" | "tags">> = [
@@ -237,21 +288,22 @@ pub fn sync_status() -> &'static str {
       updatedAt: now,
     },
     {
-      id: "note-roadmap",
+      id: "note-design",
       workspaceId: "ws-personal",
       collectionId: "col-inbox",
       parentNoteId: null,
-      remoteId: "roadmap.md",
+      remoteId: "design-principles.md",
       remoteUrlId: null,
-      title: "Writing App Checklist",
-      contentMd: `Notes on what makes daily note-taking effortless:
+      title: "Quiet Writing Principles",
+      contentMd: `Good writing software disappears when you start thinking.
 
-> Keep the chrome quiet and let the typography breathe.
+> Keep the margins wide, the borders whispered, and every secondary tool one icon away.
 
-- Generous line height (1.7+)
-- Single-click checkboxes
-- Nested tags like #design/writing and #product/ideas
-- Fast paste for screenshots`,
+- Generous line height and calm typography
+- Inline #design/writing tags instead of noisy card badges
+- Checklists that click effortlessly
+
+#product/craft`,
       pinned: false,
       isDraft: false,
       remoteRevision: 1,
@@ -269,23 +321,23 @@ pub fn sync_status() -> &'static str {
       parentNoteId: null,
       remoteId: "Journal/today.md",
       remoteUrlId: null,
-      title: "Morning Reflection",
-      contentMd: `Clear morning. Focused on deep work before checking messages.
+      title: "Morning Notes",
+      contentMd: `Slow coffee, quiet desk. Focusing on simplifying navigation before adding anything new.
 
-1. Ship v0.1 desktop builds
-2. Test SSO window cookie handoff
-3. Take a long walk after dinner
+1. Keep the header bar crisp and icon-only
+2. Hide draft & conflict badges until they actually exist
+3. Afternoon walk
 
 #journal/daily`,
       pinned: false,
       isDraft: true,
       remoteRevision: 1,
-      remoteUpdatedAt: yesterday,
+      remoteUpdatedAt: twoHours,
       localDirty: true,
       conflictRemoteMd: null,
       conflictRemoteTitle: null,
       createdAt: yesterday,
-      updatedAt: yesterday,
+      updatedAt: twoHours,
     },
     {
       id: "note-runbook",
@@ -297,11 +349,15 @@ pub fn sync_status() -> &'static str {
       title: "Deployment Runbook",
       contentMd: `Standard rollout steps for production services.
 
+:::info
+All releases are built cleanly via CI before publishing. Verify checksums prior to promotion.
+:::
+
 - [x] Verify CI is green on \`main\`
-- [ ] Run dry-run migration check
+- [ ] Run migration dry-run check
 - [ ] Monitor p95 latency for 15 minutes
 
-Local edits detected before sync. Tagged #ops/releases #eng/docs.`,
+Tagged #ops/releases #eng/docs.`,
       pinned: true,
       isDraft: false,
       remoteRevision: 4,
@@ -310,13 +366,42 @@ Local edits detected before sync. Tagged #ops/releases #eng/docs.`,
       conflictRemoteTitle: "Deployment Runbook",
       conflictRemoteMd: `Standard rollout steps for production services (updated by teammate).
 
+:::info
+All releases are built cleanly via CI before publishing.
+:::
+
 - [x] Verify CI is green on \`main\`
 - [x] Confirm rollback snapshot exists
 - [ ] Run migration check and monitor error budget for 30 minutes
 
 Tagged #ops/releases #eng/docs.`,
       createdAt: yesterday,
-      updatedAt: now,
+      updatedAt: earlier,
+    },
+    {
+      id: "note-rollback",
+      workspaceId: "ws-wiki",
+      collectionId: "col-eng",
+      parentNoteId: "note-runbook",
+      remoteId: "remote-runbook-2",
+      remoteUrlId: "rb-2",
+      title: "Rollback Procedure",
+      contentMd: `Quick steps if a release needs to be reverted.
+
+1. Pause traffic promotion
+2. Restore the previous verified artifact
+3. Confirm error rates return to baseline
+
+#ops/releases`,
+      pinned: false,
+      isDraft: false,
+      remoteRevision: 2,
+      remoteUpdatedAt: yesterday,
+      localDirty: false,
+      conflictRemoteMd: null,
+      conflictRemoteTitle: null,
+      createdAt: yesterday,
+      updatedAt: yesterday,
     },
     {
       id: "note-handbook",
@@ -325,11 +410,11 @@ Tagged #ops/releases #eng/docs.`,
       parentNoteId: null,
       remoteId: "remote-hb-1",
       remoteUrlId: "hb-1",
-      title: "New Hire Start Here",
-      contentMd: `Welcome to the team! Start by reading our working norms and connecting your local tools.
+      title: "Start Here",
+      contentMd: `Welcome to the team handbook. Start with our working norms and keep runbooks concise.
 
-- Link directly to [[Deployment Runbook]] for release procedures.
-- Keep documentation concise and searchable.
+- See [[Deployment Runbook]] for release procedures.
+- Prefer short, scannable pages with clear headings.
 
 #handbook/onboarding`,
       pinned: false,
@@ -357,6 +442,10 @@ Tagged #ops/releases #eng/docs.`,
     autoSync: true,
     syncIntervalSecs: 60,
     spellcheck: true,
+    showSidebar: true,
+    showNoteList: true,
+    lastWorkspaceId: null,
+    lastNoteId: null,
   };
 
   return { workspaces, collections, notes, settings };
@@ -453,7 +542,7 @@ export const api = {
       name: "Notes",
       description: null,
       icon: null,
-      color: null,
+      color: "#d9534f",
       sortOrder: 0,
     });
     return ws;
@@ -523,7 +612,7 @@ export const api = {
       notesPushed: 0,
       conflicts,
       authExpired: false,
-      message: "Synced (demo mode)",
+      message: "All caught up",
       syncedAt,
     };
   },
@@ -533,6 +622,27 @@ export const api = {
     return demo.collections
       .filter((c) => c.workspaceId === workspaceId)
       .sort((a, b) => a.sortOrder - b.sortOrder);
+  },
+
+  async listAllCollections(): Promise<Collection[]> {
+    if (isTauri) return tauriInvoke("list_all_collections");
+    return [...demo.collections].sort((a, b) => a.sortOrder - b.sortOrder);
+  },
+
+  async createCollection(workspaceId: string, name: string): Promise<Collection> {
+    if (isTauri) return tauriInvoke("create_collection", { workspaceId, name });
+    const col: Collection = {
+      id: `col-${Date.now()}`,
+      workspaceId,
+      remoteId: name.trim(),
+      name: name.trim(),
+      description: null,
+      icon: null,
+      color: "#8b8177",
+      sortOrder: demo.collections.length,
+    };
+    demo.collections.push(col);
+    return col;
   },
 
   async listNotes(filter: NoteFilter): Promise<NoteSummary[]> {
@@ -604,6 +714,21 @@ export const api = {
     return { ...n };
   },
 
+  async moveNote(
+    noteId: string,
+    collectionId: string,
+    parentNoteId: string | null = null,
+  ): Promise<Note> {
+    if (isTauri) {
+      return tauriInvoke("move_note", { noteId, collectionId, parentNoteId });
+    }
+    const n = demo.notes.find((x) => x.id === noteId);
+    if (!n) throw new Error(`Note not found: ${noteId}`);
+    n.collectionId = collectionId;
+    n.parentNoteId = parentNoteId;
+    return { ...n };
+  },
+
   async setNotePinned(noteId: string, pinned: boolean): Promise<Note> {
     if (isTauri) return tauriInvoke("set_note_pinned", { noteId, pinned });
     const n = demo.notes.find((x) => x.id === noteId);
@@ -615,6 +740,22 @@ export const api = {
   async deleteNote(noteId: string): Promise<void> {
     if (isTauri) return tauriInvoke("delete_note", { noteId });
     demo.notes = demo.notes.filter((x) => x.id !== noteId);
+  },
+
+  async exportNoteMarkdown(noteId: string, destPath: string): Promise<void> {
+    if (isTauri) return tauriInvoke("export_note_markdown", { noteId, destPath });
+    const n = demo.notes.find((x) => x.id === noteId);
+    if (!n) return;
+    const text = n.contentMd.trimStart().startsWith("# ")
+      ? n.contentMd
+      : `# ${n.title}\n\n${n.contentMd}`;
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = slugifyFilename(n.title);
+    a.click();
+    URL.revokeObjectURL(url);
   },
 
   async searchNotes(

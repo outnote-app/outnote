@@ -1,0 +1,556 @@
+import React, { useState } from "react";
+import {
+  ChevronRight,
+  Columns2,
+  Copy,
+  Download,
+  ExternalLink,
+  FilePlus2,
+  FolderInput,
+  Layers,
+  MoreHorizontal,
+  PanelLeft,
+  Pin,
+  RefreshCw,
+  Search,
+  SlidersHorizontal,
+  SquarePen,
+  Trash2,
+} from "lucide-react";
+import type {
+  AppSettings,
+  Collection,
+  EditorWidthId,
+  FontFamilyId,
+  Note,
+  ThemeId,
+  Workspace,
+} from "../lib/types";
+
+interface HeaderBarProps {
+  showSidebar: boolean;
+  showNoteList: boolean;
+  onToggleSidebar: () => void;
+  onToggleNoteList: () => void;
+  activeWorkspace: Workspace | null;
+  activeCollection: Collection | null;
+  collections: Collection[];
+  activeNote: Note | null;
+  wordCount: number;
+  charCount: number;
+  syncing: boolean;
+  syncDotColor: string | null;
+  saveStatus: "saved" | "saving" | "dirty" | "synced";
+  settings: AppSettings;
+  onUpdateSettings: (next: AppSettings) => void;
+  onOpenSearch: () => void;
+  onCreateNote: () => void;
+  onCreateSubNote: () => void;
+  onSync: () => void;
+  onTogglePin: () => void;
+  onMoveNote: (collectionId: string) => void;
+  onCopyMarkdown: () => void;
+  onExportMarkdown: () => void;
+  onOpenInBrowser: (() => void) | null;
+  onDeleteNote: () => void;
+  onOpenWorkspaces: () => void;
+  onBreadcrumbClick: () => void;
+}
+
+const THEMES: Array<{ id: ThemeId; label: string; bg: string; accent: string }> = [
+  { id: "paper-light", label: "Paper", bg: "#ffffff", accent: "#d44d49" },
+  { id: "warm-sepia", label: "Sepia", bg: "#fcf8f1", accent: "#b94a38" },
+  { id: "dark-graphite", label: "Graphite", bg: "#232325", accent: "#e86e68" },
+];
+
+export const HeaderBar: React.FC<HeaderBarProps> = ({
+  showSidebar,
+  showNoteList,
+  onToggleSidebar,
+  onToggleNoteList,
+  activeWorkspace,
+  activeCollection,
+  collections,
+  activeNote,
+  wordCount,
+  charCount,
+  syncing,
+  syncDotColor,
+  saveStatus,
+  settings,
+  onUpdateSettings,
+  onOpenSearch,
+  onCreateNote,
+  onCreateSubNote,
+  onSync,
+  onTogglePin,
+  onMoveNote,
+  onCopyMarkdown,
+  onExportMarkdown,
+  onOpenInBrowser,
+  onDeleteNote,
+  onOpenWorkspaces,
+  onBreadcrumbClick,
+}) => {
+  const [openMenu, setOpenMenu] = useState<"appearance" | "more" | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+
+  const closeMenus = () => {
+    setOpenMenu(null);
+    setMoveOpen(false);
+  };
+
+  const setSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
+    onUpdateSettings({ ...settings, [key]: value });
+  };
+
+  const segBtn = (active: boolean): React.CSSProperties => ({
+    background: active ? "var(--bg-active)" : "var(--bg-sidebar)",
+    color: active ? "var(--accent)" : "var(--text-secondary)",
+    fontWeight: active ? 600 : 450,
+  });
+
+  const wsCollections = activeNote
+    ? collections.filter((c) => c.workspaceId === activeNote.workspaceId)
+    : [];
+
+  return (
+    <header
+      className="relative z-30 flex h-[42px] shrink-0 items-center justify-between px-3 select-none"
+      style={{
+        background: "var(--bg-chrome)",
+        borderBottom: "1px solid var(--border-subtle)",
+      }}
+    >
+      {/* Left: pane toggles + quiet breadcrumb */}
+      <div className="flex min-w-0 items-center gap-1">
+        <button
+          className="icon-btn"
+          data-active={showSidebar}
+          onClick={onToggleSidebar}
+          title="Toggle Sidebar (Ctrl+1)"
+          aria-label="Toggle Sidebar"
+        >
+          <PanelLeft size={15} strokeWidth={1.75} />
+        </button>
+        <button
+          className="icon-btn"
+          data-active={showNoteList}
+          onClick={onToggleNoteList}
+          title="Toggle Note List (Ctrl+2)"
+          aria-label="Toggle Note List"
+        >
+          <Columns2 size={15} strokeWidth={1.75} />
+        </button>
+
+        {activeWorkspace && (
+          <>
+            <span
+              className="mx-1.5 h-3.5 w-[1px]"
+              style={{ background: "var(--border-strong)" }}
+            />
+            <button
+              onClick={onBreadcrumbClick}
+              className="flex min-w-0 items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
+              style={{ color: "var(--text-muted)" }}
+              title="Jump to collection"
+            >
+              <span className="truncate font-medium" style={{ color: "var(--text-secondary)" }}>
+                {activeWorkspace.name}
+              </span>
+              {activeCollection && (
+                <>
+                  <ChevronRight size={12} className="shrink-0 opacity-50" />
+                  <span className="truncate">{activeCollection.name}</span>
+                </>
+              )}
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Right: Antigravity-style icon toolbar */}
+      <div className="flex items-center gap-0.5">
+        <button
+          className="icon-btn"
+          onClick={onOpenSearch}
+          title="Search & Command Palette (Ctrl+K)"
+          aria-label="Search"
+        >
+          <Search size={15} strokeWidth={1.75} />
+        </button>
+        <button
+          className="icon-btn"
+          onClick={onCreateNote}
+          title="New Note (Ctrl+N)"
+          aria-label="New Note"
+        >
+          <SquarePen size={15} strokeWidth={1.75} />
+        </button>
+        <button
+          className="icon-btn relative"
+          onClick={onSync}
+          disabled={syncing || !activeWorkspace}
+          title={
+            syncing
+              ? "Syncing…"
+              : saveStatus === "dirty"
+                ? "Unsynced changes — Sync now (Ctrl+Shift+S)"
+                : "Sync Workspace (Ctrl+Shift+S)"
+          }
+          aria-label="Sync Workspace"
+        >
+          <RefreshCw
+            size={14}
+            strokeWidth={1.75}
+            className={syncing ? "animate-spin" : ""}
+          />
+          {syncDotColor && !syncing && (
+            <span
+              className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full"
+              style={{ background: syncDotColor }}
+            />
+          )}
+        </button>
+
+        <span
+          className="mx-1.5 h-3.5 w-[1px]"
+          style={{ background: "var(--border-strong)" }}
+        />
+
+        {activeNote && (
+          <button
+            className="icon-btn"
+            data-accent={activeNote.pinned}
+            onClick={onTogglePin}
+            title={activeNote.pinned ? "Unpin note" : "Pin note"}
+            aria-label={activeNote.pinned ? "Unpin note" : "Pin note"}
+          >
+            <Pin size={14} strokeWidth={1.75} />
+          </button>
+        )}
+
+        {/* Appearance Popover */}
+        <div className="relative">
+          <button
+            className="icon-btn"
+            data-active={openMenu === "appearance"}
+            onClick={() => {
+              setMoveOpen(false);
+              setOpenMenu((m) => (m === "appearance" ? null : "appearance"));
+            }}
+            title="Appearance & Preferences"
+            aria-label="Appearance"
+          >
+            <SlidersHorizontal size={14} strokeWidth={1.75} />
+          </button>
+
+          {openMenu === "appearance" && (
+            <>
+              <div className="fixed inset-0 z-30" onClick={closeMenus} />
+              <div
+                className="absolute right-0 top-[36px] z-40 w-[268px] rounded-2xl p-3.5"
+                style={{
+                  background: "var(--bg-elevated)",
+                  boxShadow: "var(--shadow-pop)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <div
+                  className="mb-2 text-[10.5px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Theme
+                </div>
+                <div className="grid grid-cols-3 gap-2 mb-3.5">
+                  {THEMES.map((t) => {
+                    const active = settings.theme === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        onClick={() => setSetting("theme", t.id)}
+                        className="flex flex-col items-center gap-1.5 rounded-xl p-2 transition-all"
+                        style={{
+                          background: "var(--bg-sidebar)",
+                          boxShadow: active
+                            ? "0 0 0 1.5px var(--accent)"
+                            : "0 0 0 1px var(--border-subtle)",
+                        }}
+                      >
+                        <div
+                          className="flex h-7 w-full items-center justify-center rounded-md"
+                          style={{ background: t.bg, border: "1px solid rgba(128,128,128,0.18)" }}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ background: t.accent }}
+                          />
+                        </div>
+                        <span className="text-[11px] font-medium" style={{ color: "var(--text-primary)" }}>
+                          {t.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Font
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 mb-3.5">
+                  {(
+                    [
+                      ["sans", "Sans"],
+                      ["serif", "Serif"],
+                      ["mono", "Mono"],
+                    ] as Array<[FontFamilyId, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => setSetting("fontFamily", id)}
+                      className="rounded-lg py-1.5 text-[12px]"
+                      style={{
+                        ...segBtn(settings.fontFamily === id),
+                        fontFamily:
+                          id === "serif"
+                            ? "var(--font-serif)"
+                            : id === "mono"
+                              ? "var(--font-mono)"
+                              : "var(--font-sans)",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  Width
+                </div>
+                <div className="grid grid-cols-3 gap-1.5 mb-3.5">
+                  {(
+                    [
+                      ["narrow", "Narrow"],
+                      ["comfortable", "Medium"],
+                      ["wide", "Wide"],
+                    ] as Array<[EditorWidthId, string]>
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => setSetting("editorWidth", id)}
+                      className="rounded-lg py-1.5 text-[12px]"
+                      style={segBtn(settings.editorWidth === id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <div
+                  className="space-y-2 pt-2.5 text-[12.5px]"
+                  style={{ borderTop: "1px solid var(--border-subtle)" }}
+                >
+                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                    <span>Auto-sync</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.autoSync}
+                      onChange={(e) => setSetting("autoSync", e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#d44d49]"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                    <span>Spellcheck</span>
+                    <input
+                      type="checkbox"
+                      checked={settings.spellcheck}
+                      onChange={(e) => setSetting("spellcheck", e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#d44d49]"
+                    />
+                  </label>
+                </div>
+
+                <div
+                  className="mt-2.5 pt-2 text-[10.5px] flex justify-between"
+                  style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
+                >
+                  <span>OutNote v1.0.0</span>
+                  <span>Ctrl+\ Focus</span>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+
+        {/* Note Info & Actions Popover */}
+        {activeNote && (
+          <div className="relative">
+            <button
+              className="icon-btn"
+              data-active={openMenu === "more"}
+              onClick={() => {
+                setMoveOpen(false);
+                setOpenMenu((m) => (m === "more" ? null : "more"));
+              }}
+              title="Note Info & Actions"
+              aria-label="Note Info and Actions"
+            >
+              <MoreHorizontal size={15} strokeWidth={1.75} />
+            </button>
+
+            {openMenu === "more" && (
+              <>
+                <div className="fixed inset-0 z-30" onClick={closeMenus} />
+                <div
+                  className="absolute right-0 top-[36px] z-40 w-[236px] rounded-2xl p-1.5"
+                  style={{
+                    background: "var(--bg-elevated)",
+                    boxShadow: "var(--shadow-pop)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  {/* Quiet document stats header */}
+                  <div
+                    className="px-2.5 py-2 text-[11px] flex items-center justify-between tabular-nums"
+                    style={{
+                      color: "var(--text-muted)",
+                      borderBottom: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <span>
+                      {wordCount}w · {charCount}c · {Math.max(1, Math.round(wordCount / 220))}m
+                    </span>
+                    {activeNote.remoteRevision > 0 && <span>rev {activeNote.remoteRevision}</span>}
+                  </div>
+
+                  <div className="py-1 space-y-0.5 text-[12.5px]">
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onCreateSubNote();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <FilePlus2 size={14} style={{ color: "var(--text-muted)" }} />
+                      New sub-note
+                    </button>
+
+                    {wsCollections.length > 1 && (
+                      <div>
+                        <button
+                          onClick={() => setMoveOpen((v) => !v)}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <FolderInput size={14} style={{ color: "var(--text-muted)" }} />
+                          <span className="flex-1">Move to…</span>
+                          <ChevronRight
+                            size={12}
+                            className={`opacity-60 transition-transform ${moveOpen ? "rotate-90" : ""}`}
+                          />
+                        </button>
+                        {moveOpen && (
+                          <div className="ml-6 my-0.5 space-y-0.5">
+                            {wsCollections.map((col) => (
+                              <button
+                                key={col.id}
+                                disabled={col.id === activeNote.collectionId}
+                                onClick={() => {
+                                  closeMenus();
+                                  onMoveNote(col.id);
+                                }}
+                                className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12px] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                                style={{ color: "var(--text-secondary)" }}
+                              >
+                                <span
+                                  className="h-2 w-2 rounded-[2px]"
+                                  style={{ background: col.color || "var(--text-faint)" }}
+                                />
+                                <span className="truncate">{col.name}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onCopyMarkdown();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <Copy size={14} style={{ color: "var(--text-muted)" }} />
+                      Copy Markdown
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onExportMarkdown();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <Download size={14} style={{ color: "var(--text-muted)" }} />
+                      Export .md…
+                    </button>
+
+                    {onOpenInBrowser && (
+                      <button
+                        onClick={() => {
+                          closeMenus();
+                          onOpenInBrowser();
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        <ExternalLink size={14} style={{ color: "var(--text-muted)" }} />
+                        Open in browser
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    className="pt-1"
+                    style={{ borderTop: "1px solid var(--border-subtle)" }}
+                  >
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onDeleteNote();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] hover:bg-[var(--danger-bg)]"
+                      style={{ color: "var(--danger-text)" }}
+                    >
+                      <Trash2 size={14} />
+                      Delete note
+                    </button>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        )}
+
+        <button
+          className="icon-btn"
+          onClick={onOpenWorkspaces}
+          title="Workspaces & Connections"
+          aria-label="Workspaces"
+        >
+          <Layers size={14} strokeWidth={1.75} />
+        </button>
+      </div>
+    </header>
+  );
+};

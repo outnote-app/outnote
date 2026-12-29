@@ -213,6 +213,31 @@ impl WorkspaceProvider for LocalFolderProvider {
         Ok(cols)
     }
 
+    async fn create_collection(&self, name: &str) -> Result<RemoteCollection> {
+        let cleaned: String = name
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+            .collect();
+        let cleaned = cleaned.trim().trim_matches('.').to_string();
+        if cleaned.is_empty() || cleaned == ASSETS_DIR || cleaned == DEFAULT_COLLECTION_ID {
+            return Err(OutNoteError::InvalidConfig(
+                "Invalid folder/collection name".into(),
+            ));
+        }
+        let dir = self.root.join(&cleaned);
+        std::fs::create_dir_all(&dir)?;
+        let count = self.list_collections().await?.len() as i64;
+        Ok(RemoteCollection {
+            remote_id: cleaned.clone(),
+            name: cleaned,
+            description: None,
+            icon: None,
+            color: None,
+            sort_order: count,
+        })
+    }
+
     async fn list_notes(&self) -> Result<Vec<RemoteNote>> {
         let mut notes = Vec::new();
         for entry in std::fs::read_dir(&self.root)? {
@@ -286,6 +311,53 @@ impl WorkspaceProvider for LocalFolderProvider {
         let full = self.resolve_relative_md(remote_id)?;
         self.write_atomic(&full, content_md)?;
         self.get_note(remote_id).await
+    }
+
+    async fn move_note(
+        &self,
+        remote_id: &str,
+        collection_remote_id: &str,
+        _parent_remote_id: Option<&str>,
+    ) -> Result<RemoteNote> {
+        let src = self.resolve_relative_md(remote_id)?;
+        if !src.exists() {
+            return Err(OutNoteError::NotFound(remote_id.to_string()));
+        }
+        let target_dir = if collection_remote_id == DEFAULT_COLLECTION_ID
+            || collection_remote_id.trim().is_empty()
+        {
+            self.root.clone()
+        } else {
+            self.resolve_relative_md(collection_remote_id)?
+        };
+        std::fs::create_dir_all(&target_dir)?;
+
+        let file_name = src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("note.md")
+            .to_string();
+        let stem = Path::new(&file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("note")
+            .to_string();
+        let mut dest = target_dir.join(&file_name);
+        if dest != src {
+            let mut n = 2usize;
+            while dest.exists() {
+                dest = target_dir.join(format!("{stem}-{n}.md"));
+                n += 1;
+            }
+            std::fs::rename(&src, &dest)?;
+        }
+
+        let col_id = if collection_remote_id.trim().is_empty() {
+            DEFAULT_COLLECTION_ID
+        } else {
+            collection_remote_id
+        };
+        self.read_note_file(&dest, col_id)
     }
 
     async fn delete_note(&self, remote_id: &str) -> Result<()> {
@@ -387,6 +459,32 @@ mod tests {
 
         provider.delete_note(&created.remote_id).await.unwrap();
         assert!(provider.list_notes().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_provider_creates_collection_and_moves_note() {
+        let dir = tempdir().unwrap();
+        let provider = LocalFolderProvider::new(dir.path()).unwrap();
+
+        let col = provider.create_collection("Archive").await.unwrap();
+        assert_eq!(col.remote_id, "Archive");
+        assert!(dir.path().join("Archive").is_dir());
+
+        let created = provider
+            .create_note(None, None, "Quick Note", "# Quick Note\n\nBody", false)
+            .await
+            .unwrap();
+        assert!(!created.remote_id.contains('/'));
+
+        let moved = provider
+            .move_note(&created.remote_id, "Archive", None)
+            .await
+            .unwrap();
+        assert!(moved.remote_id.starts_with("Archive/"));
+        assert!(moved.content_md.contains("Body"));
+        assert_eq!(provider.list_notes().await.unwrap().len(), 1);
+
+        assert!(provider.create_collection("_assets").await.is_err());
     }
 
     #[test]

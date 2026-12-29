@@ -1,28 +1,30 @@
 import React, { useEffect, useState } from "react";
-import { Command, FileText, Hash, Plus, Search } from "lucide-react";
+import { Command, FileText, RefreshCw, Search, SquarePen } from "lucide-react";
 import { api } from "../lib/api";
-import type { SearchHit, Workspace } from "../lib/types";
+import type { Collection, SearchHit, Workspace } from "../lib/types";
 
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
-  activeWorkspace: Workspace | null;
-  onSelectNote: (noteId: string) => void;
+  workspaces: Workspace[];
+  collections: Collection[];
+  onSelectNote: (noteId: string, workspaceId: string) => void;
   onCreateNote: () => void;
   onToggleFocus: () => void;
   onSync: () => void;
-  onOpenSettings: () => void;
+  onOpenWorkspaces: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   onClose,
-  activeWorkspace,
+  workspaces,
+  collections,
   onSelectNote,
   onCreateNote,
   onToggleFocus,
   onSync,
-  onOpenSettings,
+  onOpenWorkspaces,
 }) => {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -33,7 +35,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       setQuery("");
       setHits([]);
       setActiveIndex(0);
-      return;
     }
   }, [open]);
 
@@ -46,24 +47,25 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       return;
     }
     const timer = window.setTimeout(() => {
+      // Search across ALL connected workspaces simultaneously
       api
-        .searchNotes(activeWorkspace?.id ?? null, q, 18)
+        .searchNotes(null, q, 24)
         .then((res) => {
           setHits(res);
           setActiveIndex(0);
         })
         .catch(() => setHits([]));
-    }, 60);
+    }, 55);
     return () => window.clearTimeout(timer);
-  }, [open, query, activeWorkspace?.id]);
+  }, [open, query]);
 
   if (!open) return null;
 
   const quickActions = [
-    { id: "new", label: "New Note", shortcut: "Ctrl+N", run: onCreateNote },
-    { id: "focus", label: "Toggle Focus Mode", shortcut: "Ctrl+\\", run: onToggleFocus },
-    { id: "sync", label: "Sync Workspace Now", shortcut: "Ctrl+Shift+S", run: onSync },
-    { id: "settings", label: "Open Settings", shortcut: "Ctrl+,", run: onOpenSettings },
+    { id: "new", label: "New Note", shortcut: "Ctrl+N", icon: <SquarePen size={14} />, run: onCreateNote },
+    { id: "focus", label: "Toggle Focus Mode", shortcut: "Ctrl+\\", icon: <Command size={14} />, run: onToggleFocus },
+    { id: "sync", label: "Sync Workspace", shortcut: "Ctrl+Shift+S", icon: <RefreshCw size={14} />, run: onSync },
+    { id: "ws", label: "Manage Workspaces", shortcut: "", icon: <Command size={14} />, run: onOpenWorkspaces },
   ];
 
   const totalItems = query.trim() ? hits.length : quickActions.length;
@@ -82,7 +84,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     } else if (e.key === "Enter") {
       e.preventDefault();
       if (query.trim() && hits[activeIndex]) {
-        onSelectNote(hits[activeIndex].noteId);
+        onSelectNote(hits[activeIndex].noteId, hits[activeIndex].workspaceId);
         onClose();
       } else if (!query.trim() && quickActions[activeIndex]) {
         quickActions[activeIndex].run();
@@ -91,14 +93,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     }
   };
 
+  const contextLabel = (hit: SearchHit) => {
+    const ws = workspaces.find((w) => w.id === hit.workspaceId)?.name;
+    const col = collections.find((c) => c.id === hit.collectionId)?.name;
+    if (ws && col) return `${ws} / ${col}`;
+    return ws || col || "";
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center pt-[14vh] px-4"
-      style={{ background: "rgba(18, 16, 14, 0.42)", backdropFilter: "blur(3px)" }}
+      className="fixed inset-0 z-50 flex items-start justify-center pt-[15vh] px-4"
+      style={{ background: "rgba(18, 16, 14, 0.38)", backdropFilter: "blur(3px)" }}
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[580px] overflow-hidden rounded-2xl"
+        className="w-full max-w-[540px] overflow-hidden rounded-2xl"
         style={{
           background: "var(--bg-elevated)",
           boxShadow: "var(--shadow-pop)",
@@ -108,64 +117,71 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         onKeyDown={handleKeyDown}
       >
         <div
-          className="flex items-center gap-3 px-4 py-3.5"
+          className="flex items-center gap-3 px-4 py-3"
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
         >
-          <Search size={17} style={{ color: "var(--accent)" }} />
+          <Search size={16} style={{ color: "var(--accent)" }} />
           <input
             autoFocus
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search notes, #tags, or run a command…"
-            className="flex-1 bg-transparent text-[15px] outline-none"
+            placeholder="Search across all workspaces…"
+            className="flex-1 bg-transparent text-[14.5px] outline-none"
             style={{ color: "var(--text-primary)" }}
           />
           <kbd
-            className="rounded px-1.5 py-0.5 text-[10.5px]"
+            className="rounded px-1.5 py-0.5 text-[10px]"
             style={{ color: "var(--text-muted)", border: "1px solid var(--border-subtle)" }}
           >
             Esc
           </kbd>
         </div>
 
-        <div className="max-h-[380px] overflow-y-auto p-2">
+        <div className="max-h-[360px] overflow-y-auto p-1.5">
           {query.trim() ? (
             hits.length === 0 ? (
               <div className="px-4 py-8 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>
-                No matching notes for “{query}”.
+                No results for “{query}”.
               </div>
             ) : (
               hits.map((hit, idx) => (
                 <button
                   key={hit.noteId}
                   onClick={() => {
-                    onSelectNote(hit.noteId);
+                    onSelectNote(hit.noteId, hit.workspaceId);
                     onClose();
                   }}
                   onMouseEnter={() => setActiveIndex(idx)}
-                  className="flex w-full items-start gap-3 rounded-xl px-3 py-2.5 text-left transition-colors"
+                  className="flex w-full items-start gap-2.5 rounded-xl px-3 py-2 text-left transition-colors"
                   style={{
-                    background:
-                      idx === activeIndex ? "var(--bg-sidebar-active)" : "transparent",
+                    background: idx === activeIndex ? "var(--bg-active)" : "transparent",
                   }}
                 >
                   <FileText
-                    size={15}
-                    className="mt-0.5 shrink-0"
+                    size={14}
+                    className="mt-1 shrink-0"
                     style={{
                       color: idx === activeIndex ? "var(--accent)" : "var(--text-muted)",
                     }}
                   />
                   <div className="min-w-0 flex-1">
-                    <div
-                      className="truncate text-[13.5px] font-semibold"
-                      style={{ color: "var(--text-primary)" }}
-                    >
-                      {hit.title || "Untitled"}
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="truncate text-[13.2px] font-semibold"
+                        style={{ color: "var(--text-primary)" }}
+                      >
+                        {hit.title || "Untitled"}
+                      </span>
+                      <span
+                        className="shrink-0 text-[10.5px]"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {contextLabel(hit)}
+                      </span>
                     </div>
                     {hit.snippet && (
                       <div
-                        className="outnote-snippet mt-0.5 line-clamp-2 text-[12px]"
+                        className="outnote-snippet mt-0.5 line-clamp-1 text-[12px]"
                         style={{ color: "var(--text-secondary)" }}
                         dangerouslySetInnerHTML={{ __html: hit.snippet }}
                       />
@@ -175,46 +191,32 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               ))
             )
           ) : (
-            <div>
-              <div
-                className="px-3 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
-                style={{ color: "var(--text-muted)" }}
+            quickActions.map((act, idx) => (
+              <button
+                key={act.id}
+                onClick={() => {
+                  act.run();
+                  onClose();
+                }}
+                onMouseEnter={() => setActiveIndex(idx)}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px]"
+                style={{
+                  background: idx === activeIndex ? "var(--bg-active)" : "transparent",
+                  color: idx === activeIndex ? "var(--accent)" : "var(--text-primary)",
+                }}
               >
-                Quick Actions
-              </div>
-              {quickActions.map((act, idx) => (
-                <button
-                  key={act.id}
-                  onClick={() => {
-                    act.run();
-                    onClose();
-                  }}
-                  onMouseEnter={() => setActiveIndex(idx)}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[13.5px]"
-                  style={{
-                    background:
-                      idx === activeIndex ? "var(--bg-sidebar-active)" : "transparent",
-                    color:
-                      idx === activeIndex ? "var(--accent)" : "var(--text-primary)",
-                  }}
-                >
-                  {act.id === "new" ? (
-                    <Plus size={14} />
-                  ) : act.id === "sync" ? (
-                    <Hash size={14} />
-                  ) : (
-                    <Command size={14} />
-                  )}
-                  <span className="flex-1">{act.label}</span>
+                <span className="opacity-75">{act.icon}</span>
+                <span className="flex-1">{act.label}</span>
+                {act.shortcut && (
                   <kbd
-                    className="rounded px-1.5 py-0.5 text-[10.5px] opacity-70"
+                    className="rounded px-1.5 py-0.5 text-[10px] opacity-65"
                     style={{ border: "1px solid var(--border-subtle)" }}
                   >
                     {act.shortcut}
                   </kbd>
-                </button>
-              ))}
-            </div>
+                )}
+              </button>
+            ))
           )}
         </div>
       </div>

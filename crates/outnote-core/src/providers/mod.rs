@@ -44,6 +44,7 @@ pub struct DownloadedAttachment {
 #[allow(async_fn_in_trait)]
 pub trait WorkspaceProvider: Send + Sync {
     async fn list_collections(&self) -> Result<Vec<RemoteCollection>>;
+    async fn create_collection(&self, name: &str) -> Result<RemoteCollection>;
     async fn list_notes(&self) -> Result<Vec<RemoteNote>>;
     async fn get_note(&self, remote_id: &str) -> Result<RemoteNote>;
     async fn create_note(
@@ -59,6 +60,12 @@ pub trait WorkspaceProvider: Send + Sync {
         remote_id: &str,
         title: &str,
         content_md: &str,
+    ) -> Result<RemoteNote>;
+    async fn move_note(
+        &self,
+        remote_id: &str,
+        collection_remote_id: &str,
+        parent_remote_id: Option<&str>,
     ) -> Result<RemoteNote>;
     async fn delete_note(&self, remote_id: &str) -> Result<()>;
     async fn upload_attachment(

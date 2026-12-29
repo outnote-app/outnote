@@ -10,58 +10,52 @@ import {
   Hash,
   Pin,
   Plus,
-  RefreshCw,
-  Search,
-  Settings,
-  Sparkles,
-  Trash2,
 } from "lucide-react";
 import { buildTagTree, type TagTreeNode } from "../lib/api";
 import type { ActiveScope, Collection, TagCount, Workspace } from "../lib/types";
 
 interface SidebarProps {
+  visible: boolean;
   workspaces: Workspace[];
-  activeWorkspace: Workspace | null;
-  onSelectWorkspace: (wsId: string) => void;
-  onOpenAddWorkspace: () => void;
-  onDeleteWorkspace: (wsId: string) => void;
   collections: Collection[];
   tags: TagCount[];
   scope: ActiveScope;
   onSelectScope: (scope: ActiveScope) => void;
+  onCreateCollection: (workspaceId: string, name: string) => Promise<void>;
   conflictCount: number;
   draftCount: number;
   pinnedCount: number;
   totalCount: number;
-  syncing: boolean;
-  onSync: () => void;
-  onOpenSearch: () => void;
-  onOpenSettings: () => void;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
+  visible,
   workspaces,
-  activeWorkspace,
-  onSelectWorkspace,
-  onOpenAddWorkspace,
-  onDeleteWorkspace,
   collections,
   tags,
   scope,
   onSelectScope,
+  onCreateCollection,
   conflictCount,
   draftCount,
   pinnedCount,
   totalCount,
-  syncing,
-  onSync,
-  onOpenSearch,
-  onOpenSettings,
 }) => {
-  const [wsMenuOpen, setWsMenuOpen] = useState(false);
+  const [collapsedWs, setCollapsedWs] = useState<Set<string>>(() => new Set());
   const [expandedTags, setExpandedTags] = useState<Set<string>>(() => new Set());
+  const [addingColWsId, setAddingColWsId] = useState<string | null>(null);
+  const [newColName, setNewColName] = useState("");
 
   const tagTree = useMemo(() => buildTagTree(tags), [tags]);
+
+  const toggleWs = (wsId: string) => {
+    setCollapsedWs((prev) => {
+      const next = new Set(prev);
+      if (next.has(wsId)) next.delete(wsId);
+      else next.add(wsId);
+      return next;
+    });
+  };
 
   const toggleTagExpand = (fullTag: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -73,6 +67,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
     });
   };
 
+  const submitNewCollection = async (e: React.FormEvent, wsId: string) => {
+    e.preventDefault();
+    const trimmed = newColName.trim();
+    setAddingColWsId(null);
+    setNewColName("");
+    if (!trimmed) return;
+    await onCreateCollection(wsId, trimmed);
+  };
+
+  const renderNavItem = (
+    key: string,
+    active: boolean,
+    label: string,
+    icon: React.ReactNode,
+    onClick: () => void,
+    count?: number,
+    highlight = false,
+  ) => (
+    <button
+      key={key}
+      onClick={onClick}
+      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.8px] transition-colors hover:bg-[var(--bg-hover)]"
+      style={{
+        background: active ? "var(--bg-active)" : undefined,
+        color: active ? "var(--accent)" : "var(--text-secondary)",
+        fontWeight: active ? 600 : 450,
+      }}
+    >
+      <span className="shrink-0 opacity-75">{icon}</span>
+      <span className="flex-1 truncate">{label}</span>
+      {count !== undefined && count > 0 && (
+        <span
+          className="text-[11px] tabular-nums"
+          style={{
+            color: highlight ? "var(--accent)" : "var(--text-muted)",
+            fontWeight: highlight ? 600 : 400,
+          }}
+        >
+          {count}
+        </span>
+      )}
+    </button>
+  );
+
   const renderTagNode = (node: TagTreeNode, depth = 0) => {
     const isActive = scope.kind === "tag" && scope.tag === node.fullTag;
     const hasChildren = node.children.length > 0;
@@ -81,10 +119,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div key={node.fullTag}>
         <button
           onClick={() => onSelectScope({ kind: "tag", tag: node.fullTag })}
-          className="group flex w-full items-center gap-1.5 rounded-md px-2 py-1.5 text-left text-[13px] transition-colors"
+          className="flex w-full items-center gap-1.5 rounded-lg py-1 pr-2 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
           style={{
-            paddingLeft: `${10 + depth * 14}px`,
-            background: isActive ? "var(--bg-sidebar-active)" : "transparent",
+            paddingLeft: `${10 + depth * 12}px`,
+            background: isActive ? "var(--bg-active)" : undefined,
             color: isActive ? "var(--accent)" : "var(--text-secondary)",
             fontWeight: isActive ? 600 : 450,
           }}
@@ -92,15 +130,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {hasChildren ? (
             <span
               onClick={(e) => toggleTagExpand(node.fullTag, e)}
-              className="flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-60 hover:opacity-100"
+              className="flex h-4 w-4 shrink-0 items-center justify-center opacity-55 hover:opacity-100"
             >
-              {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+              {isExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
             </span>
           ) : (
-            <Hash size={13} className="shrink-0 opacity-60" />
+            <Hash size={12} className="shrink-0 opacity-50" />
           )}
-          <span className="truncate flex-1">{node.name}</span>
-          <span className="text-[11px] tabular-nums opacity-55">{node.count}</span>
+          <span className="flex-1 truncate">{node.name}</span>
+          <span className="text-[10.5px] tabular-nums opacity-45">{node.count}</span>
         </button>
         {hasChildren && isExpanded && (
           <div>{node.children.map((child) => renderTagNode(child, depth + 1))}</div>
@@ -109,237 +147,160 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
-  const navItem = (
-    active: boolean,
-    label: string,
-    icon: React.ReactNode,
-    onClick: () => void,
-    badge?: number,
-    accentBadge = false,
-  ) => (
-    <button
-      onClick={onClick}
-      className="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-[13px] transition-colors"
-      style={{
-        background: active ? "var(--bg-sidebar-active)" : "transparent",
-        color: active ? "var(--accent)" : "var(--text-secondary)",
-        fontWeight: active ? 600 : 450,
-      }}
-    >
-      <span className="shrink-0 opacity-80">{icon}</span>
-      <span className="flex-1 truncate">{label}</span>
-      {badge !== undefined && badge > 0 && (
-        <span
-          className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold tabular-nums leading-none"
-          style={
-            accentBadge
-              ? { background: "var(--accent)", color: "var(--accent-text)" }
-              : { color: "var(--text-muted)" }
-          }
-        >
-          {badge}
-        </span>
-      )}
-    </button>
-  );
-
   return (
     <aside
-      className="flex h-full w-[232px] shrink-0 flex-col select-none"
+      aria-label="Sidebar"
+      className="pane-shell h-full shrink-0 select-none"
       style={{
+        width: visible ? 212 : 0,
+        opacity: visible ? 1 : 0,
         background: "var(--bg-sidebar)",
-        borderRight: "1px solid var(--border-subtle)",
+        borderRight: visible ? "1px solid var(--border-subtle)" : "none",
       }}
     >
-      {/* Workspace Switcher */}
-      <div className="relative px-2.5 pt-3 pb-2">
-        <button
-          onClick={() => setWsMenuOpen((o) => !o)}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors"
-          style={{
-            background: wsMenuOpen ? "var(--bg-sidebar-hover)" : "transparent",
-          }}
-        >
-          <span
-            className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[11px] font-bold"
-            style={{ background: "var(--accent)", color: "var(--accent-text)" }}
-          >
-            {activeWorkspace ? activeWorkspace.name.slice(0, 1).toUpperCase() : "O"}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div
-              className="truncate text-[13px] font-semibold leading-tight"
-              style={{ color: "var(--text-primary)" }}
-            >
-              {activeWorkspace?.name ?? "OutNote"}
-            </div>
-            <div
-              className="truncate text-[11px] leading-tight"
-              style={{ color: "var(--text-muted)" }}
-            >
-              {activeWorkspace?.kind === "outline" ? "Outline Wiki" : "Local Folder"}
-            </div>
-          </div>
-          <ChevronDown size={14} style={{ color: "var(--text-muted)" }} />
-        </button>
-
-        {wsMenuOpen && (
-          <>
-            <div className="fixed inset-0 z-20" onClick={() => setWsMenuOpen(false)} />
-            <div
-              className="absolute left-2.5 right-2.5 top-[56px] z-30 rounded-xl p-1.5"
-              style={{
-                background: "var(--bg-elevated)",
-                boxShadow: "var(--shadow-pop)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              <div
-                className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider"
-                style={{ color: "var(--text-muted)" }}
-              >
-                Workspaces
-              </div>
-              {workspaces.map((ws) => (
-                <div
-                  key={ws.id}
-                  className="group flex items-center gap-1 rounded-lg px-2 py-1.5 text-[13px] transition-colors cursor-pointer"
-                  style={{
-                    background:
-                      ws.id === activeWorkspace?.id ? "var(--bg-sidebar-active)" : "transparent",
-                    color:
-                      ws.id === activeWorkspace?.id ? "var(--accent)" : "var(--text-primary)",
-                  }}
-                  onClick={() => {
-                    onSelectWorkspace(ws.id);
-                    setWsMenuOpen(false);
-                  }}
-                >
-                  {ws.kind === "outline" ? (
-                    <Globe size={13} className="shrink-0 opacity-75" />
-                  ) : (
-                    <Folder size={13} className="shrink-0 opacity-75" />
-                  )}
-                  <span className="flex-1 truncate">{ws.name}</span>
-                  {workspaces.length > 1 && (
-                    <button
-                      title="Remove workspace"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setWsMenuOpen(false);
-                        onDeleteWorkspace(ws.id);
-                      }}
-                      className="rounded p-0.5 opacity-0 transition-opacity hover:opacity-100 group-hover:opacity-60"
-                      style={{ color: "var(--danger-text)" }}
-                    >
-                      <Trash2 size={12} />
-                    </button>
-                  )}
-                </div>
-              ))}
-              <div
-                className="my-1"
-                style={{ borderTop: "1px solid var(--border-subtle)" }}
-              />
-              <button
-                onClick={() => {
-                  setWsMenuOpen(false);
-                  onOpenAddWorkspace();
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium transition-colors"
-                style={{ color: "var(--text-secondary)" }}
-              >
-                <Plus size={14} />
-                Add workspace…
-              </button>
-            </div>
-          </>
-        )}
-      </div>
-
-      {/* Quick Search Trigger */}
-      <div className="px-2.5 pb-2">
-        <button
-          onClick={onOpenSearch}
-          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors"
-          style={{
-            background: "var(--bg-sidebar-hover)",
-            color: "var(--text-muted)",
-          }}
-        >
-          <Search size={13} />
-          <span className="flex-1 text-left">Search notes…</span>
-          <kbd className="rounded px-1 py-0.5 text-[10px] font-medium opacity-70" style={{ border: "1px solid var(--border-subtle)" }}>
-            Ctrl+K
-          </kbd>
-        </button>
-      </div>
-
-      {/* Scrollable Navigation */}
-      <div className="flex-1 overflow-y-auto px-2 pb-3">
+      <div className="flex h-full w-[212px] flex-col overflow-y-auto px-2.5 py-3">
+        {/* Quiet Smart Views */}
         <div className="space-y-0.5">
-          {navItem(
+          {renderNavItem(
+            "view-all",
             scope.kind === "all",
             "All Notes",
-            <FileText size={14} />,
+            <FileText size={14} strokeWidth={1.7} />,
             () => onSelectScope({ kind: "all" }),
             totalCount,
           )}
-          {navItem(
+          {renderNavItem(
+            "view-pinned",
             scope.kind === "pinned",
             "Pinned",
-            <Pin size={14} />,
+            <Pin size={14} strokeWidth={1.7} />,
             () => onSelectScope({ kind: "pinned" }),
             pinnedCount,
           )}
-          {navItem(
-            scope.kind === "drafts",
-            "Drafts",
-            <FileEdit size={14} />,
-            () => onSelectScope({ kind: "drafts" }),
-            draftCount,
-          )}
+          {draftCount > 0 &&
+            renderNavItem(
+              "view-drafts",
+              scope.kind === "drafts",
+              "Drafts",
+              <FileEdit size={14} strokeWidth={1.7} />,
+              () => onSelectScope({ kind: "drafts" }),
+              draftCount,
+            )}
           {conflictCount > 0 &&
-            navItem(
+            renderNavItem(
+              "view-conflicts",
               scope.kind === "conflicts",
               "Conflicts",
-              <AlertTriangle size={14} />,
+              <AlertTriangle size={14} strokeWidth={1.7} />,
               () => onSelectScope({ kind: "conflicts" }),
               conflictCount,
               true,
             )}
         </div>
 
-        {/* Collections */}
-        {collections.length > 0 && (
-          <div className="mt-5">
-            <div
-              className="px-2.5 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Collections
-            </div>
-            <div className="space-y-0.5">
-              {collections.map((col) =>
-                navItem(
-                  scope.kind === "collection" && scope.collectionId === col.id,
-                  col.name,
-                  <span
-                    className="inline-block h-2.5 w-2.5 rounded-[3px]"
-                    style={{ background: col.color || "var(--text-faint)" }}
-                  />,
-                  () => onSelectScope({ kind: "collection", collectionId: col.id }),
-                ),
-              )}
-            </div>
-          </div>
-        )}
+        {/* Unified Notebooks / Collections across all workspaces */}
+        <div className="mt-5 space-y-4">
+          {workspaces.map((ws) => {
+            const wsCols = collections.filter((c) => c.workspaceId === ws.id);
+            const isCollapsed = collapsedWs.has(ws.id);
+            const showGroupHeader = workspaces.length > 1;
 
-        {/* Tags */}
+            return (
+              <div key={ws.id}>
+                <div className="group flex items-center justify-between px-2 pb-1">
+                  <button
+                    onClick={() => (showGroupHeader ? toggleWs(ws.id) : undefined)}
+                    className="flex min-w-0 items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em]"
+                    style={{
+                      color: "var(--text-muted)",
+                      cursor: showGroupHeader ? "pointer" : "default",
+                    }}
+                  >
+                    {showGroupHeader &&
+                      (isCollapsed ? (
+                        <ChevronRight size={11} className="opacity-65" />
+                      ) : (
+                        <ChevronDown size={11} className="opacity-65" />
+                      ))}
+                    {showGroupHeader &&
+                      (ws.kind === "outline" ? (
+                        <Globe size={10} className="opacity-60" />
+                      ) : (
+                        <Folder size={10} className="opacity-60" />
+                      ))}
+                    <span className="truncate">
+                      {showGroupHeader ? ws.name : "Notebooks"}
+                    </span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setCollapsedWs((prev) => {
+                        const next = new Set(prev);
+                        next.delete(ws.id);
+                        return next;
+                      });
+                      setAddingColWsId(ws.id);
+                      setNewColName("");
+                    }}
+                    title={`New collection in ${ws.name}`}
+                    className="flex h-4 w-4 items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--bg-hover)] group-hover:opacity-75"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <Plus size={12} />
+                  </button>
+                </div>
+
+                {!isCollapsed && (
+                  <div className="space-y-0.5">
+                    {wsCols.map((col) =>
+                      renderNavItem(
+                        col.id,
+                        scope.kind === "collection" && scope.collectionId === col.id,
+                        col.name,
+                        <span
+                          className="inline-block h-[7px] w-[7px] rounded-full"
+                          style={{ background: col.color || "var(--text-faint)" }}
+                        />,
+                        () =>
+                          onSelectScope({
+                            kind: "collection",
+                            workspaceId: ws.id,
+                            collectionId: col.id,
+                          }),
+                      ),
+                    )}
+                    {addingColWsId === ws.id && (
+                      <form onSubmit={(e) => void submitNewCollection(e, ws.id)} className="px-1 pt-0.5">
+                        <input
+                          autoFocus
+                          value={newColName}
+                          onChange={(e) => setNewColName(e.target.value)}
+                          onBlur={() => setAddingColWsId(null)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setAddingColWsId(null);
+                          }}
+                          placeholder="Collection name…"
+                          className="w-full rounded-md px-2 py-1 text-[12px] outline-none"
+                          style={{
+                            background: "var(--bg-editor)",
+                            border: "1px solid var(--accent)",
+                            color: "var(--text-primary)",
+                          }}
+                        />
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Nested #Tags */}
         {tagTree.length > 0 && (
           <div className="mt-5">
             <div
-              className="px-2.5 pb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
+              className="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.06em]"
               style={{ color: "var(--text-muted)" }}
             >
               Tags
@@ -349,42 +310,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           </div>
         )}
-      </div>
-
-      {/* Footer Actions */}
-      <div
-        className="flex items-center justify-between px-2.5 py-2"
-        style={{ borderTop: "1px solid var(--border-subtle)" }}
-      >
-        <button
-          onClick={onSync}
-          disabled={syncing || !activeWorkspace}
-          title="Sync workspace (Ctrl+Shift+S)"
-          className="flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] transition-colors disabled:opacity-50"
-          style={{ color: "var(--text-muted)" }}
-        >
-          <RefreshCw size={13} className={syncing ? "animate-spin" : ""} />
-          <span>{syncing ? "Syncing…" : "Sync"}</span>
-        </button>
-
-        <div className="flex items-center gap-1">
-          <button
-            onClick={onOpenAddWorkspace}
-            title="Add workspace"
-            className="rounded-md p-1.5 transition-colors"
-            style={{ color: "var(--text-muted)" }}
-          >
-            <Sparkles size={13} />
-          </button>
-          <button
-            onClick={onOpenSettings}
-            title="Settings (Ctrl+,)"
-            className="rounded-md p-1.5 transition-colors"
-            style={{ color: "var(--text-muted)" }}
-          >
-            <Settings size={14} />
-          </button>
-        </div>
       </div>
     </aside>
   );

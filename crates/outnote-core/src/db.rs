@@ -296,6 +296,18 @@ impl Database {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    pub fn list_all_collections(&self) -> Result<Vec<Collection>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT c.id, c.workspace_id, c.remote_id, c.name, c.description, c.icon, c.color, c.sort_order
+             FROM collections c
+             INNER JOIN workspaces w ON w.id = c.workspace_id
+             ORDER BY w.created_at ASC, c.sort_order ASC, c.name ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_collection)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn find_collection_by_remote_id(
         &self,
         workspace_id: &str,
@@ -612,6 +624,43 @@ impl Database {
             params![pinned as i32, id],
         )?;
         self.get_note(id)
+    }
+
+    pub fn move_note_local(
+        &self,
+        note_id: &str,
+        collection_id: Option<&str>,
+        parent_note_id: Option<&str>,
+        new_remote_id: Option<&str>,
+    ) -> Result<Note> {
+        self.conn()?.execute(
+            "UPDATE notes SET
+                collection_id = ?1,
+                parent_note_id = ?2,
+                remote_id = COALESCE(?3, remote_id)
+             WHERE id = ?4",
+            params![collection_id, parent_note_id, new_remote_id, note_id],
+        )?;
+        self.get_note(note_id)
+    }
+
+    pub fn list_clean_remote_note_ids(
+        &self,
+        workspace_id: &str,
+    ) -> Result<Vec<(String, String, bool)>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, remote_id, is_draft FROM notes
+             WHERE workspace_id = ?1 AND remote_id IS NOT NULL AND local_dirty = 0",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i32>(2)? != 0,
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn delete_note(&self, id: &str) -> Result<()> {

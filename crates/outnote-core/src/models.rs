@@ -218,26 +218,64 @@ pub struct CachedAttachment {
     pub updated_at: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
+    #[serde(default = "default_theme")]
     pub theme: String,
+    #[serde(default = "default_font")]
     pub font_family: String,
+    #[serde(default = "default_width")]
     pub editor_width: String,
+    #[serde(default = "default_true")]
     pub auto_sync: bool,
+    #[serde(default = "default_sync_interval")]
     pub sync_interval_secs: u64,
+    #[serde(default = "default_true")]
     pub spellcheck: bool,
+    #[serde(default = "default_true")]
+    pub show_sidebar: bool,
+    #[serde(default = "default_true")]
+    pub show_note_list: bool,
+    #[serde(default)]
+    pub last_workspace_id: Option<String>,
+    #[serde(default)]
+    pub last_note_id: Option<String>,
+}
+
+fn default_theme() -> String {
+    "paper-light".to_string()
+}
+
+fn default_font() -> String {
+    "sans".to_string()
+}
+
+fn default_width() -> String {
+    "comfortable".to_string()
+}
+
+fn default_sync_interval() -> u64 {
+    60
 }
 
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            theme: "paper-light".to_string(),
-            font_family: "sans".to_string(),
-            editor_width: "comfortable".to_string(),
+            theme: default_theme(),
+            font_family: default_font(),
+            editor_width: default_width(),
             auto_sync: true,
-            sync_interval_secs: 60,
+            sync_interval_secs: default_sync_interval(),
             spellcheck: true,
+            show_sidebar: true,
+            show_note_list: true,
+            last_workspace_id: None,
+            last_note_id: None,
         }
     }
 }

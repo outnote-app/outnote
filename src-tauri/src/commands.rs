@@ -544,3 +544,131 @@ pub async fn complete_outline_sso_login(
 ) -> Result<SsoReadyPayload, String> {
     complete_sso_now(app, base_url, workspace_id).await
 }
+
+#[tauri::command]
+pub async fn list_all_collections(state: State<'_, AppState>) -> Result<Vec<Collection>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_all_collections().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn create_collection(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    name: String,
+) -> Result<Collection, String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let rc = match ws.kind {
+        WorkspaceKind::LocalFolder => {
+            let path = ws
+                .local_path
+                .ok_or_else(|| "Missing local folder path".to_string())?;
+            let provider = LocalFolderProvider::new(path).map_err(err_str)?;
+            provider.create_collection(&name).await.map_err(err_str)?
+        }
+        WorkspaceKind::Outline => {
+            let base_url = ws
+                .base_url
+                .ok_or_else(|| "Missing Outline server URL".to_string())?;
+            let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+            let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
+            provider.create_collection(&name).await.map_err(err_str)?
+        }
+    };
+    let db = state.db.lock().map_err(err_str)?;
+    db.upsert_collection(
+        &workspace_id,
+        Some(&rc.remote_id),
+        &rc.name,
+        rc.description.as_deref(),
+        rc.icon.as_deref(),
+        rc.color.as_deref(),
+        rc.sort_order,
+    )
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn move_note(
+    state: State<'_, AppState>,
+    note_id: String,
+    collection_id: String,
+    parent_note_id: Option<String>,
+) -> Result<Note, String> {
+    let (ws, note, target_col_remote_id, parent_remote_id) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        let ws = db.get_workspace(&note.workspace_id).map_err(err_str)?;
+        let target_col = db
+            .list_collections(&ws.id)
+            .map_err(err_str)?
+            .into_iter()
+            .find(|c| c.id == collection_id)
+            .ok_or_else(|| "Target collection not found".to_string())?;
+        let parent_rid = parent_note_id
+            .as_deref()
+            .and_then(|pid| db.get_note(pid).ok())
+            .and_then(|p| p.remote_id);
+        (ws, note, target_col.remote_id, parent_rid)
+    };
+
+    let mut new_remote_id: Option<String> = None;
+    if let (Some(remote_id), Some(col_rid)) =
+        (note.remote_id.as_deref(), target_col_remote_id.as_deref())
+    {
+        let moved = match ws.kind {
+            WorkspaceKind::LocalFolder => {
+                let path = ws
+                    .local_path
+                    .ok_or_else(|| "Missing local folder path".to_string())?;
+                let provider = LocalFolderProvider::new(path).map_err(err_str)?;
+                provider
+                    .move_note(remote_id, col_rid, parent_remote_id.as_deref())
+                    .await
+                    .map_err(err_str)?
+            }
+            WorkspaceKind::Outline => {
+                let base_url = ws
+                    .base_url
+                    .ok_or_else(|| "Missing Outline server URL".to_string())?;
+                let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+                let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
+                provider
+                    .move_note(remote_id, col_rid, parent_remote_id.as_deref())
+                    .await
+                    .map_err(err_str)?
+            }
+        };
+        new_remote_id = Some(moved.remote_id);
+    }
+
+    let db = state.db.lock().map_err(err_str)?;
+    db.move_note_local(
+        &note_id,
+        Some(&collection_id),
+        parent_note_id.as_deref(),
+        new_remote_id.as_deref(),
+    )
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn export_note_markdown(
+    state: State<'_, AppState>,
+    note_id: String,
+    dest_path: String,
+) -> Result<(), String> {
+    let note = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_note(&note_id).map_err(err_str)?
+    };
+    let content = if note.content_md.trim_start().starts_with("# ") {
+        note.content_md
+    } else {
+        format!("# {}\n\n{}", note.title, note.content_md)
+    };
+    std::fs::write(&dest_path, content.as_bytes()).map_err(err_str)
+}

@@ -162,15 +162,59 @@ impl SyncEngine {
             }
         }
 
-        // 4. Push locally dirty notes (revision-checked!)
-        let dirty_notes = db.list_dirty_notes(workspace_id)?;
+        // 3.5. Prune locally clean, non-draft notes that were deleted remotely.
+        for (local_id, remote_id, is_draft) in db.list_clean_remote_note_ids(workspace_id)? {
+            if !is_draft && !remote_map.contains_key(&remote_id) {
+                db.delete_note(&local_id)?;
+            }
+        }
+
+        // 4. Push locally dirty notes (revision-checked!), ordering parents before children.
+        let mut remaining_dirty = db.list_dirty_notes(workspace_id)?;
+        let mut local_to_remote_id: std::collections::HashMap<String, String> = remote_notes
+            .iter()
+            .filter_map(|rn| {
+                db.find_note_by_remote_id(workspace_id, &rn.remote_id)
+                    .ok()
+                    .flatten()
+                    .map(|n| (n.id, rn.remote_id.clone()))
+            })
+            .collect();
+
         let local_cols = db.list_collections(workspace_id)?;
         let col_remote_lookup: std::collections::HashMap<String, Option<String>> = local_cols
             .into_iter()
             .map(|c| (c.id, c.remote_id))
             .collect();
 
-        for note in dirty_notes {
+        // Order new dirty notes so parents are created before their child sub-notes.
+        let mut ordered_dirty = Vec::with_capacity(remaining_dirty.len());
+        while !remaining_dirty.is_empty() {
+            let mut progressed = false;
+            let mut next_round = Vec::new();
+            for note in remaining_dirty {
+                let parent_ready = match note.parent_note_id.as_deref() {
+                    None => true,
+                    Some(pid) => {
+                        local_to_remote_id.contains_key(pid)
+                            || db.get_note(pid).ok().and_then(|p| p.remote_id).is_some()
+                    }
+                };
+                if parent_ready {
+                    ordered_dirty.push(note);
+                    progressed = true;
+                } else {
+                    next_round.push(note);
+                }
+            }
+            if !progressed {
+                ordered_dirty.extend(next_round);
+                break;
+            }
+            remaining_dirty = next_round;
+        }
+
+        for note in ordered_dirty {
             if note.conflict_remote_md.is_some() {
                 // Already flagged as conflicted; wait for explicit user decision.
                 continue;
@@ -219,6 +263,7 @@ impl SyncEngine {
                     updated.revision,
                     updated.updated_at.as_deref(),
                 )?;
+                local_to_remote_id.insert(note.id.clone(), updated.remote_id.clone());
                 result.notes_pushed += 1;
             } else {
                 let col_remote_id = note
@@ -226,10 +271,16 @@ impl SyncEngine {
                     .as_ref()
                     .and_then(|cid| col_remote_lookup.get(cid))
                     .and_then(|o| o.as_deref());
+                let parent_remote_id = note.parent_note_id.as_deref().and_then(|pid| {
+                    local_to_remote_id
+                        .get(pid)
+                        .cloned()
+                        .or_else(|| db.get_note(pid).ok().and_then(|p| p.remote_id))
+                });
                 let created = match provider
                     .create_note(
                         col_remote_id,
-                        None,
+                        parent_remote_id.as_deref(),
                         &note.title,
                         &note.content_md,
                         note.is_draft,
@@ -251,6 +302,7 @@ impl SyncEngine {
                     created.revision,
                     created.updated_at.as_deref(),
                 )?;
+                local_to_remote_id.insert(note.id.clone(), created.remote_id.clone());
                 result.notes_pushed += 1;
             }
         }
@@ -323,6 +375,7 @@ mod tests {
         title: String,
         text: String,
         revision: i64,
+        parent_id: Option<String>,
     }
 
     async fn spawn_mock_outline(initial: MockDoc) -> (String, Arc<Mutex<Vec<MockDoc>>>) {
@@ -383,6 +436,7 @@ mod tests {
                                     "id": d.id,
                                     "urlId": d.id,
                                     "collectionId": "col-1",
+                                    "parentDocumentId": d.parent_id,
                                     "title": d.title,
                                     "text": d.text,
                                     "revision": d.revision,
@@ -422,6 +476,7 @@ mod tests {
                             title: body["title"].as_str().unwrap_or("Untitled").to_string(),
                             text: body["text"].as_str().unwrap_or("").to_string(),
                             revision: 1,
+                            parent_id: body["parentDocumentId"].as_str().map(|s| s.to_string()),
                         };
                         docs.push(new_doc.clone());
                         json!({
@@ -480,6 +535,7 @@ mod tests {
             title: "Runbook".into(),
             text: "v1".into(),
             revision: 1,
+            parent_id: None,
         })
         .await;
         let provider = OutlineProvider::with_api_token(&url, "tok").unwrap();
@@ -546,6 +602,7 @@ mod tests {
             title: "Guide".into(),
             text: "v1".into(),
             revision: 1,
+            parent_id: None,
         })
         .await;
         let provider = OutlineProvider::with_api_token(&url, "tok").unwrap();
@@ -612,5 +669,74 @@ mod tests {
         assert_send_future(&f1);
         let f2 = SyncEngine::resolve_conflict(&db, "n", ConflictResolution::UseRemote, &provider);
         assert_send_future(&f2);
+    }
+
+    #[tokio::test]
+    async fn pushes_subnotes_after_parent_and_prunes_deleted_remote_docs() {
+        let (url, state) = spawn_mock_outline(MockDoc {
+            id: "doc-root".into(),
+            title: "Root".into(),
+            text: "hello".into(),
+            revision: 1,
+            parent_id: None,
+        })
+        .await;
+        let provider = OutlineProvider::with_api_token(&url, "tok").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Wiki",
+                WorkspaceKind::Outline,
+                Some(&url),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+
+        SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        let cols = db.list_collections(&ws.id).unwrap();
+
+        // Create parent + child offline before syncing
+        let parent = db
+            .create_note(&ws.id, Some(&cols[0].id), None, "Parent", "body", false)
+            .unwrap();
+        let child = db
+            .create_note(
+                &ws.id,
+                Some(&cols[0].id),
+                Some(&parent.id),
+                "Child",
+                "sub body",
+                false,
+            )
+            .unwrap();
+
+        // Delete doc-root remotely
+        state.lock().unwrap().clear();
+
+        let res = SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        assert_eq!(res.notes_pushed, 2);
+
+        // doc-root must have been pruned locally
+        assert!(db
+            .find_note_by_remote_id(&ws.id, "doc-root")
+            .unwrap()
+            .is_none());
+
+        // Child must carry the pushed parent's remote_id
+        let pushed_parent = db.get_note(&parent.id).unwrap();
+        let pushed_child = db.get_note(&child.id).unwrap();
+        assert!(pushed_parent.remote_id.is_some());
+        assert!(pushed_child.remote_id.is_some());
+        let docs = state.lock().unwrap();
+        let remote_child = docs
+            .iter()
+            .find(|d| Some(d.id.as_str()) == pushed_child.remote_id.as_deref())
+            .unwrap();
+        assert_eq!(remote_child.parent_id, pushed_parent.remote_id);
     }
 }

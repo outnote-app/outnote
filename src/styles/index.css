@@ -1,71 +1,89 @@
 @import "tailwindcss";
 
 /* ───────────────────────────────────────────────────────────────────────────
-   OutNote — Bear-inspired Typography & Curated Themes
+   OutNote v1.0 — Bear-inspired Warmth & Antigravity Minimalist Surfaces
    ─────────────────────────────────────────────────────────────────────────── */
 
 :root,
 [data-theme="paper-light"] {
-  --bg-sidebar: #f5f4f2;
-  --bg-sidebar-hover: rgba(0, 0, 0, 0.045);
-  --bg-sidebar-active: rgba(217, 83, 79, 0.12);
+  --bg-chrome: #f7f6f4;
+  --bg-sidebar: #f4f2ee;
   --bg-list: #faf9f7;
-  --bg-list-hover: rgba(0, 0, 0, 0.032);
-  --bg-list-active: #ffffff;
   --bg-editor: #ffffff;
   --bg-elevated: #ffffff;
-  --bg-code: #f5f4f1;
+  --bg-hover: rgba(34, 30, 26, 0.052);
+  --bg-active: rgba(217, 83, 79, 0.11);
+  --bg-list-active: #ffffff;
+  --bg-code: #f5f3ef;
   --bg-tag: rgba(217, 83, 79, 0.1);
 
-  --border-subtle: rgba(34, 30, 26, 0.08);
-  --border-strong: rgba(34, 30, 26, 0.15);
+  --border-subtle: rgba(34, 30, 26, 0.07);
+  --border-strong: rgba(34, 30, 26, 0.14);
 
-  --text-primary: #26221e;
-  --text-secondary: #5c544c;
-  --text-muted: #8b8177;
-  --text-faint: #afa69c;
+  --text-primary: #24201c;
+  --text-secondary: #5c544b;
+  --text-muted: #8f857b;
+  --text-faint: #b8afa6;
 
-  --accent: #d9534f;
-  --accent-hover: #c54440;
+  --accent: #d44d49;
+  --accent-hover: #be3f3b;
   --accent-text: #ffffff;
 
-  --warn-bg: #fff8e7;
+  --callout-info-bg: #f3f6fb;
+  --callout-info-border: #6c90c2;
+  --callout-tip-bg: #f2f8f5;
+  --callout-tip-border: #559472;
+  --callout-warn-bg: #fbf6eb;
+  --callout-warn-border: #c9973e;
+  --callout-success-bg: #f1f7f2;
+  --callout-success-border: #4e8c5b;
+
+  --warn-bg: #fff8e8;
   --warn-border: #edd39a;
   --warn-text: #7a5411;
 
-  --danger-bg: #fef2f2;
-  --danger-border: #f5c2c0;
+  --danger-bg: #fdf2f2;
+  --danger-border: #f3c6c4;
   --danger-text: #992622;
 
-  --shadow-card: 0 1px 2px rgba(24, 20, 16, 0.06), 0 0 0 1px rgba(24, 20, 16, 0.06);
-  --shadow-pop: 0 18px 44px rgba(20, 16, 12, 0.16), 0 2px 8px rgba(20, 16, 12, 0.08);
-  --selection-bg: rgba(217, 83, 79, 0.18);
+  --shadow-card: 0 1px 3px rgba(24, 20, 16, 0.055), 0 0 0 1px rgba(24, 20, 16, 0.055);
+  --shadow-pop: 0 18px 46px rgba(20, 16, 12, 0.14), 0 2px 10px rgba(20, 16, 12, 0.07);
+  --selection-bg: rgba(212, 77, 73, 0.17);
   color-scheme: light;
 }
 
 [data-theme="warm-sepia"] {
-  --bg-sidebar: #efe9de;
-  --bg-sidebar-hover: rgba(58, 44, 28, 0.06);
-  --bg-sidebar-active: rgba(188, 75, 58, 0.14);
+  --bg-chrome: #f1ece2;
+  --bg-sidebar: #ede6da;
   --bg-list: #f5f0e6;
-  --bg-list-hover: rgba(58, 44, 28, 0.04);
-  --bg-list-active: #fbf7f0;
-  --bg-editor: #fbf7f0;
-  --bg-elevated: #fdfaf5;
-  --bg-code: #f0e9db;
+  --bg-editor: #fcf8f1;
+  --bg-elevated: #fdfaf4;
+  --bg-hover: rgba(58, 44, 28, 0.06);
+  --bg-active: rgba(188, 75, 58, 0.13);
+  --bg-list-active: #fcf8f1;
+  --bg-code: #efe8da;
   --bg-tag: rgba(188, 75, 58, 0.12);
 
-  --border-subtle: rgba(74, 58, 40, 0.1);
-  --border-strong: rgba(74, 58, 40, 0.18);
+  --border-subtle: rgba(74, 58, 40, 0.085);
+  --border-strong: rgba(74, 58, 40, 0.16);
 
-  --text-primary: #30261d;
-  --text-secondary: #62503f;
-  --text-muted: #8b7763;
-  --text-faint: #b09e8b;
+  --text-primary: #2e241b;
+  --text-secondary: #62503e;
+  --text-muted: #8e7a65;
+  --text-faint: #b6a490;
 
-  --accent: #bc4b3a;
-  --accent-hover: #a33e2f;
+  --accent: #b94a38;
+  --accent-hover: #9f3c2c;
   --accent-text: #ffffff;
+
+  --callout-info-bg: #eeeef2;
+  --callout-info-border: #63799a;
+  --callout-tip-bg: #e9efe9;
+  --callout-tip-border: #537e62;
+  --callout-warn-bg: #f6ecd6;
+  --callout-warn-border: #bd8b34;
+  --callout-success-bg: #e9efe9;
+  --callout-success-border: #4f7e58;
 
   --warn-bg: #f9eed2;
   --warn-border: #dfc27c;
@@ -75,37 +93,46 @@
   --danger-border: #e4b4ad;
   --danger-text: #8c261c;
 
-  --shadow-card: 0 1px 2px rgba(48, 36, 24, 0.07), 0 0 0 1px rgba(48, 36, 24, 0.07);
-  --shadow-pop: 0 18px 44px rgba(42, 30, 18, 0.18), 0 2px 8px rgba(42, 30, 18, 0.09);
-  --selection-bg: rgba(188, 75, 58, 0.2);
+  --shadow-card: 0 1px 3px rgba(48, 36, 24, 0.065), 0 0 0 1px rgba(48, 36, 24, 0.06);
+  --shadow-pop: 0 18px 46px rgba(42, 30, 18, 0.17), 0 2px 10px rgba(42, 30, 18, 0.08);
+  --selection-bg: rgba(185, 74, 56, 0.19);
   color-scheme: light;
 }
 
 [data-theme="dark-graphite"] {
-  --bg-sidebar: #1b1b1c;
-  --bg-sidebar-hover: rgba(255, 255, 255, 0.055);
-  --bg-sidebar-active: rgba(232, 108, 102, 0.16);
-  --bg-list: #202022;
-  --bg-list-hover: rgba(255, 255, 255, 0.04);
+  --bg-chrome: #1c1c1e;
+  --bg-sidebar: #18181a;
+  --bg-list: #1e1e20;
+  --bg-editor: #232325;
+  --bg-elevated: #2a2a2d;
+  --bg-hover: rgba(255, 255, 255, 0.065);
+  --bg-active: rgba(232, 110, 104, 0.16);
   --bg-list-active: #2a2a2d;
-  --bg-editor: #242426;
-  --bg-elevated: #2c2c2f;
-  --bg-code: #1a1a1c;
-  --bg-tag: rgba(232, 108, 102, 0.15);
+  --bg-code: #18181a;
+  --bg-tag: rgba(232, 110, 104, 0.16);
 
-  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-subtle: rgba(255, 255, 255, 0.068);
   --border-strong: rgba(255, 255, 255, 0.14);
 
-  --text-primary: #ece9e4;
-  --text-secondary: #bbb4ac;
-  --text-muted: #8a837c;
-  --text-faint: #5f5a55;
+  --text-primary: #ece9e3;
+  --text-secondary: #bbb4ab;
+  --text-muted: #8b847d;
+  --text-faint: #5c5752;
 
-  --accent: #e86c66;
-  --accent-hover: #f07e78;
-  --accent-text: #1b1b1c;
+  --accent: #e86e68;
+  --accent-hover: #f0827c;
+  --accent-text: #18181a;
 
-  --warn-bg: #362c1a;
+  --callout-info-bg: rgba(108, 148, 204, 0.11);
+  --callout-info-border: #76a1dc;
+  --callout-tip-bg: rgba(94, 168, 128, 0.11);
+  --callout-tip-border: #78c49b;
+  --callout-warn-bg: rgba(214, 168, 78, 0.11);
+  --callout-warn-border: #deb464;
+  --callout-success-bg: rgba(94, 168, 114, 0.11);
+  --callout-success-border: #78c48d;
+
+  --warn-bg: #352b18;
   --warn-border: #6a5328;
   --warn-text: #f3d089;
 
@@ -113,9 +140,9 @@
   --danger-border: #763835;
   --danger-text: #f5aba8;
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.06);
-  --shadow-pop: 0 22px 54px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.35);
-  --selection-bg: rgba(232, 108, 102, 0.28);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-pop: 0 22px 54px rgba(0, 0, 0, 0.56), 0 2px 10px rgba(0, 0, 0, 0.36);
+  --selection-bg: rgba(232, 110, 104, 0.28);
   color-scheme: dark;
 }
 
@@ -147,23 +174,60 @@ body,
   background: var(--selection-bg);
 }
 
+/* Antigravity-style crisp icon buttons */
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.icon-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.icon-btn[data-active="true"] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.icon-btn[data-accent="true"] {
+  background: var(--bg-active);
+  color: var(--accent);
+}
+.icon-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
 /* Subtle custom scrollbars */
 ::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 7px;
+  height: 7px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(128, 120, 112, 0.24);
+  background: rgba(128, 120, 112, 0.2);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: content-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 120, 112, 0.42);
+  background: rgba(128, 120, 112, 0.4);
   background-clip: content-box;
+}
+
+/* Smooth pane collapse */
+.pane-shell {
+  transition: width 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease;
+  overflow: hidden;
 }
 
 /* ───────────────────────────────────────────────────────────────────────────
@@ -182,12 +246,12 @@ body,
 
 .outnote-editor {
   font-family: var(--editor-font, var(--font-sans));
-  font-size: 16px;
-  line-height: 1.72;
+  font-size: 16.5px;
+  line-height: 1.74;
   color: var(--text-primary);
   outline: none;
   min-height: 55vh;
-  padding-bottom: 120px;
+  padding-bottom: 140px;
 }
 
 .outnote-editor > *:first-child {
@@ -195,7 +259,7 @@ body,
 }
 
 .outnote-editor p {
-  margin: 0.65em 0;
+  margin: 0.68em 0;
 }
 
 .outnote-editor h1,
@@ -203,21 +267,21 @@ body,
 .outnote-editor h3,
 .outnote-editor h4 {
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.022em;
   line-height: 1.3;
   color: var(--text-primary);
-  margin: 1.45em 0 0.45em;
+  margin: 1.55em 0 0.45em;
 }
 .outnote-editor h1 {
-  font-size: 1.68em;
+  font-size: 1.65em;
 }
 .outnote-editor h2 {
-  font-size: 1.36em;
-  padding-bottom: 0.18em;
+  font-size: 1.32em;
+  padding-bottom: 0.2em;
   border-bottom: 1px solid var(--border-subtle);
 }
 .outnote-editor h3 {
-  font-size: 1.15em;
+  font-size: 1.12em;
 }
 .outnote-editor h4 {
   font-size: 1em;
@@ -235,35 +299,79 @@ body,
   color: var(--accent-hover);
 }
 
+/* Bear-style inline #tags inside prose */
+.outnote-inline-tag {
+  color: var(--accent);
+  background: var(--bg-tag);
+  border-radius: 5px;
+  padding: 0.05em 0.34em;
+  font-size: 0.92em;
+  font-weight: 500;
+  cursor: pointer;
+  transition: opacity 120ms ease;
+}
+.outnote-inline-tag:hover {
+  opacity: 0.8;
+}
+
+/* Outline-compatible Callouts */
+.outnote-callout {
+  margin: 1.2em 0;
+  padding: 0.85em 1.1em;
+  border-radius: 10px;
+  border-left: 3px solid var(--callout-info-border);
+  background: var(--callout-info-bg);
+  font-size: 0.95em;
+}
+.outnote-callout[data-callout-tone="tip"] {
+  border-left-color: var(--callout-tip-border);
+  background: var(--callout-tip-bg);
+}
+.outnote-callout[data-callout-tone="warning"] {
+  border-left-color: var(--callout-warn-border);
+  background: var(--callout-warn-bg);
+}
+.outnote-callout[data-callout-tone="success"] {
+  border-left-color: var(--callout-success-border);
+  background: var(--callout-success-bg);
+}
+.outnote-callout > *:first-child {
+  margin-top: 0;
+}
+.outnote-callout > *:last-child {
+  margin-bottom: 0;
+}
+.outnote-editor .outnote-callout p {
+  margin: 0.22em 0;
+}
+
 .outnote-editor strong {
   font-weight: 650;
 }
 
 .outnote-editor blockquote {
-  margin: 1em 0;
-  padding: 0.25em 0 0.25em 1.05em;
+  margin: 1.1em 0;
+  padding: 0.25em 0 0.25em 1.1em;
   border-left: 3px solid var(--accent);
   color: var(--text-secondary);
 }
 
 .outnote-editor ul,
 .outnote-editor ol {
-  margin: 0.6em 0;
+  margin: 0.65em 0;
   padding-left: 1.45em;
 }
-
 .outnote-editor ul {
   list-style: disc;
 }
 .outnote-editor ol {
   list-style: decimal;
 }
-
 .outnote-editor li {
-  margin: 0.22em 0;
+  margin: 0.24em 0;
 }
 .outnote-editor li > p {
-  margin: 0.15em 0;
+  margin: 0.14em 0;
 }
 
 /* Task Lists */
@@ -274,11 +382,12 @@ body,
 .outnote-editor ul[data-type="taskList"] li {
   display: flex;
   align-items: flex-start;
-  gap: 0.6em;
-  margin: 0.35em 0;
+  gap: 0.62em;
+  margin: 0.34em 0;
 }
 .outnote-editor ul[data-type="taskList"] li > label {
-  margin-top: 0.32em;
+  margin-top: 0.38em;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   user-select: none;
@@ -290,7 +399,7 @@ body,
   width: 16px;
   height: 16px;
   border: 1.5px solid var(--border-strong);
-  border-radius: 4px;
+  border-radius: 4.5px;
   background: transparent;
   cursor: pointer;
   display: grid;
@@ -318,33 +427,36 @@ body,
   flex: 1;
   min-width: 0;
 }
+.outnote-editor ul[data-type="taskList"] li > div > p {
+  margin: 0.08em 0;
+}
 
 /* Inline Code & Fenced Code Blocks */
 .outnote-editor code {
   font-family: var(--font-mono);
-  font-size: 0.86em;
+  font-size: 0.85em;
   background: var(--bg-code);
   padding: 0.14em 0.38em;
   border-radius: 5px;
   color: var(--text-primary);
 }
 .outnote-editor pre {
-  margin: 1.1em 0;
-  padding: 0.95em 1.15em;
+  margin: 1.2em 0;
+  padding: 1em 1.2em;
   border-radius: 10px;
   background: var(--bg-code);
   border: 1px solid var(--border-subtle);
   overflow-x: auto;
-  line-height: 1.55;
+  line-height: 1.56;
 }
 .outnote-editor pre code {
   background: transparent;
   padding: 0;
   border-radius: 0;
-  font-size: 0.84em;
+  font-size: 0.83em;
 }
 
-/* Syntax highlighting tokens (muted editorial palette) */
+/* Syntax highlighting tokens */
 .hljs-comment,
 .hljs-quote {
   color: #8b8177;
@@ -392,8 +504,8 @@ body,
 .outnote-editor table {
   border-collapse: collapse;
   width: 100%;
-  margin: 1.1em 0;
-  font-size: 0.92em;
+  margin: 1.2em 0;
+  font-size: 0.91em;
   overflow: hidden;
   border-radius: 8px;
   border: 1px solid var(--border-subtle);
@@ -401,7 +513,7 @@ body,
 .outnote-editor th,
 .outnote-editor td {
   border: 1px solid var(--border-subtle);
-  padding: 0.55em 0.8em;
+  padding: 0.55em 0.85em;
   text-align: left;
   vertical-align: top;
 }
@@ -415,7 +527,7 @@ body,
 .outnote-editor hr {
   border: none;
   border-top: 1px solid var(--border-subtle);
-  margin: 1.8em 0;
+  margin: 2em 0;
 }
 .outnote-editor img {
   max-width: 100%;
