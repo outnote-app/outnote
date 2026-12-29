@@ -121,7 +121,8 @@ export function buildExcerpt(md: string, title: string, maxLen = 135): string {
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/\[\[([^\]]+)\]\]/g, "$1")
-    .replace(/[#*_>`~-]{1,3}/g, " ")
+    .replace(/^[ \t]*[-*+]\s+/gm, " ")
+    .replace(/[#*_>`~]{1,3}/g, " ")
     .replace(/\s+/g, " ")
     .trim();
   if (stripped.length <= maxLen) return stripped;
@@ -460,6 +461,7 @@ Tagged #ops/releases #eng/docs.`,
     editorWidth: "comfortable",
     typewriterMode: false,
     showWordCount: false,
+    showCalculator: false,
     autoSync: true,
     syncIntervalSecs: 60,
     spellcheck: true,

@@ -2,7 +2,7 @@
 
 A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
 
-> **OutNote v1.0.3** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **signed automatic updates**!
+> **OutNote v1.0.4** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **signed automatic updates**!
 
 <p align="center">
   <picture>
@@ -28,6 +28,7 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 ## Design Philosophy
 
 - **Calmer than UpNote, inspired by Bear:** Generous margins, warm editorial typography (*Paper Light*, *Warm Sepia*, *Dark Graphite*), inline `#tag` highlighting, global zoom (`Ctrl+-`/`+`/`0` & `Ctrl+Scroll`), adjustable text size & line spacing, typewriter mode, and optional word count pill.
+- **Optional Live Calculator Gutter (`Ctrl+Shift+M`):** Click the top-right Calculator icon for a quiet, Parsify/Soulver-style right-hand answer column evaluating math, currency (`$100k * 12`), percentages (`15% of $4,200`), variables, section `sum`/`avg`, and unit conversions right beside your Markdown rows — without mutating your notes. Click to copy, or `Shift+Click` to insert `= result`.
 - **Signed automatic updates:** Background update checks verify releases cryptographically with Ed25519 signatures via GitHub Releases (`latest.json`) and install in one click from the top bar or Appearance menu.
 - **Modern icon-driven header bar:** Pane toggles, quick search, new note, sync, pin, appearance popover, note actions/stats, and workspace manager all sit cleanly as crisp icons in a single 40px integrated frameless titlebar.
 - **Unified navigation for Outline & local folders:** Forget workspace dropdowns and deeply nested wiki clutter. Every connected local folder and Outline collection appears cleanly in one collapsible sidebar, with Outline sub-documents tucked neatly into a calm 1-level tree.
@@ -40,7 +41,7 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 
 ## Quick Start (Windows)
 
-1. Download the latest `OutNote` installer (`OutNote_1.0.3_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
+1. Download the latest `OutNote` installer (`OutNote_1.0.4_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
 2. Launch **OutNote**. *(Community builds are currently unsigned by Authenticode, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned. OutNote's in-app updater independently verifies every update with an embedded Ed25519 signing key.)*
 3. Click the **Workspaces** icon in the top-right header (or follow the first-run prompt):
    - **Outline SSO (recommended for SSO/IAP-protected instances):** Enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in with Browser**, and complete your normal sign-in/MFA flow. Session cookies are stored securely in Windows Credential Manager.
@@ -63,6 +64,7 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 | `Ctrl+-` / `Ctrl+=` / `Ctrl+0` | Zoom out / Zoom in / Reset zoom (`Ctrl+Scroll` supported) |
 | `Ctrl+T` / `Ctrl+Enter` | Toggle Checklist / Check off current task |
 | `Ctrl+Shift+H` | Highlight (`==text==`) |
+| `Ctrl+Shift+M` | Toggle Live Calculator Gutter |
 | `Ctrl+Shift+S` | Sync Workspace Now |
 | `Ctrl+/` | Keyboard Shortcuts & Markdown Cheat Sheet |
 | `/` | Cursor-anchored block menu (Headings, Toggles, Callouts, Checklist, Table, Code, Quote, Divider) |

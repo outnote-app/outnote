@@ -123,6 +123,7 @@ export interface AppSettings {
   editorWidth: EditorWidthId;
   typewriterMode: boolean;
   showWordCount: boolean;
+  showCalculator: boolean;
   autoSync: boolean;
   syncIntervalSecs: number;
   spellcheck: boolean;

@@ -175,6 +175,7 @@ pub fn generate_excerpt_for_title(md: &str, title: Option<&str>, max_chars: usiz
                         plain.push(' ');
                     }
                     plain.push_str(heading_buf.trim());
+                    plain.push(' ');
                 }
                 saw_first_block = true;
                 in_heading_level = None;
@@ -194,7 +195,13 @@ pub fn generate_excerpt_for_title(md: &str, title: Option<&str>, max_chars: usiz
                     plain.push(' ');
                 }
             }
-            Event::End(TagEnd::Paragraph | TagEnd::Item | TagEnd::CodeBlock | TagEnd::TableRow) => {
+            Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Item
+                | TagEnd::CodeBlock
+                | TagEnd::TableRow
+                | TagEnd::TableCell,
+            ) => {
                 saw_first_block = true;
                 plain.push(' ');
             }
@@ -326,6 +333,13 @@ List item (#q4/launch) and #12345 numeric skip plus #café trailing/slash/ #ops/
             excerpt,
             "We agreed to ship v1.0 with offline mode and FTS5."
         );
+    }
+
+    #[test]
+    fn generate_excerpt_separates_headings_from_following_bullets() {
+        let md = "# Management\n- Meetings | **Strategy**\n# Mark\n- 5 Hours";
+        let excerpt = generate_excerpt_for_title(md, Some("Strategy Doc"), 120);
+        assert_eq!(excerpt, "Management Meetings | Strategy Mark 5 Hours");
     }
 
     #[test]

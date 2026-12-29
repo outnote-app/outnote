@@ -28,6 +28,7 @@ const SECTIONS: Array<{
   {
     title: "Zoom & View",
     items: [
+      { keys: "Ctrl+Shift+M", desc: "Toggle calculator gutter" },
       { keys: "Ctrl+=", desc: "Zoom in globally" },
       { keys: "Ctrl+-", desc: "Zoom out globally" },
       { keys: "Ctrl+0", desc: "Reset zoom to 100%" },
@@ -65,6 +66,7 @@ const SECTIONS: Array<{
       { keys: "[Title](https://...) ", desc: "Markdown link" },
       { keys: "[[Note Title]]", desc: "Internal wiki link" },
       { keys: "#tag/nested", desc: "Inline tag" },
+      { keys: "5+5 / 15% of $400 / sum", desc: "Live calculator rows (Ctrl+Shift+M)" },
       { keys: "/", desc: "Slash block menu" },
     ],
   },

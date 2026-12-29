@@ -241,6 +241,8 @@ pub struct AppSettings {
     pub typewriter_mode: bool,
     #[serde(default)]
     pub show_word_count: bool,
+    #[serde(default)]
+    pub show_calculator: bool,
     #[serde(default = "default_true")]
     pub auto_sync: bool,
     #[serde(default = "default_sync_interval")]
@@ -296,6 +298,7 @@ impl Default for AppSettings {
             editor_width: default_width(),
             typewriter_mode: false,
             show_word_count: false,
+            show_calculator: false,
             auto_sync: true,
             sync_interval_secs: default_sync_interval(),
             spellcheck: true,

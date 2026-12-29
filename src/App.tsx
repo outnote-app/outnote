@@ -40,6 +40,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   editorWidth: "comfortable",
   typewriterMode: false,
   showWordCount: false,
+  showCalculator: false,
   autoSync: true,
   syncIntervalSecs: 60,
   spellcheck: true,
@@ -640,6 +641,12 @@ export default function App() {
     persistSettings({ ...settingsRef.current, showNoteList: !settingsRef.current.showNoteList });
   }, [persistSettings]);
 
+  const toggleCalculator = useCallback(() => {
+    const next = !settingsRef.current.showCalculator;
+    persistSettings({ ...settingsRef.current, showCalculator: next });
+    showToast(next ? "Calculator on" : "Calculator off");
+  }, [persistSettings, showToast]);
+
   const toggleFocusMode = useCallback(() => {
     const curr = settingsRef.current;
     const anyVisible = curr.showSidebar || curr.showNoteList;
@@ -693,6 +700,9 @@ export default function App() {
       } else if (e.shiftKey && lower === "s") {
         e.preventDefault();
         void handleSync(undefined, false);
+      } else if (e.shiftKey && lower === "m") {
+        e.preventDefault();
+        toggleCalculator();
       } else if (e.key === "=" || e.key === "+" || e.code === "NumpadAdd") {
         e.preventDefault();
         setZoom((settingsRef.current.zoomLevel || 1) + 0.1);
@@ -726,6 +736,7 @@ export default function App() {
     handleTogglePin,
     toggleSidebar,
     toggleNoteList,
+    toggleCalculator,
     toggleFocusMode,
     handleSync,
     setZoom,
@@ -799,6 +810,7 @@ export default function App() {
         onCheckForUpdates={() => void handleCheckForUpdates(false)}
         onInstallUpdate={() => void handleInstallUpdate()}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onToggleCalculator={toggleCalculator}
         onOpenSearch={() => setPaletteOpen(true)}
         onCreateNote={() => void handleCreateNote(null)}
         onCreateSubNote={() => void handleCreateNote(activeNote?.id ?? null)}
@@ -868,6 +880,7 @@ export default function App() {
           authExpired={authExpired}
           onNavigateInternalLink={handleNavigateInternalLink}
           onSelectTag={(tag) => setScope({ kind: "tag", tag })}
+          onNotify={showToast}
         />
       </div>
 
@@ -882,6 +895,7 @@ export default function App() {
         onFindInNote={() => setFindOpen(true)}
         onResetZoom={() => setZoom(1.0)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
+        onToggleCalculator={toggleCalculator}
         onCheckForUpdates={() => void handleCheckForUpdates(false)}
         onToggleFocus={toggleFocusMode}
         onSync={() => void handleSync(undefined, false)}

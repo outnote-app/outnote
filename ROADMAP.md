@@ -14,6 +14,7 @@ Community feedback and ideas are welcome anytime in [GitHub Discussions](https:/
 - [x] Bear-inspired editorial themes (*Paper Light*, *Warm Sepia*, *Dark Graphite*), line-height-locked typography, global zoom (`Ctrl+-`/`+`/`0` & `Ctrl+Scroll`), `Ctrl+F` in-note find, and `Ctrl+/` shortcuts cheat sheet
 - [x] Rich Markdown: instant `[] ` / `- [ ] ` checkboxes, `==highlight==`, callouts (`:::tip|info|warning|success`), collapsible toggles (`>>> `), tables, code blocks, `[[wiki links]]`, and smart Markdown paste
 - [x] SQLite + FTS5 local-first cache and revision-checked conflict-safe sync
+- [x] Optional Bear-style live calculator gutter (`Ctrl+Shift+M`) — math, currency, percentages, variables, section `sum`/`avg`, and unit conversions
 - [x] Automated 2× Retina README screenshots on every release
 
 ---

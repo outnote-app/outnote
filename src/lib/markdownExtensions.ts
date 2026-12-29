@@ -1,9 +1,29 @@
 import { Extension, InputRule, markInputRule, type MarkdownToken } from "@tiptap/core";
 import Highlight from "@tiptap/extension-highlight";
+import Italic from "@tiptap/extension-italic";
 import Subscript from "@tiptap/extension-subscript";
 import Superscript from "@tiptap/extension-superscript";
 import TaskItem from "@tiptap/extension-task-item";
 import type { CalloutTone } from "./calloutExtension";
+
+/**
+ * Italic mark following CommonMark flanking rules so spaced multiplication
+ * (`leads * close * $12k`) never accidentally italicizes the middle variable.
+ */
+export const OutNoteItalic = Italic.extend({
+  addInputRules() {
+    return [
+      markInputRule({
+        find: /(?:^|\s)(\*(?!\s)((?:[^*\n]*[^\s*]))\*)$/,
+        type: this.type,
+      }),
+      markInputRule({
+        find: /(?:^|\s)(_(?!\s)((?:[^_\n]*[^\s_]))_)$/,
+        type: this.type,
+      }),
+    ];
+  },
+});
 
 /**
  * Highlight mark (`==text==`) with built-in Markdown tokenizer, serializer,

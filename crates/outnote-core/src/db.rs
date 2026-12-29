@@ -1260,5 +1260,6 @@ mod tests {
         assert!((s.zoom_level - 1.0).abs() < 0.001);
         assert!(!s.typewriter_mode);
         assert!(!s.show_word_count);
+        assert!(!s.show_calculator);
     }
 }

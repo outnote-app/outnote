@@ -48,7 +48,7 @@ function createTestEditor(content = "") {
   });
 }
 
-describe("OutNote v1.0.3 frontend helpers, updater & advanced Markdown", () => {
+describe("OutNote v1.0.4 frontend helpers, updater & advanced Markdown", () => {
   beforeEach(() => {
     resetDemoStateForTests();
   });
@@ -218,17 +218,18 @@ describe("OutNote v1.0.3 frontend helpers, updater & advanced Markdown", () => {
     expect(wikiNotes.some((n) => n.title.includes("(Local Copy)"))).toBe(true);
   });
 
-  it("renders v1.0.3 Appearance controls, updater button, and Ctrl+/ Shortcuts modal", async () => {
+  it("renders v1.0.4 Appearance controls, updater button, Calculator toggle, and Ctrl+/ Shortcuts modal", async () => {
     const { getByLabelText, getByRole, getByText, findByDisplayValue } = render(<App />);
     expect(getByLabelText("Toggle Sidebar")).toBeTruthy();
     expect(getByLabelText("Toggle Note List")).toBeTruthy();
+    expect(getByLabelText("Toggle Calculator")).toBeTruthy();
     expect(getByLabelText("Workspaces")).toBeTruthy();
     await waitFor(async () => {
       expect(await findByDisplayValue("Welcome to OutNote")).toBeTruthy();
     });
 
     fireEvent.click(getByLabelText("Appearance"));
-    expect(getByText("OutNote v1.0.3")).toBeTruthy();
+    expect(getByText("OutNote v1.0.4")).toBeTruthy();
     expect(getByText("Check for updates")).toBeTruthy();
     expect(getByText("15px")).toBeTruthy();
     expect(getByText("100%")).toBeTruthy();

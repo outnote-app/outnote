@@ -34,10 +34,12 @@ import {
 } from "lucide-react";
 import { api, openExternalUrl } from "../lib/api";
 import { fileToBase64, resolveAttachmentSrc } from "../lib/attachments";
+import { evaluateNoteLines, type CalcLineInput } from "../lib/calculator";
 import { Callout } from "../lib/calloutExtension";
 import {
   looksLikeMarkdown,
   OutNoteHighlight,
+  OutNoteItalic,
   OutNoteMarkdownShortcuts,
   OutNoteSubscript,
   OutNoteSuperscript,
@@ -63,6 +65,17 @@ interface EditorPaneProps {
   authExpired: boolean;
   onNavigateInternalLink: (target: string) => void;
   onSelectTag: (tag: string) => void;
+  onNotify?: (msg: string) => void;
+}
+
+interface CalcRow {
+  id: string;
+  top: number;
+  height: number;
+  display: string;
+  el: HTMLElement;
+  subLineIndex: number;
+  subLineCount: number;
 }
 
 interface SlashItem {
@@ -185,10 +198,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   authExpired,
   onNavigateInternalLink,
   onSelectTag,
+  onNotify,
 }) => {
   const [title, setTitle] = useState(note?.title ?? "");
   const [wordCount, setWordCount] = useState(0);
   const [inTable, setInTable] = useState(false);
+  const [calcRows, setCalcRows] = useState<CalcRow[]>([]);
   const [slashState, setSlashState] = useState<{
     open: boolean;
     filter: string;
@@ -203,20 +218,24 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const [findTotal, setFindTotal] = useState(0);
 
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+  const calcOuterRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const noteRef = useRef<Note | null>(note);
   const titleRef = useRef(title);
   const workspaceRef = useRef<Workspace | null>(workspace);
   const typewriterRef = useRef(settings.typewriterMode);
+  const showCalcRef = useRef(Boolean(settings.showCalculator));
   const suppressUpdateRef = useRef(false);
   const loadedKeyRef = useRef<string>("");
   const handleSetLinkRef = useRef<() => void>(() => {});
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+  const recomputeCalcRef = useRef<() => void>(() => {});
 
   noteRef.current = note;
   titleRef.current = title;
   workspaceRef.current = workspace;
   typewriterRef.current = settings.typewriterMode;
+  showCalcRef.current = Boolean(settings.showCalculator);
 
   const hydrateImages = async (container: HTMLElement | null) => {
     const ws = workspaceRef.current;
@@ -258,11 +277,13 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     extensions: [
       StarterKit.configure({
         codeBlock: false,
+        italic: false,
         link: {
           openOnClick: false,
           autolink: true,
         },
       }),
+      OutNoteItalic,
       Markdown,
       Callout,
       OutNoteHighlight,
@@ -421,9 +442,146 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       }
 
       void hydrateImages(ed.view.dom);
+      if (showCalcRef.current) {
+        window.requestAnimationFrame(() => recomputeCalcRef.current());
+      }
     },
   });
   editorRef.current = editor;
+
+  const recomputeCalc = () => {
+    const ed = editorRef.current;
+    const outer = calcOuterRef.current;
+    if (!ed || !outer || !showCalcRef.current) {
+      setCalcRows([]);
+      return;
+    }
+    const root = ed.view.dom;
+    const outerRect = outer.getBoundingClientRect();
+    const blocks = Array.from(
+      root.querySelectorAll("p, h1, h2, h3, h4, h5, h6"),
+    ) as HTMLElement[];
+
+    const inputs: CalcLineInput[] = [];
+    const meta = new Map<
+      string,
+      { top: number; height: number; el: HTMLElement; subLineIndex: number; subLineCount: number }
+    >();
+
+    blocks.forEach((el, bIdx) => {
+      if (el.closest("pre, table")) return;
+      const isHeading = /^H[1-6]$/.test(el.tagName);
+      const rect = el.getBoundingClientRect();
+      const computed = window.getComputedStyle(el);
+      const fontSize = parseFloat(computed.fontSize) || 15;
+      const parsedLh = parseFloat(computed.lineHeight);
+      const lineH = Number.isFinite(parsedLh) ? parsedLh : fontSize * 1.65;
+      const baseTop = rect.top - outerRect.top;
+
+      if (isHeading) {
+        const id = `b-${bIdx}`;
+        inputs.push({ id, text: el.textContent ?? "", isHeading: true });
+        return;
+      }
+
+      // Support paragraphs containing explicit Shift+Enter hard breaks
+      const realBrs = Array.from(el.querySelectorAll("br")).filter(
+        (br) => !br.classList.contains("ProseMirror-trailingBreak"),
+      );
+      if (realBrs.length > 0) {
+        const rawText = (el.innerText || el.textContent || "").replace(/\r\n/g, "\n");
+        const parts = rawText.split("\n");
+        parts.forEach((part, sIdx) => {
+          const id = `b-${bIdx}-${sIdx}`;
+          inputs.push({ id, text: part });
+          meta.set(id, {
+            top: baseTop + sIdx * lineH,
+            height: lineH,
+            el,
+            subLineIndex: sIdx,
+            subLineCount: parts.length,
+          });
+        });
+      } else {
+        const id = `b-${bIdx}`;
+        inputs.push({ id, text: el.textContent ?? "" });
+        meta.set(id, {
+          top: baseTop,
+          height: lineH,
+          el,
+          subLineIndex: 0,
+          subLineCount: 1,
+        });
+      }
+    });
+
+    const evaluated = evaluateNoteLines(inputs);
+    const nextRows: CalcRow[] = [];
+    for (const [id, result] of evaluated.entries()) {
+      const m = meta.get(id);
+      if (!m) continue;
+      nextRows.push({
+        id,
+        top: m.top,
+        height: m.height,
+        display: result.display,
+        el: m.el,
+        subLineIndex: m.subLineIndex,
+        subLineCount: m.subLineCount,
+      });
+    }
+    setCalcRows(nextRows);
+  };
+  recomputeCalcRef.current = recomputeCalc;
+
+  useEffect(() => {
+    if (!settings.showCalculator || !editor) {
+      setCalcRows([]);
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => recomputeCalcRef.current());
+    const root = editor.view.dom;
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      observer = new ResizeObserver(() => recomputeCalcRef.current());
+      observer.observe(root);
+    }
+    const onResize = () => recomputeCalcRef.current();
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      observer?.disconnect();
+      window.removeEventListener("resize", onResize);
+    };
+  }, [
+    editor,
+    note?.id,
+    externalReloadVersion,
+    settings.showCalculator,
+    settings.fontSize,
+    settings.lineHeight,
+    settings.editorWidth,
+    settings.fontFamily,
+  ]);
+
+  const handleCalcChipClick = (row: CalcRow, e: React.MouseEvent) => {
+    if (e.shiftKey && editor) {
+      try {
+        const text = (row.el.textContent ?? "").trimEnd();
+        const suffix = ` = ${row.display}`;
+        if (row.subLineCount === 1 && !text.endsWith(suffix)) {
+          const endPos = editor.view.posAtDOM(row.el, row.el.childNodes.length);
+          editor.chain().focus().insertContentAt(endPos, suffix).run();
+          onNotify?.(`Inserted = ${row.display}`);
+          return;
+        }
+      } catch {
+        // Fall through to clipboard copy if DOM node moved
+      }
+    }
+    void navigator.clipboard?.writeText(row.display);
+    onNotify?.(`Copied ${row.display}`);
+  };
 
   useEffect(() => {
     if (!editor) return;
@@ -786,10 +944,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         </div>
       )}
 
-      {/* Pure Writing Canvas */}
+      {/* Pure Writing Canvas + Optional Live Calculator Gutter */}
       <div
         ref={scrollWrapRef}
-        className="outnote-prose-wrap relative flex-1 overflow-y-auto px-10 pt-8 pb-28"
+        className="outnote-prose-wrap relative flex-1 overflow-y-auto"
         data-font={settings.fontFamily}
         style={
           {
@@ -801,176 +959,209 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         }
         onKeyDown={handleEditorKeyDown}
       >
-        <div className={`mx-auto w-full ${maxWidthClass}`}>
-          <input
-            value={title}
-            onChange={(e) => handleTitleChange(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === "ArrowDown") {
-                e.preventDefault();
-                editor?.commands.focus("start");
-              }
-            }}
-            placeholder="Untitled"
-            className="mb-3 w-full bg-transparent tracking-[-0.028em] leading-[1.2] outline-none"
-            style={{
-              color: "var(--text-primary)",
-              fontWeight: 750,
-              fontSize: `calc(${fontSizePx}px * 1.75)`,
-              fontFamily:
-                settings.fontFamily === "serif" ? "var(--font-serif)" : "var(--font-sans)",
-            }}
-          />
-
-          {editor && (
-            <BubbleMenu
-              editor={editor}
-              className="flex items-center gap-0.5 rounded-xl p-1"
-              style={{
-                background: "var(--bg-elevated)",
-                boxShadow: "var(--shadow-pop)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              {[
-                {
-                  active: editor.isActive("bold"),
-                  title: "Bold (Ctrl+B)",
-                  icon: <Bold size={13.5} />,
-                  run: () => editor.chain().focus().toggleBold().run(),
-                },
-                {
-                  active: editor.isActive("italic"),
-                  title: "Italic (Ctrl+I)",
-                  icon: <Italic size={13.5} />,
-                  run: () => editor.chain().focus().toggleItalic().run(),
-                },
-                {
-                  active: editor.isActive("underline"),
-                  title: "Underline (Ctrl+U)",
-                  icon: <UnderlineIcon size={13.5} />,
-                  run: () => editor.chain().focus().toggleUnderline().run(),
-                },
-                {
-                  active: editor.isActive("strike"),
-                  title: "Strikethrough (Ctrl+Shift+X)",
-                  icon: <Strikethrough size={13.5} />,
-                  run: () => editor.chain().focus().toggleStrike().run(),
-                },
-                {
-                  active: editor.isActive("highlight"),
-                  title: "Highlight (Ctrl+Shift+H)",
-                  icon: <Highlighter size={13.5} />,
-                  run: () => editor.chain().focus().toggleHighlight().run(),
-                },
-                {
-                  active: editor.isActive("code"),
-                  title: "Code (Ctrl+E)",
-                  icon: <Code size={13.5} />,
-                  run: () => editor.chain().focus().toggleCode().run(),
-                },
-                {
-                  active: editor.isActive("link"),
-                  title: "Link (Ctrl+Shift+K)",
-                  icon: <Link2 size={13.5} />,
-                  run: handleSetLink,
-                },
-                {
-                  active: editor.isActive("heading", { level: 2 }),
-                  title: "Heading",
-                  icon: <Heading2 size={13.5} />,
-                  run: () => editor.chain().focus().toggleHeading({ level: 2 }).run(),
-                },
-                {
-                  active: editor.isActive("bulletList"),
-                  title: "List",
-                  icon: <List size={13.5} />,
-                  run: () => editor.chain().focus().toggleBulletList().run(),
-                },
-                {
-                  active: editor.isActive("taskList"),
-                  title: "Checklist (Ctrl+T)",
-                  icon: <CheckSquare size={13.5} />,
-                  run: () => editor.chain().focus().toggleTaskList().run(),
-                },
-                {
-                  active: editor.isActive("blockquote"),
-                  title: "Quote",
-                  icon: <Quote size={13.5} />,
-                  run: () => editor.chain().focus().toggleBlockquote().run(),
-                },
-                {
-                  active: editor.isActive("table"),
-                  title: "Table",
-                  icon: <Table2 size={13.5} />,
-                  run: () =>
-                    editor
-                      .chain()
-                      .focus()
-                      .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
-                      .run(),
-                },
-              ].map((btn) => (
-                <button
-                  key={btn.title}
-                  type="button"
-                  title={btn.title}
-                  onMouseDown={(e) => {
+        <div ref={calcOuterRef} className="relative flex min-h-full w-full items-stretch">
+          <div className="min-w-0 flex-1 px-10 pt-8 pb-28">
+            <div className={`mx-auto w-full ${maxWidthClass}`}>
+              <input
+                value={title}
+                onChange={(e) => handleTitleChange(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === "ArrowDown") {
                     e.preventDefault();
-                    btn.run();
-                  }}
-                  className="icon-btn"
-                  style={{ width: 26, height: 26 }}
-                  data-active={btn.active}
-                >
-                  {btn.icon}
-                </button>
-              ))}
-            </BubbleMenu>
-          )}
+                    editor?.commands.focus("start");
+                  }
+                }}
+                placeholder="Untitled"
+                className="mb-3 w-full bg-transparent tracking-[-0.028em] leading-[1.2] outline-none"
+                style={{
+                  color: "var(--text-primary)",
+                  fontWeight: 750,
+                  fontSize: `calc(${fontSizePx}px * 1.75)`,
+                  fontFamily:
+                    settings.fontFamily === "serif" ? "var(--font-serif)" : "var(--font-sans)",
+                }}
+              />
 
-          <EditorContent editor={editor} />
-
-          {/* Cursor-anchored Slash Menu */}
-          {slashState.open && filteredSlash.length > 0 && (
-            <div
-              className="fixed z-40 w-[256px] max-h-[300px] overflow-y-auto rounded-xl p-1.5"
-              style={{
-                top: slashState.top,
-                left: slashState.left,
-                background: "var(--bg-elevated)",
-                boxShadow: "var(--shadow-pop)",
-                border: "1px solid var(--border-subtle)",
-              }}
-            >
-              {filteredSlash.map((item, idx) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    applySlashItem(item);
-                  }}
-                  onMouseEnter={() => setSlashIndex(idx)}
-                  className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left"
+              {editor && (
+                <BubbleMenu
+                  editor={editor}
+                  className="flex items-center gap-0.5 rounded-xl p-1"
                   style={{
-                    background: idx === slashIndex ? "var(--bg-active)" : "transparent",
+                    background: "var(--bg-elevated)",
+                    boxShadow: "var(--shadow-pop)",
+                    border: "1px solid var(--border-subtle)",
                   }}
                 >
-                  <span
-                    className="text-[12.8px] font-medium"
-                    style={{
-                      color: idx === slashIndex ? "var(--accent)" : "var(--text-primary)",
-                    }}
-                  >
-                    {item.label}
-                  </span>
-                  <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
-                    {item.desc}
-                  </span>
-                </button>
-              ))}
+                  {[
+                    {
+                      active: editor.isActive("bold"),
+                      title: "Bold (Ctrl+B)",
+                      icon: <Bold size={13.5} />,
+                      run: () => editor.chain().focus().toggleBold().run(),
+                    },
+                    {
+                      active: editor.isActive("italic"),
+                      title: "Italic (Ctrl+I)",
+                      icon: <Italic size={13.5} />,
+                      run: () => editor.chain().focus().toggleItalic().run(),
+                    },
+                    {
+                      active: editor.isActive("underline"),
+                      title: "Underline (Ctrl+U)",
+                      icon: <UnderlineIcon size={13.5} />,
+                      run: () => editor.chain().focus().toggleUnderline().run(),
+                    },
+                    {
+                      active: editor.isActive("strike"),
+                      title: "Strikethrough (Ctrl+Shift+X)",
+                      icon: <Strikethrough size={13.5} />,
+                      run: () => editor.chain().focus().toggleStrike().run(),
+                    },
+                    {
+                      active: editor.isActive("highlight"),
+                      title: "Highlight (Ctrl+Shift+H)",
+                      icon: <Highlighter size={13.5} />,
+                      run: () => editor.chain().focus().toggleHighlight().run(),
+                    },
+                    {
+                      active: editor.isActive("code"),
+                      title: "Code (Ctrl+E)",
+                      icon: <Code size={13.5} />,
+                      run: () => editor.chain().focus().toggleCode().run(),
+                    },
+                    {
+                      active: editor.isActive("link"),
+                      title: "Link (Ctrl+Shift+K)",
+                      icon: <Link2 size={13.5} />,
+                      run: handleSetLink,
+                    },
+                    {
+                      active: editor.isActive("heading", { level: 2 }),
+                      title: "Heading",
+                      icon: <Heading2 size={13.5} />,
+                      run: () => editor.chain().focus().toggleHeading({ level: 2 }).run(),
+                    },
+                    {
+                      active: editor.isActive("bulletList"),
+                      title: "List",
+                      icon: <List size={13.5} />,
+                      run: () => editor.chain().focus().toggleBulletList().run(),
+                    },
+                    {
+                      active: editor.isActive("taskList"),
+                      title: "Checklist (Ctrl+T)",
+                      icon: <CheckSquare size={13.5} />,
+                      run: () => editor.chain().focus().toggleTaskList().run(),
+                    },
+                    {
+                      active: editor.isActive("blockquote"),
+                      title: "Quote",
+                      icon: <Quote size={13.5} />,
+                      run: () => editor.chain().focus().toggleBlockquote().run(),
+                    },
+                    {
+                      active: editor.isActive("table"),
+                      title: "Table",
+                      icon: <Table2 size={13.5} />,
+                      run: () =>
+                        editor
+                          .chain()
+                          .focus()
+                          .insertTable({ rows: 3, cols: 3, withHeaderRow: true })
+                          .run(),
+                    },
+                  ].map((btn) => (
+                    <button
+                      key={btn.title}
+                      type="button"
+                      title={btn.title}
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        btn.run();
+                      }}
+                      className="icon-btn"
+                      style={{ width: 26, height: 26 }}
+                      data-active={btn.active}
+                    >
+                      {btn.icon}
+                    </button>
+                  ))}
+                </BubbleMenu>
+              )}
+
+              <EditorContent editor={editor} />
+
+              {/* Cursor-anchored Slash Menu */}
+              {slashState.open && filteredSlash.length > 0 && (
+                <div
+                  className="fixed z-40 w-[256px] max-h-[300px] overflow-y-auto rounded-xl p-1.5"
+                  style={{
+                    top: slashState.top,
+                    left: slashState.left,
+                    background: "var(--bg-elevated)",
+                    boxShadow: "var(--shadow-pop)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  {filteredSlash.map((item, idx) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applySlashItem(item);
+                      }}
+                      onMouseEnter={() => setSlashIndex(idx)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left"
+                      style={{
+                        background: idx === slashIndex ? "var(--bg-active)" : "transparent",
+                      }}
+                    >
+                      <span
+                        className="text-[12.8px] font-medium"
+                        style={{
+                          color: idx === slashIndex ? "var(--accent)" : "var(--text-primary)",
+                        }}
+                      >
+                        {item.label}
+                      </span>
+                      <span className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+                        {item.desc}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
+          </div>
+
+          {settings.showCalculator && (
+            <aside aria-label="Calculator results" className="outnote-calc-gutter">
+              {calcRows.length === 0 ? (
+                <div
+                  className="sticky top-8 px-3 text-[11px] leading-relaxed"
+                  style={{ color: "var(--text-faint)" }}
+                >
+                  Try <code className="font-mono">5+5</code>,{" "}
+                  <code className="font-mono">15% of $400</code>,{" "}
+                  <code className="font-mono">x = 10</code>, or{" "}
+                  <code className="font-mono">sum</code>
+                </div>
+              ) : (
+                calcRows.map((row) => (
+                  <button
+                    key={row.id}
+                    type="button"
+                    className="outnote-calc-chip"
+                    style={{ top: row.top, height: row.height }}
+                    title={`Click to copy ${row.display} · Shift+Click to insert`}
+                    onClick={(e) => handleCalcChipClick(row, e)}
+                  >
+                    {row.display}
+                  </button>
+                ))
+              )}
+            </aside>
           )}
         </div>
       </div>

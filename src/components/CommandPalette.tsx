@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   ArrowUpCircle,
+  Calculator,
   Command,
   Copy,
   FileText,
@@ -24,6 +25,7 @@ interface CommandPaletteProps {
   onFindInNote: () => void;
   onResetZoom: () => void;
   onOpenShortcuts: () => void;
+  onToggleCalculator: () => void;
   onCheckForUpdates: () => void;
   onToggleFocus: () => void;
   onSync: () => void;
@@ -41,6 +43,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onFindInNote,
   onResetZoom,
   onOpenShortcuts,
+  onToggleCalculator,
   onCheckForUpdates,
   onToggleFocus,
   onSync,
@@ -86,6 +89,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     { id: "find", label: "Find in Note", shortcut: "Ctrl+F", icon: <Search size={14} />, run: onFindInNote },
     { id: "dup", label: "Duplicate Note", shortcut: "Ctrl+Shift+D", icon: <Copy size={14} />, run: onDuplicateNote },
     { id: "focus", label: "Toggle Focus Mode", shortcut: "Ctrl+\\", icon: <Command size={14} />, run: onToggleFocus },
+    { id: "calc", label: "Toggle Calculator Gutter", shortcut: "Ctrl+Shift+M", icon: <Calculator size={14} />, run: onToggleCalculator },
     { id: "zoom", label: "Reset Zoom to 100%", shortcut: "Ctrl+0", icon: <RotateCcw size={14} />, run: onResetZoom },
     { id: "sync", label: "Sync Workspace", shortcut: "Ctrl+Shift+S", icon: <RefreshCw size={14} />, run: onSync },
     { id: "shortcuts", label: "Keyboard Shortcuts", shortcut: "Ctrl+/", icon: <Keyboard size={14} />, run: onOpenShortcuts },

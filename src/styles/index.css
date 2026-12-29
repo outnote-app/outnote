@@ -51,6 +51,9 @@
   --selection-bg: rgba(212, 77, 73, 0.17);
   --highlight-bg: rgba(250, 214, 92, 0.42);
   --highlight-text: inherit;
+  --bg-calc-gutter: #faf9f6;
+  --calc-result: #2d7a56;
+  --calc-result-hover: rgba(45, 122, 86, 0.09);
   color-scheme: light;
 }
 
@@ -100,6 +103,9 @@
   --selection-bg: rgba(185, 74, 56, 0.19);
   --highlight-bg: rgba(238, 198, 72, 0.38);
   --highlight-text: inherit;
+  --bg-calc-gutter: #f7f2e8;
+  --calc-result: #3b7350;
+  --calc-result-hover: rgba(59, 115, 80, 0.1);
   color-scheme: light;
 }
 
@@ -149,6 +155,9 @@
   --selection-bg: rgba(232, 110, 104, 0.28);
   --highlight-bg: rgba(235, 192, 74, 0.28);
   --highlight-text: #fbf4dd;
+  --bg-calc-gutter: #1e1e20;
+  --calc-result: #74c69d;
+  --calc-result-hover: rgba(116, 198, 157, 0.12);
   color-scheme: dark;
 }
 
@@ -743,6 +752,41 @@ body,
 }
 .outnote-details [data-type="detailsContent"][hidden] {
   display: none;
+}
+
+/* Bear-style live calculator gutter (Parsify / Soulver mode) */
+.outnote-calc-gutter {
+  position: relative;
+  width: 152px;
+  flex-shrink: 0;
+  background: var(--bg-calc-gutter);
+  border-left: 1px solid var(--border-subtle);
+  user-select: none;
+}
+.outnote-calc-chip {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--calc-result);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+.outnote-calc-chip:hover {
+  background: var(--calc-result-hover);
 }
 
 /* Preview zoom fallback in browser mode */

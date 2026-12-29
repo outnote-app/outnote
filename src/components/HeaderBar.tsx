@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   ArrowUpCircle,
+  Calculator,
   ChevronRight,
   Columns2,
   Copy,
@@ -56,6 +57,7 @@ interface HeaderBarProps {
   onCheckForUpdates: () => void;
   onInstallUpdate: () => void;
   onOpenShortcuts: () => void;
+  onToggleCalculator: () => void;
   onOpenSearch: () => void;
   onCreateNote: () => void;
   onCreateSubNote: () => void;
@@ -102,6 +104,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onCheckForUpdates,
   onInstallUpdate,
   onOpenShortcuts,
+  onToggleCalculator,
   onOpenSearch,
   onCreateNote,
   onCreateSubNote,
@@ -407,6 +410,16 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           style={{ background: "var(--border-strong)" }}
         />
 
+        <button
+          className="icon-btn"
+          data-accent={Boolean(settings.showCalculator)}
+          onClick={onToggleCalculator}
+          title="Calculator Gutter (Ctrl+Shift+M)"
+          aria-label="Toggle Calculator"
+        >
+          <Calculator size={14} strokeWidth={1.75} />
+        </button>
+
         {activeNote && (
           <button
             className="icon-btn"
@@ -692,7 +705,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.0.3</span>
+                  <span>OutNote v1.0.4</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"
