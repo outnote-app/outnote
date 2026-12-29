@@ -21,6 +21,20 @@ pnpm build
 
 Full Windows desktop compilation and `.msi` / `.exe` installer bundling run in GitHub Actions (`.github/workflows/ci.yml` → `build-windows` on `windows-latest`).
 
+## Release & Screenshot Checklist
+
+Before cutting or publishing any new release (`vX.Y.Z`):
+
+1. **Sync version numbers** across `Cargo.toml`, `package.json`, `src-tauri/tauri.conf.json`, `crates/outnote-core/src/providers/outline.rs` (`User-Agent`), `src/components/HeaderBar.tsx`, and `README.md`.
+2. **Refresh README screenshots** with clean-room sample data:
+   ```bash
+   pnpm build && pnpm screenshots
+   ```
+   Visually inspect `docs/screenshots/hero-light.png`, `hero-dark.png`, and `command-palette.png` (no private domains, tokens, or personal data). `.github/workflows/screenshots.yml` also refreshes these automatically on every published GitHub release.
+3. **Verify CI green** on `main` (including `build-windows`), then tag `vX.Y.Z` and let `.github/workflows/release.yml` draft signed cross-platform artifacts + `latest.json`.
+4. **Inspect the draft release before publishing:** confirm `latest.json`, `.sig` files, and all installers are present, all 3 OS platforms exist in `latest.json`, and download URLs point to `/releases/download/vX.Y.Z/...` (no `untagged-` URLs).
+5. **Verify live after publishing:** confirm `https://github.com/outnote-app/outnote/releases/latest/download/latest.json` returns HTTP 200 with the new version.
+
 ## Invariants & Conventions
 
 - **Generic & clean-room:** OutNote is a general-purpose community project. Never hardcode private/company domains, emails, credentials, or internal deployment details.

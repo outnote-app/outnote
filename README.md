@@ -4,6 +4,25 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 
 > **OutNote v1.0.2** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **signed automatic updates**!
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/hero-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/hero-light.png" />
+    <img alt="OutNote — Bear-inspired desktop client for Outline and local Markdown notes" src="docs/screenshots/hero-light.png" width="100%" />
+  </picture>
+</p>
+
+<details>
+  <summary>More screenshots (Dark Graphite &amp; Command Palette)</summary>
+  <br />
+  <p align="center">
+    <img alt="OutNote Dark Graphite theme" src="docs/screenshots/hero-dark.png" width="100%" />
+  </p>
+  <p align="center">
+    <img alt="OutNote cross-workspace Command Palette (Ctrl+K)" src="docs/screenshots/command-palette.png" width="100%" />
+  </p>
+</details>
+
 ---
 
 ## Design Philosophy

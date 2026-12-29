@@ -219,7 +219,7 @@ describe("OutNote v1.0.2 frontend helpers, updater & advanced Markdown", () => {
   });
 
   it("renders v1.0.2 Appearance controls, updater button, and Ctrl+/ Shortcuts modal", async () => {
-    const { getByLabelText, getByText, findByDisplayValue } = render(<App />);
+    const { getByLabelText, getByRole, getByText, findByDisplayValue } = render(<App />);
     expect(getByLabelText("Toggle Sidebar")).toBeTruthy();
     expect(getByLabelText("Toggle Note List")).toBeTruthy();
     expect(getByLabelText("Workspaces")).toBeTruthy();
@@ -234,6 +234,6 @@ describe("OutNote v1.0.2 frontend helpers, updater & advanced Markdown", () => {
     expect(getByText("100%")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "/", ctrlKey: true });
-    expect(getByText("Keyboard Shortcuts & Markdown")).toBeTruthy();
+    expect(getByRole("heading", { name: "Keyboard Shortcuts & Markdown" })).toBeTruthy();
   });
 });

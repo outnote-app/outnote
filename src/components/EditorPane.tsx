@@ -375,7 +375,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       },
     },
     onSelectionUpdate({ editor: ed }) {
-      setInTable(ed.isActive("table"));
+      setInTable(ed.isFocused && ed.isActive("table"));
       if (typewriterRef.current && scrollWrapRef.current) {
         const container = scrollWrapRef.current;
         const { $from } = ed.state.selection;
@@ -453,6 +453,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     suppressUpdateRef.current = true;
     editor.commands.setContent(note.contentMd, { contentType: "markdown" });
     suppressUpdateRef.current = false;
+    setInTable(false);
     emitStats(editor.getText());
     void hydrateImages(editor.view.dom);
   }, [editor, note, externalReloadVersion]);

@@ -254,20 +254,20 @@ function createDemoState() {
   const welcomeMd = `A quiet, local-first home for your personal Markdown notes and team [Outline](https://www.getoutline.com) wikis.
 
 :::tip
-Press \`Ctrl+1\` or \`Ctrl+2\` to fold away panes, or \`Ctrl+\\\` for pure Focus Mode. Every option sits cleanly in the top icon bar.
+Press \`Ctrl+-\` / \`Ctrl+=\` / \`Ctrl+0\` to zoom anywhere, \`Ctrl+1\` or \`Ctrl+2\` to fold panes, or \`Ctrl+\\\` for pure Focus Mode.
 :::
 
 ## Designed to stay out of your way
 
 - **Unified sidebar:** Jump between local folders and Outline collections in one click — no workspace dropdowns.
-- **Inline tags:** Type tags like #design/writing or #outnote/welcome directly in prose.
+- **Inline tags & highlights:** Use #design/writing, #outnote/welcome, and ==key highlights== directly in prose.
 - **Conflict-safe sync:** Revision checks protect teammates' edits before pushing.
 
 ### Today
 
 - [x] Try **Paper Light**, **Warm Sepia**, and **Dark Graphite** in the header sliders menu
 - [x] Press \`Ctrl+K\` to search across every workspace instantaneously
-- [ ] Type \`/\` on a new line to insert headings, callouts, checklists, or tables
+- [ ] Type \`[]\` or \`/\` on a new line to insert checklists, callouts, toggles, or tables
 
 \`\`\`rust
 pub fn philosophy() -> &'static str {
@@ -277,10 +277,10 @@ pub fn philosophy() -> &'static str {
 
 | Shortcut | Action |
 | --- | --- |
-| \`Ctrl+K\` | Search & Jump Anywhere |
-| \`Ctrl+N\` | New Note |
-| \`Ctrl+1\` / \`Ctrl+2\` | Toggle Sidebar / Note List |
-| \`Ctrl+\\\` | Focus Mode |
+| \`Ctrl+K\` / \`Ctrl+F\` | Search Everywhere / Find in Note |
+| \`Ctrl+-\` / \`Ctrl+=\` / \`Ctrl+0\` | Global Zoom Out / In / Reset |
+| \`Ctrl+T\` / \`Ctrl+Enter\` | Toggle Checklist / Check Task |
+| \`Ctrl+/\` | Keyboard Shortcuts & Markdown |
 `;
 
   const rawNotes: Array<Omit<Note, "excerpt" | "tags">> = [

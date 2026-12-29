@@ -1,0 +1,44 @@
+name: Screenshots
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  refresh-screenshots:
+    name: Refresh README Screenshots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Chromium for Playwright
+        run: pnpm exec playwright-core install chromium --with-deps
+      - name: Build frontend
+        run: pnpm build
+      - name: Capture Retina screenshots
+        run: pnpm screenshots
+      - name: Commit updated screenshots if changed
+        run: |
+          if git diff --quiet docs/screenshots; then
+            echo "Screenshots are already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/screenshots/*.png
+          git commit -m "chore(docs): refresh README screenshots [skip ci]"
+          git push origin main
