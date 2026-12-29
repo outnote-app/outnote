@@ -1,0 +1,603 @@
+use chrono::Utc;
+
+use crate::db::Database;
+use crate::error::{OutNoteError, Result};
+use crate::models::{ConflictResolution, Note, SyncResult};
+use crate::providers::WorkspaceProvider;
+
+#[derive(Debug, Clone)]
+pub struct SyncOutcome {
+    pub result: SyncResult,
+    pub updated_notes: Vec<Note>,
+}
+
+pub struct SyncEngine;
+
+impl SyncEngine {
+    /// Two-way sync between local SQLite cache and a WorkspaceProvider.
+    ///
+    /// Conflict safety invariant:
+    /// Before pushing a locally modified note that already exists remotely, checks the
+    /// remote revision. If `remote.revision > local.remote_revision`, the remote version
+    /// is NEVER overwritten; instead, `conflict_remote_md` / `conflict_remote_title` are
+    /// saved on the note for explicit user resolution.
+    pub async fn sync_workspace<P: WorkspaceProvider>(
+        db: &Database,
+        workspace_id: &str,
+        provider: &P,
+    ) -> Result<SyncResult> {
+        let now = Utc::now().to_rfc3339();
+        let mut result = SyncResult {
+            workspace_id: workspace_id.to_string(),
+            synced_at: now.clone(),
+            ..Default::default()
+        };
+
+        // 1. Pull collections
+        let remote_cols = match provider.list_collections().await {
+            Ok(c) => c,
+            Err(OutNoteError::AuthExpired(msg)) => {
+                result.auth_expired = true;
+                result.message = Some(msg);
+                return Ok(result);
+            }
+            Err(e) => return Err(e),
+        };
+
+        for rc in &remote_cols {
+            db.upsert_collection(
+                workspace_id,
+                Some(&rc.remote_id),
+                &rc.name,
+                rc.description.as_deref(),
+                rc.icon.as_deref(),
+                rc.color.as_deref(),
+                rc.sort_order,
+            )?;
+            result.collections_synced += 1;
+        }
+
+        // 2. Pull remote notes
+        let remote_notes = match provider.list_notes().await {
+            Ok(n) => n,
+            Err(OutNoteError::AuthExpired(msg)) => {
+                result.auth_expired = true;
+                result.message = Some(msg);
+                return Ok(result);
+            }
+            Err(e) => return Err(e),
+        };
+
+        // Index remote notes by id so dirty pushes can compare revisions without extra round trips.
+        let mut remote_map = std::collections::HashMap::with_capacity(remote_notes.len());
+        for rn in &remote_notes {
+            remote_map.insert(rn.remote_id.clone(), rn.clone());
+        }
+
+        for rn in &remote_notes {
+            let local_col_id = match rn.collection_remote_id.as_deref() {
+                Some(cid) => db
+                    .find_collection_by_remote_id(workspace_id, cid)?
+                    .map(|c| c.id),
+                None => None,
+            };
+
+            if let Some(existing) = db.find_note_by_remote_id(workspace_id, &rn.remote_id)? {
+                if existing.local_dirty {
+                    if rn.revision > existing.remote_revision {
+                        db.set_note_conflict(&existing.id, &rn.title, &rn.content_md)?;
+                        result.conflicts += 1;
+                    }
+                    continue;
+                }
+                if rn.revision != existing.remote_revision
+                    || rn.title != existing.title
+                    || rn.content_md != existing.content_md
+                    || local_col_id != existing.collection_id
+                {
+                    db.upsert_remote_note(
+                        workspace_id,
+                        local_col_id.as_deref(),
+                        None,
+                        &rn.remote_id,
+                        rn.remote_url_id.as_deref(),
+                        &rn.title,
+                        &rn.content_md,
+                        rn.is_draft,
+                        rn.revision,
+                        rn.updated_at.as_deref(),
+                        rn.created_at.as_deref(),
+                    )?;
+                    result.notes_pulled += 1;
+                }
+            } else {
+                db.upsert_remote_note(
+                    workspace_id,
+                    local_col_id.as_deref(),
+                    None,
+                    &rn.remote_id,
+                    rn.remote_url_id.as_deref(),
+                    &rn.title,
+                    &rn.content_md,
+                    rn.is_draft,
+                    rn.revision,
+                    rn.updated_at.as_deref(),
+                    rn.created_at.as_deref(),
+                )?;
+                result.notes_pulled += 1;
+            }
+        }
+
+        // 3. Wire parent_note_id links now that all remote_ids exist locally.
+        let mut parent_updates = Vec::new();
+        for rn in &remote_notes {
+            if let Some(parent_rid) = rn.parent_remote_id.as_deref() {
+                if let (Some(child), Some(parent)) = (
+                    db.find_note_by_remote_id(workspace_id, &rn.remote_id)?,
+                    db.find_note_by_remote_id(workspace_id, parent_rid)?,
+                ) {
+                    if child.parent_note_id.as_deref() != Some(&parent.id) {
+                        parent_updates.push((child, parent.id));
+                    }
+                }
+            }
+        }
+        for (child, parent_local_id) in parent_updates {
+            if !child.local_dirty {
+                if let Some(rid) = child.remote_id.as_deref() {
+                    db.upsert_remote_note(
+                        workspace_id,
+                        child.collection_id.as_deref(),
+                        Some(&parent_local_id),
+                        rid,
+                        child.remote_url_id.as_deref(),
+                        &child.title,
+                        &child.content_md,
+                        child.is_draft,
+                        child.remote_revision,
+                        child.remote_updated_at.as_deref(),
+                        Some(&child.created_at),
+                    )?;
+                }
+            }
+        }
+
+        // 4. Push locally dirty notes (revision-checked!)
+        let dirty_notes = db.list_dirty_notes(workspace_id)?;
+        let local_cols = db.list_collections(workspace_id)?;
+        let col_remote_lookup: std::collections::HashMap<String, Option<String>> = local_cols
+            .into_iter()
+            .map(|c| (c.id, c.remote_id))
+            .collect();
+
+        for note in dirty_notes {
+            if note.conflict_remote_md.is_some() {
+                // Already flagged as conflicted; wait for explicit user decision.
+                continue;
+            }
+
+            if let Some(remote_id) = note.remote_id.as_deref() {
+                let latest_remote = match remote_map.get(remote_id) {
+                    Some(rn) => rn.clone(),
+                    None => match provider.get_note(remote_id).await {
+                        Ok(rn) => rn,
+                        Err(OutNoteError::AuthExpired(msg)) => {
+                            result.auth_expired = true;
+                            result.message = Some(msg);
+                            return Ok(result);
+                        }
+                        Err(e) => return Err(e),
+                    },
+                };
+
+                if latest_remote.revision > note.remote_revision {
+                    db.set_note_conflict(
+                        &note.id,
+                        &latest_remote.title,
+                        &latest_remote.content_md,
+                    )?;
+                    result.conflicts += 1;
+                    continue;
+                }
+
+                let updated = match provider
+                    .update_note(remote_id, &note.title, &note.content_md)
+                    .await
+                {
+                    Ok(u) => u,
+                    Err(OutNoteError::AuthExpired(msg)) => {
+                        result.auth_expired = true;
+                        result.message = Some(msg);
+                        return Ok(result);
+                    }
+                    Err(e) => return Err(e),
+                };
+                db.mark_note_synced(
+                    &note.id,
+                    &updated.remote_id,
+                    updated.remote_url_id.as_deref(),
+                    updated.revision,
+                    updated.updated_at.as_deref(),
+                )?;
+                result.notes_pushed += 1;
+            } else {
+                let col_remote_id = note
+                    .collection_id
+                    .as_ref()
+                    .and_then(|cid| col_remote_lookup.get(cid))
+                    .and_then(|o| o.as_deref());
+                let created = match provider
+                    .create_note(
+                        col_remote_id,
+                        None,
+                        &note.title,
+                        &note.content_md,
+                        note.is_draft,
+                    )
+                    .await
+                {
+                    Ok(c) => c,
+                    Err(OutNoteError::AuthExpired(msg)) => {
+                        result.auth_expired = true;
+                        result.message = Some(msg);
+                        return Ok(result);
+                    }
+                    Err(e) => return Err(e),
+                };
+                db.mark_note_synced(
+                    &note.id,
+                    &created.remote_id,
+                    created.remote_url_id.as_deref(),
+                    created.revision,
+                    created.updated_at.as_deref(),
+                )?;
+                result.notes_pushed += 1;
+            }
+        }
+
+        db.update_workspace_sync_time(workspace_id, &now)?;
+        Ok(result)
+    }
+
+    pub async fn resolve_conflict<P: WorkspaceProvider>(
+        db: &Database,
+        note_id: &str,
+        resolution: ConflictResolution,
+        provider: &P,
+    ) -> Result<Note> {
+        let note = db.get_note(note_id)?;
+        let remote_id = note
+            .remote_id
+            .clone()
+            .ok_or_else(|| OutNoteError::InvalidConfig("Note has no remote document ID".into()))?;
+
+        match resolution {
+            ConflictResolution::KeepMine => {
+                let pushed = provider
+                    .update_note(&remote_id, &note.title, &note.content_md)
+                    .await?;
+                db.apply_conflict_resolution_local(
+                    note_id,
+                    ConflictResolution::KeepMine,
+                    Some(pushed.revision),
+                    pushed.updated_at.as_deref(),
+                )
+            }
+            ConflictResolution::UseRemote => {
+                let latest = provider.get_note(&remote_id).await?;
+                db.set_note_conflict(note_id, &latest.title, &latest.content_md)?;
+                db.apply_conflict_resolution_local(
+                    note_id,
+                    ConflictResolution::UseRemote,
+                    Some(latest.revision),
+                    latest.updated_at.as_deref(),
+                )
+            }
+            ConflictResolution::SaveCopy => {
+                let latest = provider.get_note(&remote_id).await?;
+                db.set_note_conflict(note_id, &latest.title, &latest.content_md)?;
+                db.apply_conflict_resolution_local(
+                    note_id,
+                    ConflictResolution::SaveCopy,
+                    Some(latest.revision),
+                    latest.updated_at.as_deref(),
+                )
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{AuthMode, NoteFilter, WorkspaceKind};
+    use crate::providers::outline::OutlineProvider;
+    use serde_json::{json, Value};
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[derive(Clone)]
+    struct MockDoc {
+        id: String,
+        title: String,
+        text: String,
+        revision: i64,
+    }
+
+    async fn spawn_mock_outline(initial: MockDoc) -> (String, Arc<Mutex<Vec<MockDoc>>>) {
+        let state = Arc::new(Mutex::new(vec![initial]));
+        let state_clone = state.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let mut total = 0;
+                let header_end = loop {
+                    let n = match s.read(&mut buf[total..]).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    total += n;
+                    if let Some(pos) = buf[..total].windows(4).position(|w| w == b"\r\n\r\n") {
+                        break pos + 4;
+                    }
+                };
+                let hdr = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let len = hdr
+                    .lines()
+                    .find(|l| l.to_ascii_lowercase().starts_with("content-length:"))
+                    .and_then(|l| l.split(':').nth(1))
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                while total < header_end + len {
+                    let n = s.read(&mut buf[total..]).await.unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    total += n;
+                }
+                let path = hdr
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap();
+                let body: Value =
+                    serde_json::from_slice(&buf[header_end..total]).unwrap_or(json!({}));
+
+                let resp_json = match path {
+                    "/api/collections.list" => json!({
+                        "data": [{ "id": "col-1", "name": "Engineering" }],
+                        "pagination": { "offset": 0, "limit": 100, "total": 1 }
+                    }),
+                    "/api/documents.list" => {
+                        let docs = state_clone.lock().unwrap();
+                        let data: Vec<Value> = docs
+                            .iter()
+                            .map(|d| {
+                                json!({
+                                    "id": d.id,
+                                    "urlId": d.id,
+                                    "collectionId": "col-1",
+                                    "title": d.title,
+                                    "text": d.text,
+                                    "revision": d.revision,
+                                    "publishedAt": "2026-12-01T00:00:00Z",
+                                    "updatedAt": "2026-12-01T00:00:00Z"
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "data": data,
+                            "pagination": { "offset": 0, "limit": 100, "total": docs.len() }
+                        })
+                    }
+                    "/api/documents.drafts" => json!({ "data": [] }),
+                    "/api/documents.info" => {
+                        let id = body["id"].as_str().unwrap();
+                        let docs = state_clone.lock().unwrap();
+                        let d = docs.iter().find(|x| x.id == id).unwrap();
+                        json!({
+                            "data": {
+                                "id": d.id,
+                                "urlId": d.id,
+                                "collectionId": "col-1",
+                                "title": d.title,
+                                "text": d.text,
+                                "revision": d.revision,
+                                "publishedAt": "2026-12-01T00:00:00Z",
+                                "updatedAt": "2026-12-01T00:00:00Z"
+                            }
+                        })
+                    }
+                    "/api/documents.create" => {
+                        let mut docs = state_clone.lock().unwrap();
+                        let new_id = format!("doc-new-{}", docs.len() + 1);
+                        let new_doc = MockDoc {
+                            id: new_id.clone(),
+                            title: body["title"].as_str().unwrap_or("Untitled").to_string(),
+                            text: body["text"].as_str().unwrap_or("").to_string(),
+                            revision: 1,
+                        };
+                        docs.push(new_doc.clone());
+                        json!({
+                            "data": {
+                                "id": new_doc.id,
+                                "urlId": new_doc.id,
+                                "collectionId": "col-1",
+                                "title": new_doc.title,
+                                "text": new_doc.text,
+                                "revision": new_doc.revision,
+                                "publishedAt": null,
+                                "updatedAt": "2026-12-02T00:00:00Z"
+                            }
+                        })
+                    }
+                    "/api/documents.update" => {
+                        let id = body["id"].as_str().unwrap();
+                        let mut docs = state_clone.lock().unwrap();
+                        let d = docs.iter_mut().find(|x| x.id == id).unwrap();
+                        d.title = body["title"].as_str().unwrap().to_string();
+                        d.text = body["text"].as_str().unwrap().to_string();
+                        d.revision += 1;
+                        json!({
+                            "data": {
+                                "id": d.id,
+                                "urlId": d.id,
+                                "collectionId": "col-1",
+                                "title": d.title,
+                                "text": d.text,
+                                "revision": d.revision,
+                                "publishedAt": "2026-12-01T00:00:00Z",
+                                "updatedAt": "2026-12-02T00:00:00Z"
+                            }
+                        })
+                    }
+                    _ => json!({ "data": {} }),
+                };
+
+                let body_bytes = resp_json.to_string().into_bytes();
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body_bytes.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.write_all(&body_bytes).await;
+            }
+        });
+
+        (format!("http://{addr}"), state)
+    }
+
+    #[tokio::test]
+    async fn detects_revision_conflict_without_overwriting_remote() {
+        let (url, state) = spawn_mock_outline(MockDoc {
+            id: "doc-1".into(),
+            title: "Runbook".into(),
+            text: "v1".into(),
+            revision: 1,
+        })
+        .await;
+        let provider = OutlineProvider::with_api_token(&url, "tok").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Wiki",
+                WorkspaceKind::Outline,
+                Some(&url),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+
+        let r1 = SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        assert_eq!(r1.collections_synced, 1);
+        assert_eq!(r1.notes_pulled, 1);
+        assert_eq!(r1.conflicts, 0);
+
+        let local_note = db.find_note_by_remote_id(&ws.id, "doc-1").unwrap().unwrap();
+        // Local user edits offline...
+        db.update_note_content(&local_note.id, "Runbook", "My offline edit")
+            .unwrap();
+        // ...while a teammate simultaneously saves revision 2 on the server!
+        {
+            let mut docs = state.lock().unwrap();
+            docs[0].text = "Teammate v2".into();
+            docs[0].revision = 2;
+        }
+
+        let r2 = SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        assert_eq!(r2.conflicts, 1);
+        assert_eq!(r2.notes_pushed, 0);
+
+        // Remote MUST NOT have been overwritten!
+        assert_eq!(state.lock().unwrap()[0].text, "Teammate v2");
+        let after = db.get_note(&local_note.id).unwrap();
+        assert_eq!(after.conflict_remote_md.as_deref(), Some("Teammate v2"));
+        assert_eq!(after.content_md, "My offline edit");
+
+        // Resolve via KeepMine pushes local edit to rev 3
+        let resolved = SyncEngine::resolve_conflict(
+            &db,
+            &local_note.id,
+            ConflictResolution::KeepMine,
+            &provider,
+        )
+        .await
+        .unwrap();
+        assert_eq!(resolved.remote_revision, 3);
+        assert!(!resolved.local_dirty);
+        assert!(resolved.conflict_remote_md.is_none());
+        assert_eq!(state.lock().unwrap()[0].text, "My offline edit");
+    }
+
+    #[tokio::test]
+    async fn resolve_conflict_use_remote_and_save_copy() {
+        let (url, state) = spawn_mock_outline(MockDoc {
+            id: "doc-2".into(),
+            title: "Guide".into(),
+            text: "v1".into(),
+            revision: 1,
+        })
+        .await;
+        let provider = OutlineProvider::with_api_token(&url, "tok").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Wiki",
+                WorkspaceKind::Outline,
+                Some(&url),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+
+        SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        let note = db.find_note_by_remote_id(&ws.id, "doc-2").unwrap().unwrap();
+        db.update_note_content(&note.id, "Guide", "Local draft")
+            .unwrap();
+        {
+            let mut docs = state.lock().unwrap();
+            docs[0].text = "Remote v2".into();
+            docs[0].revision = 2;
+        }
+        SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+
+        let saved =
+            SyncEngine::resolve_conflict(&db, &note.id, ConflictResolution::SaveCopy, &provider)
+                .await
+                .unwrap();
+        assert_eq!(saved.content_md, "Remote v2");
+        assert_eq!(db.list_notes(&NoteFilter::default()).unwrap().len(), 2);
+
+        // Now test UseRemote on another conflict
+        db.update_note_content(&note.id, "Guide", "Stale local")
+            .unwrap();
+        {
+            let mut docs = state.lock().unwrap();
+            docs[0].text = "Remote v3".into();
+            docs[0].revision = 3;
+        }
+        SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        let accepted =
+            SyncEngine::resolve_conflict(&db, &note.id, ConflictResolution::UseRemote, &provider)
+                .await
+                .unwrap();
+        assert_eq!(accepted.content_md, "Remote v3");
+        assert_eq!(accepted.remote_revision, 3);
+    }
+}

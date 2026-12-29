@@ -1,0 +1,444 @@
+@import "tailwindcss";
+
+/* ───────────────────────────────────────────────────────────────────────────
+   OutNote — Bear-inspired Typography & Curated Themes
+   ─────────────────────────────────────────────────────────────────────────── */
+
+:root,
+[data-theme="paper-light"] {
+  --bg-sidebar: #f5f4f2;
+  --bg-sidebar-hover: rgba(0, 0, 0, 0.045);
+  --bg-sidebar-active: rgba(217, 83, 79, 0.12);
+  --bg-list: #faf9f7;
+  --bg-list-hover: rgba(0, 0, 0, 0.032);
+  --bg-list-active: #ffffff;
+  --bg-editor: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-code: #f5f4f1;
+  --bg-tag: rgba(217, 83, 79, 0.1);
+
+  --border-subtle: rgba(34, 30, 26, 0.08);
+  --border-strong: rgba(34, 30, 26, 0.15);
+
+  --text-primary: #26221e;
+  --text-secondary: #5c544c;
+  --text-muted: #8b8177;
+  --text-faint: #afa69c;
+
+  --accent: #d9534f;
+  --accent-hover: #c54440;
+  --accent-text: #ffffff;
+
+  --warn-bg: #fff8e7;
+  --warn-border: #edd39a;
+  --warn-text: #7a5411;
+
+  --danger-bg: #fef2f2;
+  --danger-border: #f5c2c0;
+  --danger-text: #992622;
+
+  --shadow-card: 0 1px 2px rgba(24, 20, 16, 0.06), 0 0 0 1px rgba(24, 20, 16, 0.06);
+  --shadow-pop: 0 18px 44px rgba(20, 16, 12, 0.16), 0 2px 8px rgba(20, 16, 12, 0.08);
+  --selection-bg: rgba(217, 83, 79, 0.18);
+  color-scheme: light;
+}
+
+[data-theme="warm-sepia"] {
+  --bg-sidebar: #efe9de;
+  --bg-sidebar-hover: rgba(58, 44, 28, 0.06);
+  --bg-sidebar-active: rgba(188, 75, 58, 0.14);
+  --bg-list: #f5f0e6;
+  --bg-list-hover: rgba(58, 44, 28, 0.04);
+  --bg-list-active: #fbf7f0;
+  --bg-editor: #fbf7f0;
+  --bg-elevated: #fdfaf5;
+  --bg-code: #f0e9db;
+  --bg-tag: rgba(188, 75, 58, 0.12);
+
+  --border-subtle: rgba(74, 58, 40, 0.1);
+  --border-strong: rgba(74, 58, 40, 0.18);
+
+  --text-primary: #30261d;
+  --text-secondary: #62503f;
+  --text-muted: #8b7763;
+  --text-faint: #b09e8b;
+
+  --accent: #bc4b3a;
+  --accent-hover: #a33e2f;
+  --accent-text: #ffffff;
+
+  --warn-bg: #f9eed2;
+  --warn-border: #dfc27c;
+  --warn-text: #6e4a0c;
+
+  --danger-bg: #fae8e5;
+  --danger-border: #e4b4ad;
+  --danger-text: #8c261c;
+
+  --shadow-card: 0 1px 2px rgba(48, 36, 24, 0.07), 0 0 0 1px rgba(48, 36, 24, 0.07);
+  --shadow-pop: 0 18px 44px rgba(42, 30, 18, 0.18), 0 2px 8px rgba(42, 30, 18, 0.09);
+  --selection-bg: rgba(188, 75, 58, 0.2);
+  color-scheme: light;
+}
+
+[data-theme="dark-graphite"] {
+  --bg-sidebar: #1b1b1c;
+  --bg-sidebar-hover: rgba(255, 255, 255, 0.055);
+  --bg-sidebar-active: rgba(232, 108, 102, 0.16);
+  --bg-list: #202022;
+  --bg-list-hover: rgba(255, 255, 255, 0.04);
+  --bg-list-active: #2a2a2d;
+  --bg-editor: #242426;
+  --bg-elevated: #2c2c2f;
+  --bg-code: #1a1a1c;
+  --bg-tag: rgba(232, 108, 102, 0.15);
+
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
+
+  --text-primary: #ece9e4;
+  --text-secondary: #bbb4ac;
+  --text-muted: #8a837c;
+  --text-faint: #5f5a55;
+
+  --accent: #e86c66;
+  --accent-hover: #f07e78;
+  --accent-text: #1b1b1c;
+
+  --warn-bg: #362c1a;
+  --warn-border: #6a5328;
+  --warn-text: #f3d089;
+
+  --danger-bg: #3a1f1f;
+  --danger-border: #763835;
+  --danger-text: #f5aba8;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  --shadow-pop: 0 22px 54px rgba(0, 0, 0, 0.55), 0 2px 10px rgba(0, 0, 0, 0.35);
+  --selection-bg: rgba(232, 108, 102, 0.28);
+  color-scheme: dark;
+}
+
+:root {
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: "Charter", "Georgia", "Iowan Old Style", "Palatino Linotype", serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Consolas", ui-monospace, monospace;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--bg-editor);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow: hidden;
+}
+
+::selection {
+  background: var(--selection-bg);
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 120, 112, 0.24);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 120, 112, 0.42);
+  background-clip: content-box;
+}
+
+/* ───────────────────────────────────────────────────────────────────────────
+   TipTap ProseMirror Editorial Styles (Bear-inspired rhythm & spacing)
+   ─────────────────────────────────────────────────────────────────────────── */
+
+.outnote-prose-wrap[data-font="sans"] {
+  --editor-font: var(--font-sans);
+}
+.outnote-prose-wrap[data-font="serif"] {
+  --editor-font: var(--font-serif);
+}
+.outnote-prose-wrap[data-font="mono"] {
+  --editor-font: var(--font-mono);
+}
+
+.outnote-editor {
+  font-family: var(--editor-font, var(--font-sans));
+  font-size: 16px;
+  line-height: 1.72;
+  color: var(--text-primary);
+  outline: none;
+  min-height: 55vh;
+  padding-bottom: 120px;
+}
+
+.outnote-editor > *:first-child {
+  margin-top: 0;
+}
+
+.outnote-editor p {
+  margin: 0.65em 0;
+}
+
+.outnote-editor h1,
+.outnote-editor h2,
+.outnote-editor h3,
+.outnote-editor h4 {
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: 1.3;
+  color: var(--text-primary);
+  margin: 1.45em 0 0.45em;
+}
+.outnote-editor h1 {
+  font-size: 1.68em;
+}
+.outnote-editor h2 {
+  font-size: 1.36em;
+  padding-bottom: 0.18em;
+  border-bottom: 1px solid var(--border-subtle);
+}
+.outnote-editor h3 {
+  font-size: 1.15em;
+}
+.outnote-editor h4 {
+  font-size: 1em;
+  color: var(--text-secondary);
+}
+
+.outnote-editor a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1px;
+  cursor: pointer;
+}
+.outnote-editor a:hover {
+  color: var(--accent-hover);
+}
+
+.outnote-editor strong {
+  font-weight: 650;
+}
+
+.outnote-editor blockquote {
+  margin: 1em 0;
+  padding: 0.25em 0 0.25em 1.05em;
+  border-left: 3px solid var(--accent);
+  color: var(--text-secondary);
+}
+
+.outnote-editor ul,
+.outnote-editor ol {
+  margin: 0.6em 0;
+  padding-left: 1.45em;
+}
+
+.outnote-editor ul {
+  list-style: disc;
+}
+.outnote-editor ol {
+  list-style: decimal;
+}
+
+.outnote-editor li {
+  margin: 0.22em 0;
+}
+.outnote-editor li > p {
+  margin: 0.15em 0;
+}
+
+/* Task Lists */
+.outnote-editor ul[data-type="taskList"] {
+  list-style: none;
+  padding-left: 0.1em;
+}
+.outnote-editor ul[data-type="taskList"] li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.6em;
+  margin: 0.35em 0;
+}
+.outnote-editor ul[data-type="taskList"] li > label {
+  margin-top: 0.32em;
+  display: flex;
+  align-items: center;
+  user-select: none;
+  cursor: pointer;
+}
+.outnote-editor ul[data-type="taskList"] li > label input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 16px;
+  height: 16px;
+  border: 1.5px solid var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  place-content: center;
+  transition: all 120ms ease;
+}
+.outnote-editor ul[data-type="taskList"] li > label input[type="checkbox"]:checked {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.outnote-editor ul[data-type="taskList"] li > label input[type="checkbox"]:checked::before {
+  content: "";
+  width: 9px;
+  height: 5px;
+  border-left: 2px solid var(--accent-text);
+  border-bottom: 2px solid var(--accent-text);
+  transform: rotate(-45deg) translate(0.5px, -1px);
+}
+.outnote-editor ul[data-type="taskList"] li[data-checked="true"] > div {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  text-decoration-color: var(--border-strong);
+}
+.outnote-editor ul[data-type="taskList"] li > div {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Inline Code & Fenced Code Blocks */
+.outnote-editor code {
+  font-family: var(--font-mono);
+  font-size: 0.86em;
+  background: var(--bg-code);
+  padding: 0.14em 0.38em;
+  border-radius: 5px;
+  color: var(--text-primary);
+}
+.outnote-editor pre {
+  margin: 1.1em 0;
+  padding: 0.95em 1.15em;
+  border-radius: 10px;
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  line-height: 1.55;
+}
+.outnote-editor pre code {
+  background: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: 0.84em;
+}
+
+/* Syntax highlighting tokens (muted editorial palette) */
+.hljs-comment,
+.hljs-quote {
+  color: #8b8177;
+  font-style: italic;
+}
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst {
+  color: #c74a46;
+}
+[data-theme="dark-graphite"] .hljs-keyword,
+[data-theme="dark-graphite"] .hljs-selector-tag {
+  color: #f08a84;
+}
+.hljs-string,
+.hljs-doctag,
+.hljs-regexp {
+  color: #3a7d56;
+}
+[data-theme="dark-graphite"] .hljs-string,
+[data-theme="dark-graphite"] .hljs-doctag {
+  color: #8ad1a6;
+}
+.hljs-title,
+.hljs-section,
+.hljs-function {
+  color: #3567a6;
+}
+[data-theme="dark-graphite"] .hljs-title,
+[data-theme="dark-graphite"] .hljs-function {
+  color: #8ab8f0;
+}
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable {
+  color: #a66224;
+}
+[data-theme="dark-graphite"] .hljs-number,
+[data-theme="dark-graphite"] .hljs-literal {
+  color: #e6b37d;
+}
+
+/* Tables */
+.outnote-editor table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 1.1em 0;
+  font-size: 0.92em;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+}
+.outnote-editor th,
+.outnote-editor td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.55em 0.8em;
+  text-align: left;
+  vertical-align: top;
+}
+.outnote-editor th {
+  background: var(--bg-code);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+/* Rules & Images */
+.outnote-editor hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.8em 0;
+}
+.outnote-editor img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  margin: 0.8em 0;
+  border: 1px solid var(--border-subtle);
+}
+
+/* Placeholder */
+.outnote-editor p.is-editor-empty:first-child::before {
+  content: attr(data-placeholder);
+  float: left;
+  color: var(--text-faint);
+  pointer-events: none;
+  height: 0;
+}
+
+/* Search highlight inside Command Palette snippets */
+.outnote-snippet mark {
+  background: var(--bg-tag);
+  color: var(--accent);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 600;
+}

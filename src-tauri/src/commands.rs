@@ -1,0 +1,546 @@
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use chrono::Utc;
+use outnote_core::{
+    AppSettings, AuthMode, CachedAttachment, Collection, ConflictInfo, ConflictResolution,
+    LocalFolderProvider, Note, NoteFilter, NoteSummary, OutlineProvider, SearchHit, SyncEngine,
+    SyncResult, TagCount, Workspace, WorkspaceKind, WorkspaceProvider,
+};
+use tauri::{AppHandle, State};
+use uuid::Uuid;
+
+use crate::auth::{complete_sso_now, normalize_server_url, open_sso_window, SsoReadyPayload};
+use crate::state::AppState;
+
+fn err_str(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[tauri::command]
+pub async fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<Workspace>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_workspaces().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn add_local_workspace(
+    state: State<'_, AppState>,
+    name: String,
+    local_path: String,
+) -> Result<Workspace, String> {
+    let provider = LocalFolderProvider::new(&local_path).map_err(err_str)?;
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.create_workspace(
+            &name,
+            WorkspaceKind::LocalFolder,
+            None,
+            Some(&local_path),
+            AuthMode::None,
+        )
+        .map_err(err_str)?
+    };
+    let sync_db = state.open_sync_db()?;
+    let _ = SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.get_workspace(&ws.id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn add_outline_api_workspace(
+    state: State<'_, AppState>,
+    name: String,
+    base_url: String,
+    api_token: String,
+) -> Result<Workspace, String> {
+    let (normalized, _) = normalize_server_url(&base_url)?;
+    let token = api_token.trim().to_string();
+    if token.is_empty() {
+        return Err("API token cannot be empty".into());
+    }
+    let provider = OutlineProvider::with_api_token(&normalized, token.clone()).map_err(err_str)?;
+    let info = provider.auth_info().await.map_err(err_str)?;
+    let ws_name = if name.trim().is_empty() {
+        info.team_name
+    } else {
+        name.trim().to_string()
+    };
+
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.create_workspace(
+            &ws_name,
+            WorkspaceKind::Outline,
+            Some(&normalized),
+            None,
+            AuthMode::ApiToken,
+        )
+        .map_err(err_str)?
+    };
+    state
+        .secrets
+        .set_secret(&ws.id, AuthMode::ApiToken, &token)?;
+
+    let sync_db = state.open_sync_db()?;
+    let _ = SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.get_workspace(&ws.id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn add_outline_sso_workspace(
+    state: State<'_, AppState>,
+    name: String,
+    base_url: String,
+) -> Result<Workspace, String> {
+    let (normalized, _) = normalize_server_url(&base_url)?;
+    let pending = {
+        let mut map = state.pending_sso.lock().map_err(err_str)?;
+        map.remove(&normalized)
+    }
+    .ok_or_else(|| {
+        "No verified SSO session found for this server URL — sign in first.".to_string()
+    })?;
+
+    let ws_name = if name.trim().is_empty() {
+        pending.team_name
+    } else {
+        name.trim().to_string()
+    };
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.create_workspace(
+            &ws_name,
+            WorkspaceKind::Outline,
+            Some(&normalized),
+            None,
+            AuthMode::SessionCookies,
+        )
+        .map_err(err_str)?
+    };
+    state
+        .secrets
+        .set_secret(&ws.id, AuthMode::SessionCookies, &pending.cookies)?;
+
+    let provider = OutlineProvider::with_cookies(&normalized, pending.cookies).map_err(err_str)?;
+    let sync_db = state.open_sync_db()?;
+    let _ = SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.get_workspace(&ws.id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn update_workspace_token(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    api_token: String,
+) -> Result<(), String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let base_url = ws
+        .base_url
+        .ok_or_else(|| "Workspace does not have a server URL".to_string())?;
+    let token = api_token.trim().to_string();
+    let provider = OutlineProvider::with_api_token(&base_url, token.clone()).map_err(err_str)?;
+    provider.auth_info().await.map_err(err_str)?;
+    state
+        .secrets
+        .set_secret(&workspace_id, AuthMode::ApiToken, &token)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.update_workspace_auth_mode(&workspace_id, AuthMode::ApiToken)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn delete_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<(), String> {
+    state.secrets.delete_workspace_secrets(&workspace_id);
+    let db = state.db.lock().map_err(err_str)?;
+    db.delete_workspace(&workspace_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_workspace(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<SyncResult, String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let sync_db = state.open_sync_db()?;
+
+    match ws.kind {
+        WorkspaceKind::LocalFolder => {
+            let path = ws
+                .local_path
+                .ok_or_else(|| "Missing local folder path".to_string())?;
+            let provider = LocalFolderProvider::new(path).map_err(err_str)?;
+            SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
+                .await
+                .map_err(err_str)
+        }
+        WorkspaceKind::Outline => {
+            let base_url = ws
+                .base_url
+                .ok_or_else(|| "Missing Outline server URL".to_string())?;
+            let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+            let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
+            SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
+                .await
+                .map_err(err_str)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn list_collections(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<Collection>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_collections(&workspace_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_notes(
+    state: State<'_, AppState>,
+    filter: NoteFilter,
+) -> Result<Vec<NoteSummary>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_notes(&filter).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_note(state: State<'_, AppState>, note_id: String) -> Result<Note, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.get_note(&note_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn create_note(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    collection_id: Option<String>,
+    parent_note_id: Option<String>,
+    title: String,
+    content_md: String,
+    is_draft: bool,
+) -> Result<Note, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.create_note(
+        &workspace_id,
+        collection_id.as_deref(),
+        parent_note_id.as_deref(),
+        &title,
+        &content_md,
+        is_draft,
+    )
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn update_note(
+    state: State<'_, AppState>,
+    note_id: String,
+    title: String,
+    content_md: String,
+) -> Result<Note, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.update_note_content(&note_id, &title, &content_md)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn set_note_pinned(
+    state: State<'_, AppState>,
+    note_id: String,
+    pinned: bool,
+) -> Result<Note, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.set_note_pinned(&note_id, pinned).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn delete_note(state: State<'_, AppState>, note_id: String) -> Result<(), String> {
+    let (ws, remote_id) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        let ws = db.get_workspace(&note.workspace_id).map_err(err_str)?;
+        db.delete_note(&note_id).map_err(err_str)?;
+        (ws, note.remote_id)
+    };
+
+    if let Some(rid) = remote_id {
+        match ws.kind {
+            WorkspaceKind::LocalFolder => {
+                if let Some(path) = ws.local_path {
+                    if let Ok(p) = LocalFolderProvider::new(path) {
+                        let _ = p.delete_note(&rid).await;
+                    }
+                }
+            }
+            WorkspaceKind::Outline => {
+                if let (Some(base_url), Ok(auth)) = (
+                    ws.base_url,
+                    state.secrets.get_outline_auth(&ws.id, ws.auth_mode),
+                ) {
+                    if let Ok(p) = OutlineProvider::new(&base_url, auth) {
+                        let _ = p.delete_note(&rid).await;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn search_notes(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.search_notes(workspace_id.as_deref(), &query, limit.unwrap_or(30))
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_tags(
+    state: State<'_, AppState>,
+    workspace_id: Option<String>,
+) -> Result<Vec<TagCount>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_tags(workspace_id.as_deref()).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_conflict(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<ConflictInfo, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.get_conflict(&note_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn resolve_conflict(
+    state: State<'_, AppState>,
+    note_id: String,
+    resolution: ConflictResolution,
+) -> Result<Note, String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        db.get_workspace(&note.workspace_id).map_err(err_str)?
+    };
+    let sync_db = state.open_sync_db()?;
+
+    match ws.kind {
+        WorkspaceKind::LocalFolder => {
+            let path = ws
+                .local_path
+                .ok_or_else(|| "Missing local folder path".to_string())?;
+            let provider = LocalFolderProvider::new(path).map_err(err_str)?;
+            SyncEngine::resolve_conflict(&sync_db, &note_id, resolution, &provider)
+                .await
+                .map_err(err_str)
+        }
+        WorkspaceKind::Outline => {
+            let base_url = ws
+                .base_url
+                .ok_or_else(|| "Missing Outline server URL".to_string())?;
+            let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+            let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
+            SyncEngine::resolve_conflict(&sync_db, &note_id, resolution, &provider)
+                .await
+                .map_err(err_str)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn upload_image(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    note_id: Option<String>,
+    filename: String,
+    content_type: String,
+    base64_data: String,
+) -> Result<String, String> {
+    let bytes = BASE64
+        .decode(base64_data.trim())
+        .map_err(|e| format!("Invalid base64 image data: {e}"))?;
+    let (ws, remote_note_id) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let ws = db.get_workspace(&workspace_id).map_err(err_str)?;
+        let rid = note_id
+            .as_deref()
+            .and_then(|id| db.get_note(id).ok())
+            .and_then(|n| n.remote_id);
+        (ws, rid)
+    };
+
+    match ws.kind {
+        WorkspaceKind::LocalFolder => {
+            let path = ws
+                .local_path
+                .ok_or_else(|| "Missing local folder path".to_string())?;
+            let provider = LocalFolderProvider::new(path).map_err(err_str)?;
+            let uploaded = provider
+                .upload_attachment(remote_note_id.as_deref(), &filename, &content_type, bytes)
+                .await
+                .map_err(err_str)?;
+            Ok(uploaded.url)
+        }
+        WorkspaceKind::Outline => {
+            let base_url = ws
+                .base_url
+                .ok_or_else(|| "Missing Outline server URL".to_string())?;
+            let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+            let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
+            let uploaded = provider
+                .upload_attachment(
+                    remote_note_id.as_deref(),
+                    &filename,
+                    &content_type,
+                    bytes.clone(),
+                )
+                .await
+                .map_err(err_str)?;
+            // Warm local cache immediately so the pasted image renders offline.
+            let cache_dir = state.attachments_dir().join(&ws.id);
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let file_path = cache_dir.join(Uuid::new_v4().to_string());
+            if std::fs::write(&file_path, &bytes).is_ok() {
+                if let Ok(db) = state.db.lock() {
+                    let _ = db.put_cached_attachment(&CachedAttachment {
+                        cache_key: format!("{}:{}", ws.id, uploaded.url),
+                        workspace_id: ws.id.clone(),
+                        remote_url: uploaded.url.clone(),
+                        local_path: file_path.to_string_lossy().to_string(),
+                        content_type,
+                        updated_at: Utc::now().to_rfc3339(),
+                    });
+                }
+            }
+            Ok(uploaded.url)
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn get_attachment_data_url(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    attachment_url: String,
+) -> Result<String, String> {
+    if attachment_url.starts_with("data:") {
+        return Ok(attachment_url);
+    }
+
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        if let Some(cached) = db
+            .get_cached_attachment(&workspace_id, &attachment_url)
+            .map_err(err_str)?
+        {
+            if let Ok(bytes) = std::fs::read(&cached.local_path) {
+                return Ok(format!(
+                    "data:{};base64,{}",
+                    cached.content_type,
+                    BASE64.encode(bytes)
+                ));
+            }
+        }
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+
+    match ws.kind {
+        WorkspaceKind::LocalFolder => {
+            let path = ws
+                .local_path
+                .ok_or_else(|| "Missing local folder path".to_string())?;
+            let provider = LocalFolderProvider::new(path).map_err(err_str)?;
+            let (bytes, ct) = provider.read_asset(&attachment_url).map_err(err_str)?;
+            Ok(format!("data:{ct};base64,{}", BASE64.encode(bytes)))
+        }
+        WorkspaceKind::Outline => {
+            let base_url = ws
+                .base_url
+                .ok_or_else(|| "Missing Outline server URL".to_string())?;
+            let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+            let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
+            let downloaded = provider
+                .download_attachment(&attachment_url)
+                .await
+                .map_err(err_str)?;
+
+            let cache_dir = state.attachments_dir().join(&ws.id);
+            let _ = std::fs::create_dir_all(&cache_dir);
+            let file_path = cache_dir.join(Uuid::new_v4().to_string());
+            if std::fs::write(&file_path, &downloaded.bytes).is_ok() {
+                if let Ok(db) = state.db.lock() {
+                    let _ = db.put_cached_attachment(&CachedAttachment {
+                        cache_key: format!("{}:{}", ws.id, attachment_url),
+                        workspace_id: ws.id.clone(),
+                        remote_url: attachment_url,
+                        local_path: file_path.to_string_lossy().to_string(),
+                        content_type: downloaded.content_type.clone(),
+                        updated_at: Utc::now().to_rfc3339(),
+                    });
+                }
+            }
+            Ok(format!(
+                "data:{};base64,{}",
+                downloaded.content_type,
+                BASE64.encode(downloaded.bytes)
+            ))
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.get_settings().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn save_settings(
+    state: State<'_, AppState>,
+    settings: AppSettings,
+) -> Result<(), String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.save_settings(&settings).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn start_outline_sso_login(
+    app: AppHandle,
+    base_url: String,
+    workspace_id: Option<String>,
+) -> Result<(), String> {
+    open_sso_window(app, base_url, workspace_id).await
+}
+
+#[tauri::command]
+pub async fn complete_outline_sso_login(
+    app: AppHandle,
+    base_url: String,
+    workspace_id: Option<String>,
+) -> Result<SsoReadyPayload, String> {
+    complete_sso_now(app, base_url, workspace_id).await
+}

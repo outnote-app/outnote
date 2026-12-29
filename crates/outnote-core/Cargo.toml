@@ -1,0 +1,22 @@
+[package]
+name = "outnote-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core storage, full-text search, Markdown indexing, and Outline/local sync engine for OutNote"
+
+[dependencies]
+chrono = { version = "0.4.46", features = ["serde"] }
+pulldown-cmark = "0.13.6"
+reqwest = { version = "0.13.6", default-features = false, features = ["json", "multipart", "rustls", "cookies"] }
+rusqlite = { version = "0.44.0", features = ["bundled-full"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.27"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "fs", "sync", "time"] }
+url = "2.5.9"
+uuid = { version = "1.30.0", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

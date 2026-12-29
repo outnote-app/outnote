@@ -1,0 +1,243 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceKind {
+    LocalFolder,
+    Outline,
+}
+
+impl WorkspaceKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            WorkspaceKind::LocalFolder => "local_folder",
+            WorkspaceKind::Outline => "outline",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "outline" => WorkspaceKind::Outline,
+            _ => WorkspaceKind::LocalFolder,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthMode {
+    None,
+    ApiToken,
+    SessionCookies,
+}
+
+impl AuthMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AuthMode::None => "none",
+            AuthMode::ApiToken => "api_token",
+            AuthMode::SessionCookies => "session_cookies",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "api_token" => AuthMode::ApiToken,
+            "session_cookies" => AuthMode::SessionCookies,
+            _ => AuthMode::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    pub kind: WorkspaceKind,
+    pub base_url: Option<String>,
+    pub local_path: Option<String>,
+    pub auth_mode: AuthMode,
+    pub last_synced_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub id: String,
+    pub workspace_id: String,
+    pub remote_id: Option<String>,
+    pub name: String,
+    pub description: Option<String>,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    pub id: String,
+    pub workspace_id: String,
+    pub collection_id: Option<String>,
+    pub parent_note_id: Option<String>,
+    pub remote_id: Option<String>,
+    pub remote_url_id: Option<String>,
+    pub title: String,
+    pub content_md: String,
+    pub excerpt: String,
+    pub pinned: bool,
+    pub is_draft: bool,
+    pub remote_revision: i64,
+    pub remote_updated_at: Option<String>,
+    pub local_dirty: bool,
+    pub conflict_remote_md: Option<String>,
+    pub conflict_remote_title: Option<String>,
+    pub tags: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteSummary {
+    pub id: String,
+    pub workspace_id: String,
+    pub collection_id: Option<String>,
+    pub parent_note_id: Option<String>,
+    pub remote_id: Option<String>,
+    pub remote_url_id: Option<String>,
+    pub title: String,
+    pub excerpt: String,
+    pub pinned: bool,
+    pub is_draft: bool,
+    pub remote_revision: i64,
+    pub local_dirty: bool,
+    pub has_conflict: bool,
+    pub tags: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl From<&Note> for NoteSummary {
+    fn from(n: &Note) -> Self {
+        Self {
+            id: n.id.clone(),
+            workspace_id: n.workspace_id.clone(),
+            collection_id: n.collection_id.clone(),
+            parent_note_id: n.parent_note_id.clone(),
+            remote_id: n.remote_id.clone(),
+            remote_url_id: n.remote_url_id.clone(),
+            title: n.title.clone(),
+            excerpt: n.excerpt.clone(),
+            pinned: n.pinned,
+            is_draft: n.is_draft,
+            remote_revision: n.remote_revision,
+            local_dirty: n.local_dirty,
+            has_conflict: n.conflict_remote_md.is_some(),
+            tags: n.tags.clone(),
+            created_at: n.created_at.clone(),
+            updated_at: n.updated_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteFilter {
+    pub workspace_id: Option<String>,
+    pub collection_id: Option<String>,
+    pub tag: Option<String>,
+    pub pinned_only: bool,
+    pub drafts_only: bool,
+    pub conflicts_only: bool,
+    pub query: Option<String>,
+    pub sort_by: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchHit {
+    pub note_id: String,
+    pub workspace_id: String,
+    pub collection_id: Option<String>,
+    pub title: String,
+    pub snippet: String,
+    pub updated_at: String,
+    pub rank: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagCount {
+    pub tag: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictInfo {
+    pub note_id: String,
+    pub local_title: String,
+    pub local_md: String,
+    pub remote_title: String,
+    pub remote_md: String,
+    pub base_revision: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictResolution {
+    KeepMine,
+    UseRemote,
+    SaveCopy,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncResult {
+    pub workspace_id: String,
+    pub collections_synced: usize,
+    pub notes_pulled: usize,
+    pub notes_pushed: usize,
+    pub conflicts: usize,
+    pub auth_expired: bool,
+    pub message: Option<String>,
+    pub synced_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CachedAttachment {
+    pub cache_key: String,
+    pub workspace_id: String,
+    pub remote_url: String,
+    pub local_path: String,
+    pub content_type: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub theme: String,
+    pub font_family: String,
+    pub editor_width: String,
+    pub auto_sync: bool,
+    pub sync_interval_secs: u64,
+    pub spellcheck: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            theme: "paper-light".to_string(),
+            font_family: "sans".to_string(),
+            editor_width: "comfortable".to_string(),
+            auto_sync: true,
+            sync_interval_secs: 60,
+            spellcheck: true,
+        }
+    }
+}
