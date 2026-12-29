@@ -1,0 +1,53 @@
+# OutNote Roadmap
+
+> **North Star:** *Bear's calm beauty and native Rust/Tauri speed, without Apple or vendor lock-in — connecting cleanly to Outline, Git, local Markdown, and any Markdown-powered site.*
+
+Community feedback and ideas are welcome anytime in [GitHub Discussions](https://github.com/outnote-app/outnote/discussions) and [Issues](https://github.com/outnote-app/outnote/issues). Want to help build an item below? See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
+## Shipped (v1.0.x)
+
+- [x] Native Rust + Tauri v2 desktop builds for **Windows** (`.exe` & `.msi`), **macOS** (Apple Silicon `.dmg`), and **Linux** (`.AppImage`, `.deb`, `.rpm`)
+- [x] Signed in-app auto-updates (`latest.json` + Ed25519 signature verification)
+- [x] Unified multi-workspace sidebar: **Outline** (Browser SSO + automatic CSRF handling + API token) and **local Markdown folders**
+- [x] Bear-inspired editorial themes (*Paper Light*, *Warm Sepia*, *Dark Graphite*), line-height-locked typography, global zoom (`Ctrl+-`/`+`/`0` & `Ctrl+Scroll`), `Ctrl+F` in-note find, and `Ctrl+/` shortcuts cheat sheet
+- [x] Rich Markdown: instant `[] ` / `- [ ] ` checkboxes, `==highlight==`, callouts (`:::tip|info|warning|success`), collapsible toggles (`>>> `), tables, code blocks, `[[wiki links]]`, and smart Markdown paste
+- [x] SQLite + FTS5 local-first cache and revision-checked conflict-safe sync
+- [x] Automated 2× Retina README screenshots on every release
+
+---
+
+## Phase 1 — Daily-Driver Craft & Desktop Distribution (v1.1)
+
+Focus: make OutNote effortless to install and genuinely joyful to write in every day on Windows, macOS, and Linux.
+
+- [ ] Drag-and-drop note moving across collections and sub-note reparenting
+- [ ] Image drag-and-drop, paste preview polish, and inline image width controls
+- [ ] Quiet `[[wiki link]]` backlinks drawer (see every note linking to the current note)
+- [ ] Global quick-capture hotkey (`Ctrl+Alt+N`) and optional system tray
+- [ ] PDF and clean styled HTML export (alongside Markdown export)
+- [ ] macOS Universal binary (Apple Silicon + Intel)
+- [ ] Package manager distribution: **WinGet**, **Homebrew Cask**, and **Flatpak / AUR**
+- [ ] Windows Authenticode code signing
+
+---
+
+## Phase 2 — Any Markdown-Powered Site & Real-Time (v1.2)
+
+Focus: evolve `crates/outnote-core`'s `WorkspaceProvider` trait so OutNote becomes a universal, calm desktop editor for Markdown everywhere.
+
+- [ ] **Git repository sync provider** (connect GitHub, GitLab, or self-hosted Git Markdown repos)
+- [ ] **WebDAV & Nextcloud Notes provider**
+- [ ] **Static-site frontmatter awareness** (preserve and edit YAML frontmatter cleanly for Hugo, Astro, Jekyll, and Eleventy folders)
+- [ ] **Real-time Outline collaboration** via Yjs / Hocuspocus (`/collaboration`)
+- [ ] Additional community connectors (BookStack, Docmost, Wiki.js)
+
+---
+
+## Phase 3 — Quiet Task Bridge & Mobile (v1.3 → v2.0)
+
+Focus: selective, zero-clutter power features and taking the same Rust core to phones and tablets.
+
+- [ ] **Opt-in Task Sync Bridge (Todoist first, then Linear / GitHub Issues):** two-way checkbox completion sync without turning OutNote into a noisy project manager
+- [ ] **Android & iOS mobile apps** via **Tauri v2 Mobile**, reusing `crates/outnote-core` (SQLite + FTS5 + providers + sync) with a touch-friendly responsive UI

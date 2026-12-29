@@ -40,6 +40,7 @@ Before cutting or publishing any new release (`vX.Y.Z`):
 - **Generic & clean-room:** OutNote is a general-purpose community project. Never hardcode private/company domains, emails, credentials, or internal deployment details.
 - **Safe HTTP auth handling:** Disable automatic redirects on Outline RPC calls so proxy login redirects surface as `OutNoteError::AuthExpired`. Never send `Authorization` or `Cookie` headers to cross-origin URLs during attachment downloads or presigned uploads.
 - **Conflict safety:** Never silently overwrite an Outline document whose remote `revision` is greater than the local base `remote_revision`.
+- **Daily maintainer & roadmap workflow:** `ROADMAP.md` is the source of truth for daily engineering PRs. Keep UI changes strictly aligned with OutNote's Bear-inspired calm minimalist design (no noisy permanent toolbars or visual clutter).
 - **Autonomous / AI maintainer safety guardrails:**
-  - Automated agents may triage issues, check upstream `outline/outline` releases, review PRs, and open draft PRs on branches.
-  - Automated agents must **never** auto-merge untrusted external PRs or auto-publish releases without explicit human review and approval (to protect end users against prompt-injection and supply-chain attacks).
+  - Automated agents may triage issues, check upstream `outline/outline` releases, review PRs, and open draft/review PRs on branches (**PR-only** — never push directly to `main`).
+  - Automated agents must **never** auto-merge untrusted external PRs or auto-tag/publish releases without explicit human review and approval (to protect end users against prompt-injection and supply-chain attacks, especially now that signed auto-updates are live).

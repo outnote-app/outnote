@@ -114,10 +114,13 @@ pnpm tauri dev
 
 ## Roadmap
 
-- **v1.1:** Real-time collaborative editing via Outline's Yjs / Hocuspocus WebSocket (`/collaboration`)
-- **v1.2:** Global quick-capture hotkey (`Ctrl+Alt+N`), system tray, and PDF/HTML export
-- **v1.3:** Windows Authenticode code signing and WinGet package manifest
-- **Future:** Additional backends (BookStack, Docmost, Git sync)
+OutNote aims to combine **Bear's calm beauty** with **native Rust/Tauri speed** across desktop and mobile — connecting cleanly to Outline, Git, local Markdown, and any Markdown-powered site:
+
+- **Phase 1 (v1.1):** Drag-and-drop organization, `[[wiki link]]` backlinks, quick capture & tray, PDF/HTML export, macOS Universal, WinGet / Homebrew / Flatpak, and Windows Authenticode signing
+- **Phase 2 (v1.2):** Git repo sync, WebDAV / Nextcloud Notes, static-site frontmatter (Hugo/Astro/Jekyll/Eleventy), real-time Outline collaboration, and more wiki connectors
+- **Phase 3 (v1.3 → v2.0):** Opt-in Task Sync Bridge (Todoist first) and **Android & iOS** apps via Tauri v2 Mobile
+
+See the full [ROADMAP.md](ROADMAP.md) and share ideas or vote in [GitHub Discussions](https://github.com/outnote-app/outnote/discussions).
 
 ---
 
