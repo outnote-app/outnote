@@ -705,7 +705,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.0.4</span>
+                  <span>OutNote v1.0.5</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"

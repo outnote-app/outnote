@@ -48,7 +48,7 @@ function createTestEditor(content = "") {
   });
 }
 
-describe("OutNote v1.0.4 frontend helpers, updater & advanced Markdown", () => {
+describe("OutNote v1.0.5 frontend helpers, updater & advanced Markdown", () => {
   beforeEach(() => {
     resetDemoStateForTests();
   });
@@ -218,7 +218,7 @@ describe("OutNote v1.0.4 frontend helpers, updater & advanced Markdown", () => {
     expect(wikiNotes.some((n) => n.title.includes("(Local Copy)"))).toBe(true);
   });
 
-  it("renders v1.0.4 Appearance controls, updater button, Calculator toggle, and Ctrl+/ Shortcuts modal", async () => {
+  it("renders v1.0.5 Appearance controls, updater button, Calculator toggle, and Ctrl+/ Shortcuts modal", async () => {
     const { getByLabelText, getByRole, getByText, findByDisplayValue } = render(<App />);
     expect(getByLabelText("Toggle Sidebar")).toBeTruthy();
     expect(getByLabelText("Toggle Note List")).toBeTruthy();
@@ -229,12 +229,59 @@ describe("OutNote v1.0.4 frontend helpers, updater & advanced Markdown", () => {
     });
 
     fireEvent.click(getByLabelText("Appearance"));
-    expect(getByText("OutNote v1.0.4")).toBeTruthy();
+    expect(getByText("OutNote v1.0.5")).toBeTruthy();
     expect(getByText("Check for updates")).toBeTruthy();
     expect(getByText("15px")).toBeTruthy();
     expect(getByText("100%")).toBeTruthy();
 
     fireEvent.keyDown(window, { key: "/", ctrlKey: true });
     expect(getByRole("heading", { name: "Keyboard Shortcuts & Markdown" })).toBeTruthy();
+  });
+
+  it("remembers the last selected collection across app reopen", async () => {
+    const first = render(<App />);
+    await waitFor(() => {
+      expect(first.getByDisplayValue("Welcome to OutNote")).toBeTruthy();
+    });
+
+    fireEvent.click(first.getByRole("button", { name: /Journal/ }));
+    await waitFor(() => {
+      expect(first.getByRole("heading", { name: "Journal" })).toBeTruthy();
+    });
+
+    const saved = await api.getSettings();
+    expect(saved.lastScope).toEqual({
+      kind: "collection",
+      workspaceId: "ws-personal",
+      collectionId: "col-journal",
+    });
+
+    first.unmount();
+
+    // Mount fresh without resetting demo state to simulate close/reopen or auto-update restart
+    const reopened = render(<App />);
+    await waitFor(() => {
+      expect(reopened.getByRole("heading", { name: "Journal" })).toBeTruthy();
+      expect(reopened.getByDisplayValue("Morning Notes")).toBeTruthy();
+    });
+    expect(reopened.queryByRole("heading", { name: "All Notes" })).toBeNull();
+  });
+
+  it("falls back to All Notes if the saved collection no longer exists", async () => {
+    const current = await api.getSettings();
+    await api.saveSettings({
+      ...current,
+      lastScope: {
+        kind: "collection",
+        workspaceId: "ws-personal",
+        collectionId: "col-deleted",
+      },
+    });
+
+    const app = render(<App />);
+    await waitFor(() => {
+      expect(app.getByRole("heading", { name: "All Notes" })).toBeTruthy();
+      expect(app.getByDisplayValue("Welcome to OutNote")).toBeTruthy();
+    });
   });
 });

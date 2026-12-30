@@ -1,7 +1,7 @@
 {
   "name": "outnote",
   "private": true,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "type": "module",
   "description": "A sleek, Bear-inspired, local-first desktop client for Outline and Markdown notes built with Rust & Tauri.",
   "license": "MIT",

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -47,6 +47,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [newColName, setNewColName] = useState("");
 
   const tagTree = useMemo(() => buildTagTree(tags), [tags]);
+
+  useEffect(() => {
+    if (scope.kind !== "tag" || !scope.tag.includes("/")) return;
+    const parts = scope.tag.split("/");
+    setExpandedTags((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      for (let i = 1; i < parts.length; i++) {
+        const ancestor = parts.slice(0, i).join("/");
+        if (!next.has(ancestor)) {
+          next.add(ancestor);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [scope]);
 
   const toggleWs = (wsId: string) => {
     setCollapsedWs((prev) => {

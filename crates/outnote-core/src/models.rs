@@ -222,6 +222,24 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ActiveScope {
+    All,
+    Pinned,
+    Drafts,
+    Conflicts,
+    Collection {
+        #[serde(rename = "workspaceId")]
+        workspace_id: String,
+        #[serde(rename = "collectionId")]
+        collection_id: String,
+    },
+    Tag {
+        tag: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -257,6 +275,14 @@ pub struct AppSettings {
     pub last_workspace_id: Option<String>,
     #[serde(default)]
     pub last_note_id: Option<String>,
+    #[serde(default)]
+    pub last_scope: Option<ActiveScope>,
+    #[serde(default = "default_sort_by")]
+    pub sort_by: String,
+}
+
+fn default_sort_by() -> String {
+    "updated".to_string()
 }
 
 fn default_theme() -> String {
@@ -306,6 +332,8 @@ impl Default for AppSettings {
             show_note_list: true,
             last_workspace_id: None,
             last_note_id: None,
+            last_scope: None,
+            sort_by: default_sort_by(),
         }
     }
 }

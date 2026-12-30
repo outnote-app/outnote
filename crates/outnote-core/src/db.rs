@@ -1091,6 +1091,7 @@ fn row_to_search_hit(r: &Row<'_>) -> rusqlite::Result<SearchHit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ActiveScope;
 
     #[test]
     fn fts_search_handles_punctuation_and_ranks_title_higher() {
@@ -1242,6 +1243,48 @@ mod tests {
     }
 
     #[test]
+    fn settings_round_trip_preserves_scope_and_sort() {
+        let db = Database::open_in_memory().unwrap();
+        let mut s = db.get_settings().unwrap();
+        assert!(s.last_scope.is_none());
+        assert_eq!(s.sort_by, "updated");
+
+        let col_scope = ActiveScope::Collection {
+            workspace_id: "ws-1".into(),
+            collection_id: "col-personal".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&col_scope).unwrap(),
+            serde_json::json!({
+                "kind": "collection",
+                "workspaceId": "ws-1",
+                "collectionId": "col-personal"
+            })
+        );
+        s.last_scope = Some(col_scope.clone());
+        s.sort_by = "title".into();
+        db.save_settings(&s).unwrap();
+        let loaded = db.get_settings().unwrap();
+        assert_eq!(loaded.last_scope, Some(col_scope));
+        assert_eq!(loaded.sort_by, "title");
+
+        let tag_scope = ActiveScope::Tag {
+            tag: "work/q4".into(),
+        };
+        assert_eq!(
+            serde_json::to_value(&tag_scope).unwrap(),
+            serde_json::json!({
+                "kind": "tag",
+                "tag": "work/q4"
+            })
+        );
+        let mut s2 = loaded;
+        s2.last_scope = Some(tag_scope.clone());
+        db.save_settings(&s2).unwrap();
+        assert_eq!(db.get_settings().unwrap().last_scope, Some(tag_scope));
+    }
+
+    #[test]
     fn legacy_settings_deserialize_with_new_defaults() {
         let s: AppSettings = serde_json::from_value(serde_json::json!({
             "theme": "warm-sepia",
@@ -1261,5 +1304,7 @@ mod tests {
         assert!(!s.typewriter_mode);
         assert!(!s.show_word_count);
         assert!(!s.show_calculator);
+        assert!(s.last_scope.is_none());
+        assert_eq!(s.sort_by, "updated");
     }
 }

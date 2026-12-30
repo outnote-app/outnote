@@ -469,6 +469,8 @@ Tagged #ops/releases #eng/docs.`,
     showNoteList: true,
     lastWorkspaceId: null,
     lastNoteId: null,
+    lastScope: null,
+    sortBy: "updated",
   };
 
   return { workspaces, collections, notes, settings };

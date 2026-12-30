@@ -48,7 +48,24 @@ const DEFAULT_SETTINGS: AppSettings = {
   showNoteList: true,
   lastWorkspaceId: null,
   lastNoteId: null,
+  lastScope: null,
+  sortBy: "updated",
 };
+
+function scopesEqual(
+  a: ActiveScope | null | undefined,
+  b: ActiveScope | null | undefined,
+): boolean {
+  if (!a || !b) return a === b;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === "collection" && b.kind === "collection") {
+    return a.workspaceId === b.workspaceId && a.collectionId === b.collectionId;
+  }
+  if (a.kind === "tag" && b.kind === "tag") {
+    return a.tag === b.tag;
+  }
+  return true;
+}
 
 export default function App() {
   const [workspaces, setWorkspaces] = useState<Workspace[]>([]);
@@ -85,6 +102,8 @@ export default function App() {
   updateStateRef.current = updateState;
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
+  const initializedRef = useRef(false);
+  const refreshSeqRef = useRef(0);
 
   const activeWorkspace = useMemo(() => {
     const wsId =
@@ -110,9 +129,43 @@ export default function App() {
   }, []);
 
   const persistSettings = useCallback((next: AppSettings) => {
+    settingsRef.current = next;
     setSettings(next);
     void api.saveSettings(next);
   }, []);
+
+  const handleSelectScope = useCallback(
+    (nextScope: ActiveScope) => {
+      setScope(nextScope);
+      const curr = settingsRef.current;
+      const nextWorkspaceId =
+        nextScope.kind === "collection"
+          ? nextScope.workspaceId
+          : curr.lastWorkspaceId;
+      if (
+        !scopesEqual(curr.lastScope, nextScope) ||
+        curr.lastWorkspaceId !== nextWorkspaceId
+      ) {
+        persistSettings({
+          ...curr,
+          lastScope: nextScope,
+          lastWorkspaceId: nextWorkspaceId,
+        });
+      }
+    },
+    [persistSettings],
+  );
+
+  const handleSortByChange = useCallback(
+    (nextSort: "updated" | "title" | "created") => {
+      setSortBy(nextSort);
+      const curr = settingsRef.current;
+      if (curr.sortBy !== nextSort) {
+        persistSettings({ ...curr, sortBy: nextSort });
+      }
+    },
+    [persistSettings],
+  );
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", settings.theme);
@@ -128,17 +181,16 @@ export default function App() {
       query: string,
       sort: "updated" | "title" | "created",
     ) => {
+      const seq = ++refreshSeqRef.current;
       const wsList = await api.listWorkspaces().catch((err) => {
         showToast(err instanceof Error ? err.message : "Failed to load workspaces");
         return [] as Workspace[];
       });
-      setWorkspaces(wsList);
 
       const cols = await api.listAllCollections().catch((err) => {
         showToast(err instanceof Error ? err.message : "Failed to load collections");
         return [] as Collection[];
       });
-      setAllCollections(cols);
 
       const [allMeta, tagList, scoped] = await Promise.all([
         api.listNotes({ sortBy: sort }).catch((err) => {
@@ -162,21 +214,89 @@ export default function App() {
             return [] as NoteSummary[];
           }),
       ]);
-      setAllNotesMeta(allMeta);
-      setTags(tagList);
-      setVisibleNotes(scoped);
-      return { wsList, scoped };
+      if (seq === refreshSeqRef.current) {
+        setWorkspaces(wsList);
+        setAllCollections(cols);
+        setAllNotesMeta(allMeta);
+        setTags(tagList);
+        setVisibleNotes(scoped);
+      }
+      return { wsList, cols, allMeta, tagList, scoped };
     },
     [showToast],
   );
 
-  // Initial load — restores last note and pane layout cleanly
+  // Initial load — restores last scope, sort order, note, and pane layout cleanly
   useEffect(() => {
+    let cancelled = false;
     void (async () => {
       try {
-        const loadedSettings = await api.getSettings();
-        setSettings(loadedSettings);
-        const { wsList, scoped } = await refreshData({ kind: "all" }, "", "updated");
+        const rawSettings = await api.getSettings();
+        const loadedSettings: AppSettings = { ...DEFAULT_SETTINGS, ...rawSettings };
+        const restoredSort: "updated" | "title" | "created" =
+          loadedSettings.sortBy === "title" || loadedSettings.sortBy === "created"
+            ? loadedSettings.sortBy
+            : "updated";
+
+        const [wsList, cols, allMeta, tagList] = await Promise.all([
+          api.listWorkspaces().catch((err) => {
+            showToast(err instanceof Error ? err.message : "Failed to load workspaces");
+            return [] as Workspace[];
+          }),
+          api.listAllCollections().catch((err) => {
+            showToast(err instanceof Error ? err.message : "Failed to load collections");
+            return [] as Collection[];
+          }),
+          api.listNotes({ sortBy: restoredSort }).catch((err) => {
+            showToast(err instanceof Error ? err.message : "Failed to load notes");
+            return [] as NoteSummary[];
+          }),
+          api.listTags(null).catch(() => [] as TagCount[]),
+        ]);
+        if (cancelled) return;
+
+        const savedScope = loadedSettings.lastScope;
+        let restoredScope: ActiveScope = { kind: "all" };
+        if (savedScope) {
+          if (savedScope.kind === "collection") {
+            const exists = cols.some(
+              (c) =>
+                c.id === savedScope.collectionId &&
+                c.workspaceId === savedScope.workspaceId,
+            );
+            if (exists) restoredScope = savedScope;
+          } else if (savedScope.kind === "tag") {
+            const exists = tagList.some(
+              (t) =>
+                t.tag === savedScope.tag || t.tag.startsWith(`${savedScope.tag}/`),
+            );
+            if (exists) restoredScope = savedScope;
+          } else if (savedScope.kind === "conflicts") {
+            if (allMeta.some((n) => n.hasConflict)) restoredScope = savedScope;
+          } else if (savedScope.kind === "drafts") {
+            if (allMeta.some((n) => n.isDraft)) restoredScope = savedScope;
+          } else if (savedScope.kind === "all" || savedScope.kind === "pinned") {
+            restoredScope = savedScope;
+          }
+        }
+
+        const normalizedSettings: AppSettings = {
+          ...loadedSettings,
+          lastScope: restoredScope,
+          sortBy: restoredSort,
+        };
+        settingsRef.current = normalizedSettings;
+        setSettings(normalizedSettings);
+        setScope(restoredScope);
+        setSortBy(restoredSort);
+        if (savedScope && !scopesEqual(savedScope, restoredScope)) {
+          void api.saveSettings(normalizedSettings);
+        }
+
+        initializedRef.current = true;
+        const { scoped } = await refreshData(restoredScope, "", restoredSort);
+        if (cancelled) return;
+
         if (wsList.length === 0) {
           setWorkspacesOpen(true);
           return;
@@ -184,21 +304,30 @@ export default function App() {
         const initialId =
           loadedSettings.lastNoteId && scoped.some((n) => n.id === loadedSettings.lastNoteId)
             ? loadedSettings.lastNoteId
-            : scoped[0]?.id;
+            : scoped[0]?.id ?? null;
         if (initialId) {
           const full = await api.getNote(initialId);
+          if (cancelled) return;
           setActiveNote(full);
           setExternalReloadVersion((v) => v + 1);
           setSaveStatus(full.localDirty ? "dirty" : "saved");
+        } else {
+          setActiveNote(null);
         }
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Failed to initialize OutNote");
+        if (!cancelled) {
+          showToast(err instanceof Error ? err.message : "Failed to initialize OutNote");
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, [refreshData, showToast]);
 
   // Reload list when scope/filter/sort changes
   useEffect(() => {
+    if (!initializedRef.current) return;
     void refreshData(scope, filterQuery, sortBy);
   }, [scope, filterQuery, sortBy, refreshData]);
 
@@ -320,8 +449,13 @@ export default function App() {
       setActiveNote(created);
       setExternalReloadVersion((v) => v + 1);
       setSaveStatus("dirty");
+      persistSettings({
+        ...settingsRef.current,
+        lastNoteId: created.id,
+        lastWorkspaceId: created.workspaceId,
+      });
     },
-    [workspaces, activeNote, scope, activeWorkspace?.id, allCollections, refreshData, filterQuery, sortBy],
+    [workspaces, activeNote, scope, activeWorkspace?.id, allCollections, refreshData, filterQuery, sortBy, persistSettings],
   );
 
   const handleSaveContent = useCallback(
@@ -381,8 +515,13 @@ export default function App() {
     setActiveNote(copy);
     setExternalReloadVersion((v) => v + 1);
     setSaveStatus("dirty");
+    persistSettings({
+      ...settingsRef.current,
+      lastNoteId: copy.id,
+      lastWorkspaceId: copy.workspaceId,
+    });
     showToast("Note duplicated");
-  }, [activeNote, flushPendingSave, refreshData, scope, filterQuery, sortBy, showToast]);
+  }, [activeNote, flushPendingSave, refreshData, scope, filterQuery, sortBy, persistSettings, showToast]);
 
   const handleCheckForUpdates = useCallback(
     async (silent: boolean) => {
@@ -525,11 +664,20 @@ export default function App() {
       const next = await api.getNote(scoped[0].id);
       setActiveNote(next);
       setExternalReloadVersion((v) => v + 1);
+      persistSettings({
+        ...settingsRef.current,
+        lastNoteId: next.id,
+        lastWorkspaceId: next.workspaceId,
+      });
     } else {
       setActiveNote(null);
+      persistSettings({
+        ...settingsRef.current,
+        lastNoteId: null,
+      });
     }
     showToast("Note deleted");
-  }, [activeNote, refreshData, scope, filterQuery, sortBy, showToast]);
+  }, [activeNote, refreshData, scope, filterQuery, sortBy, persistSettings, showToast]);
 
   const handleResolveConflict = useCallback(
     async (noteId: string, resolution: ConflictResolution) => {
@@ -558,13 +706,13 @@ export default function App() {
       try {
         const col = await api.createCollection(workspaceId, name);
         await refreshData(scope, filterQuery, sortBy);
-        setScope({ kind: "collection", workspaceId, collectionId: col.id });
+        handleSelectScope({ kind: "collection", workspaceId, collectionId: col.id });
         showToast(`Created ${col.name}`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not create collection");
       }
     },
-    [refreshData, scope, filterQuery, sortBy, showToast],
+    [refreshData, scope, filterQuery, sortBy, handleSelectScope, showToast],
   );
 
   const handleNavigateInternalLink = useCallback(
@@ -587,7 +735,7 @@ export default function App() {
   const handleWorkspaceAdded = useCallback(
     async (ws: Workspace) => {
       const { scoped } = await refreshData({ kind: "all" }, "", sortBy);
-      setScope({ kind: "all" });
+      handleSelectScope({ kind: "all" });
       if (!activeNote && scoped.length > 0) {
         const full = await api.getNote(scoped[0].id);
         setActiveNote(full);
@@ -595,7 +743,7 @@ export default function App() {
       }
       showToast(`Connected ${ws.name}`);
     },
-    [refreshData, sortBy, activeNote, showToast],
+    [refreshData, sortBy, handleSelectScope, activeNote, showToast],
   );
 
   const handleDeleteWorkspace = useCallback(
@@ -605,7 +753,7 @@ export default function App() {
       }
       await api.deleteWorkspace(wsId);
       const { scoped } = await refreshData({ kind: "all" }, "", sortBy);
-      setScope({ kind: "all" });
+      handleSelectScope({ kind: "all" });
       if (activeNote?.workspaceId === wsId) {
         if (scoped.length > 0) {
           const full = await api.getNote(scoped[0].id);
@@ -616,7 +764,7 @@ export default function App() {
         }
       }
     },
-    [refreshData, sortBy, activeNote?.workspaceId],
+    [refreshData, sortBy, handleSelectScope, activeNote?.workspaceId],
   );
 
   const handleReauthSso = useCallback(
@@ -824,13 +972,13 @@ export default function App() {
         onOpenWorkspaces={() => setWorkspacesOpen(true)}
         onBreadcrumbClick={() => {
           if (activeWorkspace && activeCollection) {
-            setScope({
+            handleSelectScope({
               kind: "collection",
               workspaceId: activeWorkspace.id,
               collectionId: activeCollection.id,
             });
-            if (!settings.showNoteList) {
-              persistSettings({ ...settings, showNoteList: true });
+            if (!settingsRef.current.showNoteList) {
+              persistSettings({ ...settingsRef.current, showNoteList: true });
             }
           }
         }}
@@ -843,7 +991,7 @@ export default function App() {
           collections={allCollections}
           tags={tags}
           scope={scope}
-          onSelectScope={setScope}
+          onSelectScope={handleSelectScope}
           onCreateCollection={handleCreateCollection}
           conflictCount={conflictCount}
           draftCount={draftCount}
@@ -861,7 +1009,7 @@ export default function App() {
           filterQuery={filterQuery}
           onFilterQueryChange={setFilterQuery}
           sortBy={sortBy}
-          onSortByChange={setSortBy}
+          onSortByChange={handleSortByChange}
         />
         <EditorPane
           workspace={activeWorkspace}
@@ -879,7 +1027,7 @@ export default function App() {
           onReauthSso={() => void handleReauthSso()}
           authExpired={authExpired}
           onNavigateInternalLink={handleNavigateInternalLink}
-          onSelectTag={(tag) => setScope({ kind: "tag", tag })}
+          onSelectTag={(tag) => handleSelectScope({ kind: "tag", tag })}
           onNotify={showToast}
         />
       </div>

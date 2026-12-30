@@ -4,6 +4,7 @@ export type ConflictResolution = "keep_mine" | "use_remote" | "save_copy";
 export type ThemeId = "paper-light" | "warm-sepia" | "dark-graphite";
 export type FontFamilyId = "sans" | "serif" | "mono";
 export type EditorWidthId = "narrow" | "comfortable" | "wide" | "full";
+export type NoteSortBy = "updated" | "title" | "created";
 
 export interface Workspace {
   id: string;
@@ -131,6 +132,8 @@ export interface AppSettings {
   showNoteList: boolean;
   lastWorkspaceId: string | null;
   lastNoteId: string | null;
+  lastScope: ActiveScope | null;
+  sortBy: NoteSortBy;
 }
 
 export interface SsoReadyPayload {
