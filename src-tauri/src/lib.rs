@@ -68,7 +68,7 @@ fn flush_window_state(handle: &tauri::AppHandle) {
     };
     if let Ok(db) = state.db.lock() {
         let _ = db.save_window_state(&ws);
-    }
+    };
 }
 
 fn schedule_debounced_window_save(handle: tauri::AppHandle) {
