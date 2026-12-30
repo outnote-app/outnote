@@ -7,7 +7,8 @@ use uuid::Uuid;
 
 use crate::error::{OutNoteError, Result};
 use crate::markdown::{
-    extract_note_tasks, extract_tags, generate_excerpt_for_title, update_linked_todoist_checkbox,
+    count_note_tasks, extract_note_tasks, extract_tags, generate_excerpt_for_title,
+    update_linked_todoist_checkbox,
 };
 use crate::models::{
     AppSettings, AuthMode, CachedAttachment, Collection, ConflictInfo, ConflictResolution, Note,
@@ -1085,6 +1086,8 @@ impl Database {
                     local_dirty: r.get::<_, i32>(11)? != 0,
                     has_conflict: r.get::<_, i32>(12)? != 0,
                     tags: Vec::new(),
+                    tasks_total: 0,
+                    tasks_completed: 0,
                     created_at: r.get(13)?,
                     updated_at: r.get(14)?,
                 },
@@ -1107,6 +1110,9 @@ impl Database {
                 .map(|w| content_lower.contains(w))
                 .unwrap_or(false);
             if remote_hit || doc_link_hit || wiki_hit {
+                let (completed, total) = count_note_tasks(&content_md);
+                summary.tasks_completed = completed;
+                summary.tasks_total = total;
                 summary.tags = get_note_tags_with(&conn, &summary.id)?;
                 matched.push(summary);
             }
@@ -1214,7 +1220,7 @@ impl Database {
             "SELECT DISTINCT n.id, n.workspace_id, n.collection_id, n.parent_note_id,
                     n.remote_id, n.remote_url_id, n.title, n.excerpt, n.pinned, n.is_draft,
                     n.remote_revision, n.local_dirty, (n.conflict_remote_md IS NOT NULL) AS has_conflict,
-                    n.created_at, n.updated_at
+                    n.created_at, n.updated_at, n.content_md
              FROM notes n ",
         );
 
@@ -1289,6 +1295,8 @@ impl Database {
         let mut stmt = conn.prepare(&sql)?;
         let mut summaries = stmt
             .query_map(params_refs.as_slice(), |r| {
+                let content_md: String = r.get(15)?;
+                let (tasks_completed, tasks_total) = count_note_tasks(&content_md);
                 Ok(NoteSummary {
                     id: r.get(0)?,
                     workspace_id: r.get(1)?,
@@ -1304,6 +1312,8 @@ impl Database {
                     local_dirty: r.get::<_, i32>(11)? != 0,
                     has_conflict: r.get::<_, i32>(12)? != 0,
                     tags: Vec::new(),
+                    tasks_total,
+                    tasks_completed,
                     created_at: r.get(13)?,
                     updated_at: r.get(14)?,
                 })
@@ -3118,5 +3128,25 @@ mod tests {
                 .map(String::as_str),
             Some("tp-2")
         );
+        assert!(!reloaded.paragraph_spotlight);
+        let mut s2 = reloaded;
+        s2.paragraph_spotlight = true;
+        db.save_settings(&s2).unwrap();
+        assert!(db.get_settings().unwrap().paragraph_spotlight);
+
+        let with_tasks = db
+            .create_note(
+                &ws.id,
+                None,
+                None,
+                "Checklist",
+                "- [x] One\n- [ ] Two\n- [x] Three\n",
+                false,
+            )
+            .unwrap();
+        let listed = db.list_notes(&NoteFilter::default()).unwrap();
+        let summary = listed.iter().find(|n| n.id == with_tasks.id).unwrap();
+        assert_eq!(summary.tasks_completed, 2);
+        assert_eq!(summary.tasks_total, 3);
     }
 }

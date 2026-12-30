@@ -902,13 +902,22 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                       className="h-3.5 w-3.5 accent-[#d44d49]"
                     />
                   </label>
+                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                    <span>Spotlight</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.paragraphSpotlight)}
+                      onChange={(e) => setSetting("paragraphSpotlight", e.target.checked)}
+                      className="h-3.5 w-3.5 accent-[#d44d49]"
+                    />
+                  </label>
                 </div>
 
                 <div
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.4.0</span>
+                  <span>OutNote v1.5.0</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"

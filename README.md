@@ -2,7 +2,7 @@
 
 A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
 
-> **OutNote v1.4.0** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with the **Seamless Bear Note ↔ Todoist Bridge** (quiet hover `↗` send popover, sticky per-note/collection project defaults, batch triage from headings or selections, two-way drag-and-drop with the Today drawer, `>>` fast typing trigger, inline task peek/edit cards, and `+ New note` from any task)!
+> **OutNote v1.5.0** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **Collapsible Headings**, **Floating Table of Contents (`Ctrl+Shift+O`)**, **Daily Note (`Ctrl+Shift+T`) + Pull Today's Tasks**, **Note List task progress rings**, **Drag-to-move/tag**, **Undo toast (`Ctrl+Z`)**, **Live Pill auto-refresh**, **Paragraph Spotlight**, **Global Quick Capture (`Ctrl+Alt+Space`)**, **System Tray**, and **Keyboard-First Tasks**!
 
 <p align="center">
   <picture>
@@ -46,7 +46,7 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 
 ## Quick Start (Windows)
 
-1. Download the latest `OutNote` installer (`OutNote_1.4.0_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
+1. Download the latest `OutNote` installer (`OutNote_1.5.0_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
 2. Launch **OutNote**. *(Community builds are currently unsigned by Authenticode, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned. OutNote's in-app updater independently verifies every update with an embedded Ed25519 signing key.)*
 3. Click the **Workspaces** icon in the top-right header (or follow the first-run prompt):
    - **Outline SSO (recommended for SSO/IAP-protected instances):** Enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in with Browser**, and complete your normal sign-in/MFA flow. Session cookies are stored securely in Windows Credential Manager.
@@ -67,13 +67,15 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Toggle Sidebar / Note List / Tasks Mode |
 | `Ctrl+Shift+A` | Quick Add Task anywhere (natural language) |
 | `Ctrl+Shift+J` | Toggle Today Tasks Peek Drawer |
-| `Ctrl+Shift+L` / `>> + Enter` | Send active task line (or selected lines) to Todoist |
+| `Ctrl+Shift+T` / `Ctrl+Shift+O` | Today's Daily Note / Floating Table of Contents |
+| `Ctrl+Alt+Space` | Global Quick Capture (Task or Note, from anywhere) |
 | `Ctrl+\` | Toggle Focus Mode (hide/show both panes) |
 | `Ctrl+-` / `Ctrl+=` / `Ctrl+0` | Zoom out / Zoom in / Reset zoom (`Ctrl+Scroll` supported) |
 | `Ctrl+T` / `Ctrl+Enter` | Toggle Checklist / Check off current task |
 | `Ctrl+Shift+H` | Highlight (`==text==`) |
 | `Ctrl+Shift+M` | Toggle Live Calculator Gutter |
 | `Ctrl+Shift+S` | Sync Workspace Now |
+| `Ctrl+Shift+L` / `>> + Enter` | Send active task line (or selected lines) to Todoist |
 | `Ctrl+/` | Keyboard Shortcuts & Markdown Cheat Sheet |
 | `/` | Cursor-anchored block menu (Headings, Toggles, Callouts, Checklist, Table, Code, Quote, Divider) |
 

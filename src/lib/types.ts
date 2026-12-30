@@ -158,6 +158,8 @@ export interface Note {
   conflictRemoteMd: string | null;
   conflictRemoteTitle: string | null;
   tags: string[];
+  tasksTotal?: number;
+  tasksCompleted?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -177,6 +179,8 @@ export interface NoteSummary {
   localDirty: boolean;
   hasConflict: boolean;
   tags: string[];
+  tasksTotal?: number;
+  tasksCompleted?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -251,6 +255,7 @@ export interface AppSettings {
   showTodayDrawer?: boolean;
   noteTaskProjects?: Record<string, string>;
   collectionTaskProjects?: Record<string, string>;
+  paragraphSpotlight?: boolean;
 }
 
 export interface PromoteTaskOptions {

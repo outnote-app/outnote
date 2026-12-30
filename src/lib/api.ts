@@ -100,6 +100,52 @@ export async function listenSsoReady(
   });
 }
 
+export async function listenQuickCapture(cb: () => void): Promise<() => void> {
+  if (!isTauri) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen("outnote-quick-capture", () => {
+    cb();
+  });
+}
+
+export async function listenOpenDailyNote(cb: () => void): Promise<() => void> {
+  if (!isTauri) return () => {};
+  const { listen } = await import("@tauri-apps/api/event");
+  return listen("outnote-open-daily-note", () => {
+    cb();
+  });
+}
+
+export function countNoteTasksClient(md: string): { completed: number; total: number } {
+  let completed = 0;
+  let total = 0;
+  let inFence = false;
+  for (const line of md.split(/\r?\n/)) {
+    const t = line.trimStart();
+    if (t.startsWith("```") || t.startsWith("~~~")) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = /^[ \t]*[-*+]\s+\[([ xX])\](?:\s|$)/.exec(line);
+    if (!m) continue;
+    total += 1;
+    if (m[1].toLowerCase() === "x") completed += 1;
+  }
+  return { completed, total };
+}
+
+export function updateLinkedTodoistPillInMd(
+  md: string,
+  remoteId: string,
+  newLabel: string,
+): string {
+  const escapedId = remoteId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const safeLabel = newLabel.replace(/\[/g, "(").replace(/\]/g, ")");
+  const re = new RegExp(`\\[[^\\]\\n]+\\]\\(todoist://task/${escapedId}\\)`, "g");
+  return md.replace(re, `[${safeLabel}](todoist://task/${remoteId})`);
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Pure helpers (shared by UI, demo mode, and unit tests)
 // ───────────────────────────────────────────────────────────────────────────
@@ -584,6 +630,7 @@ Tagged #ops/releases #eng/docs.`,
     showTodayDrawer: false,
     noteTaskProjects: {},
     collectionTaskProjects: {},
+    paragraphSpotlight: false,
   };
 
   const comments: OutlineComment[] = [
@@ -1149,6 +1196,7 @@ export function resetDemoStateForTests() {
 }
 
 function toSummary(n: Note): NoteSummary {
+  const { completed, total } = countNoteTasksClient(n.contentMd);
   return {
     id: n.id,
     workspaceId: n.workspaceId,
@@ -1164,6 +1212,8 @@ function toSummary(n: Note): NoteSummary {
     localDirty: n.localDirty,
     hasConflict: n.conflictRemoteMd !== null,
     tags: n.tags,
+    tasksTotal: total,
+    tasksCompleted: completed,
     createdAt: n.createdAt,
     updatedAt: n.updatedAt,
   };
@@ -2226,6 +2276,16 @@ export const api = {
     else if (patch.assigneeRemoteId !== undefined) t.assigneeId = patch.assigneeRemoteId;
     if (patch.labels !== undefined) t.labels = patch.labels;
     t.updatedAt = new Date().toISOString();
+    if (t.linkedNoteId && (patch.clearDue || patch.dueString !== undefined || patch.dueDate !== undefined)) {
+      const n = demo.notes.find((x) => x.id === t.linkedNoteId);
+      if (n) {
+        const projName =
+          demo.taskProjects.find((p) => p.id === t.projectId)?.name ?? "Todoist";
+        const newLabel = formatTodoistPillLabel(projName, t.dueString, t.dueDate);
+        n.contentMd = updateLinkedTodoistPillInMd(n.contentMd, t.remoteId, newLabel);
+        n.excerpt = buildExcerpt(n.contentMd, n.title);
+      }
+    }
     return { ...t };
   },
 

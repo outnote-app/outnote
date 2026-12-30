@@ -6,7 +6,10 @@ mod state;
 use std::path::PathBuf;
 
 use outnote_core::Database;
-use tauri::Manager;
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::secrets::SecretStore;
 use crate::state::AppState;
@@ -17,6 +20,14 @@ fn resolve_data_dir(app: &tauri::App) -> PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir().join("outnote"))
 }
 
+fn show_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -24,6 +35,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let data_dir = resolve_data_dir(app);
             std::fs::create_dir_all(&data_dir)?;
@@ -31,6 +43,63 @@ pub fn run() {
             let db = Database::open(&db_path)?;
             let secrets = SecretStore::new(data_dir.join("secrets.json"));
             app.manage(AppState::new(db, db_path, data_dir, secrets));
+
+            // Best-effort global Quick Capture hotkey (never panic if already bound or headless)
+            let _ = app.global_shortcut().on_shortcut(
+                "CommandOrControl+Alt+Space",
+                |handle, _sc, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        show_main_window(handle);
+                        let _ = handle.emit("outnote-quick-capture", ());
+                    }
+                },
+            );
+
+            // Best-effort native System Tray
+            if let (Ok(show_item), Ok(capture_item), Ok(daily_item), Ok(quit_item)) = (
+                MenuItemBuilder::with_id("show", "Show OutNote").build(app),
+                MenuItemBuilder::with_id("quick_capture", "Quick Capture (Ctrl+Alt+Space)")
+                    .build(app),
+                MenuItemBuilder::with_id("daily_note", "Today's Daily Note").build(app),
+                MenuItemBuilder::with_id("quit", "Quit OutNote").build(app),
+            ) {
+                if let Ok(menu) = MenuBuilder::new(app)
+                    .items(&[&show_item, &capture_item, &daily_item, &quit_item])
+                    .build()
+                {
+                    let mut tray = TrayIconBuilder::with_id("outnote-tray")
+                        .menu(&menu)
+                        .tooltip("OutNote")
+                        .show_menu_on_left_click(false)
+                        .on_menu_event(|handle, event| match event.id.as_ref() {
+                            "show" => show_main_window(handle),
+                            "quick_capture" => {
+                                show_main_window(handle);
+                                let _ = handle.emit("outnote-quick-capture", ());
+                            }
+                            "daily_note" => {
+                                show_main_window(handle);
+                                let _ = handle.emit("outnote-open-daily-note", ());
+                            }
+                            "quit" => handle.exit(0),
+                            _ => {}
+                        })
+                        .on_tray_icon_event(|tray, event| {
+                            if let TrayIconEvent::Click {
+                                button: MouseButton::Left,
+                                button_state: MouseButtonState::Up,
+                                ..
+                            } = event
+                            {
+                                show_main_window(tray.app_handle());
+                            }
+                        });
+                    if let Some(icon) = app.default_window_icon() {
+                        tray = tray.icon(icon.clone());
+                    }
+                    let _ = tray.build(app);
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

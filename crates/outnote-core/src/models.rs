@@ -252,12 +252,17 @@ pub struct NoteSummary {
     pub local_dirty: bool,
     pub has_conflict: bool,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub tasks_total: usize,
+    #[serde(default)]
+    pub tasks_completed: usize,
     pub created_at: String,
     pub updated_at: String,
 }
 
 impl From<&Note> for NoteSummary {
     fn from(n: &Note) -> Self {
+        let (tasks_completed, tasks_total) = crate::markdown::count_note_tasks(&n.content_md);
         Self {
             id: n.id.clone(),
             workspace_id: n.workspace_id.clone(),
@@ -273,6 +278,8 @@ impl From<&Note> for NoteSummary {
             local_dirty: n.local_dirty,
             has_conflict: n.conflict_remote_md.is_some(),
             tags: n.tags.clone(),
+            tasks_total,
+            tasks_completed,
             created_at: n.created_at.clone(),
             updated_at: n.updated_at.clone(),
         }
@@ -425,6 +432,8 @@ pub struct AppSettings {
     pub note_task_projects: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub collection_task_projects: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub paragraph_spotlight: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -671,6 +680,7 @@ impl Default for AppSettings {
             show_today_drawer: false,
             note_task_projects: std::collections::HashMap::new(),
             collection_task_projects: std::collections::HashMap::new(),
+            paragraph_spotlight: false,
         }
     }
 }

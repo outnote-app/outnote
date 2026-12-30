@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Calendar,
   Check,
@@ -122,6 +122,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   onLinkTaskToNote,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
   const [commentsByTask, setCommentsByTask] = useState<Record<string, TaskComment[]>>({});
   const [commentDraft, setCommentDraft] = useState("");
   const [subtaskDraft, setSubtaskDraft] = useState("");
@@ -130,6 +131,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
   const [noteTaskFilter, setNoteTaskFilter] = useState<"all" | "mine" | "others">("all");
   const [dueEdit, setDueEdit] = useState("");
+  const quickAddInputRef = useRef<HTMLInputElement | null>(null);
 
   const today = todayIso();
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
@@ -181,8 +183,76 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
 
   const rootTasks = useMemo(() => tasks.filter((t) => !t.parentTaskId), [tasks]);
 
+  const visibleTaskList = useMemo(() => {
+    const open = rootTasks.filter((t) => !t.completed);
+    if (scope.kind === "today") {
+      return open
+        .filter((t) => t.dueDate && t.dueDate.slice(0, 10) <= today)
+        .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""));
+    }
+    if (scope.kind === "upcoming") {
+      return open
+        .filter((t) => Boolean(t.dueDate))
+        .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""));
+    }
+    if (scope.kind === "inbox") {
+      return open.filter((t) => !t.projectId || t.projectId === inboxProject?.id);
+    }
+    if (scope.kind === "assigned") {
+      return open.filter(
+        (t) => account?.remoteUserId && t.assigneeId === account.remoteUserId,
+      );
+    }
+    if (scope.kind === "project") {
+      return open.filter((t) => t.projectId === scope.projectId);
+    }
+    return [];
+  }, [rootTasks, scope, today, inboxProject?.id, account?.remoteUserId]);
+
+  // Keyboard-first Things 3 navigation: ↑/↓ (or j/k), Enter expand, Space complete, q Quick Add
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) {
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+      if (e.key === "q" || e.key === "Q") {
+        if (quickAddInputRef.current) {
+          e.preventDefault();
+          quickAddInputRef.current.focus();
+        }
+        return;
+      }
+      if (visibleTaskList.length === 0) return;
+
+      const idx = visibleTaskList.findIndex((t) => t.id === selectedTaskId);
+      if (e.key === "ArrowDown" || e.key === "j") {
+        e.preventDefault();
+        const nextIdx = idx < 0 ? 0 : Math.min(visibleTaskList.length - 1, idx + 1);
+        setSelectedTaskId(visibleTaskList[nextIdx].id);
+      } else if (e.key === "ArrowUp" || e.key === "k") {
+        e.preventDefault();
+        const nextIdx = idx <= 0 ? 0 : idx - 1;
+        setSelectedTaskId(visibleTaskList[nextIdx].id);
+      } else if (e.key === "Enter" && idx >= 0) {
+        e.preventDefault();
+        toggleExpand(visibleTaskList[idx]);
+      } else if (e.key === " " && idx >= 0) {
+        e.preventDefault();
+        const task = visibleTaskList[idx];
+        void onToggleComplete(task.id, !task.completed);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
   const renderTaskRow = (t: TaskItem, showProject = false) => {
     const expanded = expandedId === t.id;
+    const isSelected = selectedTaskId === t.id && !expanded;
     const day = t.dueDate?.slice(0, 10) ?? "";
     const overdue = Boolean(day && day < today && !t.completed);
     const dueLabel = formatDueLabel(t.dueDate, today);
@@ -203,6 +273,8 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
     return (
       <div
         key={t.id}
+        data-selected={isSelected ? "true" : undefined}
+        onMouseEnter={() => setSelectedTaskId(t.id)}
         className="transition-all"
         style={
           expanded
@@ -215,7 +287,10 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
               }
             : {
                 borderBottom: "1px solid var(--border-subtle)",
-                padding: "10px 2px",
+                padding: "10px 6px",
+                borderRadius: isSelected ? 8 : 0,
+                background: isSelected ? "var(--bg-hover)" : undefined,
+                boxShadow: isSelected ? "inset 2px 0 0 var(--accent)" : undefined,
               }
         }
       >
@@ -646,6 +721,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
             <Plus size={12.5} strokeWidth={2.5} />
           </span>
           <input
+            ref={quickAddInputRef}
             value={quickAdd}
             onChange={(e) => setQuickAdd(e.target.value)}
             placeholder="Add task… try: Call vendor tomorrow @Priya p1 #ops"

@@ -7,6 +7,7 @@ import { EditorPane } from "./components/EditorPane";
 import { HeaderBar } from "./components/HeaderBar";
 import { HistoryDrawer } from "./components/HistoryDrawer";
 import { NoteList } from "./components/NoteList";
+import { QuickCaptureModal } from "./components/QuickCaptureModal";
 import { QuickTaskModal } from "./components/QuickTaskModal";
 import { ShareModal } from "./components/ShareModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
@@ -19,7 +20,10 @@ import {
   api,
   applyWebviewZoom,
   buildStickyProjectDefault,
+  formatTodoistPillLabel,
   isTauri,
+  listenOpenDailyNote,
+  listenQuickCapture,
   listenSsoReady,
   openExternalUrl,
   pickSaveMarkdownPath,
@@ -82,6 +86,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   showTodayDrawer: false,
   noteTaskProjects: {},
   collectionTaskProjects: {},
+  paragraphSpotlight: false,
 };
 
 const EMPTY_TASKS_DATA: TaskWorkspaceData = {
@@ -176,12 +181,20 @@ export default function App() {
   const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "dirty" | "synced">("saved");
   const [syncing, setSyncing] = useState(false);
   const [authExpiredWsIds, setAuthExpiredWsIds] = useState<Set<string>>(() => new Set());
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    actionLabel?: string;
+    onAction?: () => void;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const lastTaskUndoRef = useRef<(() => Promise<void>) | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [workspacesOpen, setWorkspacesOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
 
@@ -212,12 +225,23 @@ export default function App() {
     return allCollections.find((c) => c.id === cid) ?? null;
   }, [allCollections, activeNote?.collectionId, scope]);
 
-  const showToast = useCallback((msg: string) => {
-    setToast(msg);
-    window.setTimeout(() => {
-      setToast((curr) => (curr === msg ? null : curr));
-    }, 2800);
-  }, []);
+  const showToast = useCallback(
+    (msg: string, action?: { label: string; onClick: () => void }) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      setToast({
+        message: msg,
+        actionLabel: action?.label,
+        onAction: action?.onClick,
+      });
+      toastTimerRef.current = window.setTimeout(
+        () => {
+          setToast(null);
+        },
+        action ? 4200 : 2800,
+      );
+    },
+    [],
+  );
 
   const persistSettings = useCallback((next: AppSettings) => {
     settingsRef.current = next;
@@ -1517,6 +1541,7 @@ export default function App() {
   const handleToggleTaskComplete = useCallback(
     async (taskId: string, completed: boolean) => {
       try {
+        const target = tasksData.tasks.find((t) => t.id === taskId);
         const updated = await api.setTaskCompleted(taskId, completed);
         await refreshTasksData();
         if (updated.linkedNoteId) {
@@ -1529,36 +1554,98 @@ export default function App() {
             }
           }
         }
+        if (completed && target) {
+          const undoFn = async () => {
+            await api.setTaskCompleted(taskId, false);
+            await refreshTasksData();
+            if (updated.linkedNoteId) {
+              await refreshData(scope, filterQuery, sortBy);
+              if (activeNote?.id === updated.linkedNoteId) {
+                const refreshed = await api.getNote(updated.linkedNoteId).catch(() => null);
+                if (refreshed) {
+                  setActiveNote(refreshed);
+                  setExternalReloadVersion((v) => v + 1);
+                }
+              }
+            }
+          };
+          lastTaskUndoRef.current = undoFn;
+          showToast(`Completed “${target.title}”`, {
+            label: "Undo",
+            onClick: () => {
+              void undoFn();
+            },
+          });
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not update task");
       }
     },
-    [refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
+    [tasksData.tasks, refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
   );
 
   const handleUpdateTask = useCallback(
     async (taskId: string, patch: UpdateTaskPatch) => {
       try {
-        await api.updateTask(taskId, patch);
+        const updated = await api.updateTask(taskId, patch);
         await refreshTasksData();
+        if (updated.linkedNoteId) {
+          await refreshData(scope, filterQuery, sortBy);
+          if (activeNote?.id === updated.linkedNoteId) {
+            const refreshed = await api.getNote(updated.linkedNoteId).catch(() => null);
+            if (refreshed) {
+              setActiveNote(refreshed);
+              setExternalReloadVersion((v) => v + 1);
+            }
+          }
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not save task");
       }
     },
-    [refreshTasksData, showToast],
+    [refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
   );
 
   const handleDeleteTask = useCallback(
     async (taskId: string) => {
       try {
+        const doomed = tasksData.tasks.find((t) => t.id === taskId);
         await api.deleteTask(taskId);
         await refreshTasksData();
-        showToast("Task deleted");
+        if (doomed) {
+          const restoreFn = async () => {
+            await api.quickAddTask(
+              doomed.title,
+              doomed.projectId,
+              doomed.sectionId,
+              doomed.parentTaskId,
+              {
+                title: doomed.title,
+                dueDate: doomed.dueDate,
+                dueString: doomed.dueString,
+                isRecurring: doomed.isRecurring,
+                priority: doomed.priority,
+                assigneeId: doomed.assigneeId,
+                labels: doomed.labels,
+              },
+            );
+            await refreshTasksData();
+          };
+          lastTaskUndoRef.current = restoreFn;
+          showToast(`Deleted “${doomed.title}”`, {
+            label: "Undo",
+            onClick: () => {
+              void restoreFn();
+            },
+          });
+        } else {
+          showToast("Task deleted");
+        }
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not delete task");
       }
     },
-    [refreshTasksData, showToast],
+    [tasksData.tasks, refreshTasksData, showToast],
   );
 
   const handleQuickAddTask = useCallback(
@@ -1876,6 +1963,183 @@ export default function App() {
     return tasksData.projects.find((p) => p.id === taskScope.projectId)?.name ?? "Project";
   }, [taskScope, tasksData.filters, tasksData.projects]);
 
+  const handleOpenDailyNote = useCallback(async () => {
+    const today = isoToday();
+    if (workspaces.length === 0) {
+      setWorkspacesOpen(true);
+      return;
+    }
+    const existing = allNotesMeta.find((n) => n.title.trim() === today);
+    let target: Note;
+    if (existing) {
+      target = await api.getNote(existing.id);
+    } else {
+      const preferredCol =
+        allCollections.find((c) => /journal|daily/i.test(c.name)) ??
+        allCollections.find((c) => c.workspaceId === activeWorkspace?.id) ??
+        allCollections[0] ??
+        null;
+      const wsId = preferredCol?.workspaceId ?? activeWorkspace?.id ?? workspaces[0].id;
+      target = await api.createNote(wsId, preferredCol?.id ?? null, today, "", false, null);
+      await refreshData(scope, filterQuery, sortBy);
+    }
+    setAppMode("notes");
+    setActiveNote(target);
+    setExternalReloadVersion((v) => v + 1);
+    persistSettings({
+      ...settingsRef.current,
+      lastAppMode: "notes",
+      lastNoteId: target.id,
+      lastWorkspaceId: target.workspaceId,
+    });
+  }, [workspaces, allNotesMeta, allCollections, activeWorkspace?.id, refreshData, scope, filterQuery, sortBy, persistSettings]);
+
+  const handlePullTodayTasksIntoNote = useCallback(
+    async (noteId: string) => {
+      const today = isoToday();
+      const due = tasksData.tasks.filter(
+        (t) => !t.completed && t.dueDate && t.dueDate.slice(0, 10) <= today,
+      );
+      if (due.length === 0) return;
+      const note = await api.getNote(noteId);
+      const lines = due.map((t) => {
+        const projName =
+          tasksData.projects.find((p) => p.id === t.projectId)?.name ?? "Todoist";
+        const badge = formatTodoistPillLabel(projName, "today", t.dueDate);
+        return `- [ ] ${t.title} [${badge}](todoist://task/${t.remoteId})`;
+      });
+      const prefix = note.contentMd.trim() ? `${note.contentMd.trimEnd()}\n\n` : "";
+      const nextMd = `${prefix}## Today's Tasks\n\n${lines.join("\n")}\n`;
+      const updated = await api.updateNote(note.id, note.title, nextMd);
+      for (const t of due) {
+        if (!t.linkedNoteId) {
+          await api.linkTaskToNote(t.id, note.id).catch(() => {});
+        }
+      }
+      await refreshTasksData();
+      await refreshData(scope, filterQuery, sortBy);
+      setActiveNote(updated);
+      setExternalReloadVersion((v) => v + 1);
+      showToast(`Pulled ${due.length} task${due.length === 1 ? "" : "s"} into note`);
+    },
+    [tasksData.tasks, tasksData.projects, refreshTasksData, refreshData, scope, filterQuery, sortBy, showToast],
+  );
+
+  const handleQuickCaptureNote = useCallback(
+    async (text: string, target: "daily" | "new") => {
+      if (workspaces.length === 0) {
+        setWorkspacesOpen(true);
+        return;
+      }
+      if (target === "daily") {
+        const today = isoToday();
+        const existing = allNotesMeta.find((n) => n.title.trim() === today);
+        let daily: Note;
+        if (existing) {
+          daily = await api.getNote(existing.id);
+        } else {
+          const preferredCol =
+            allCollections.find((c) => /journal|daily/i.test(c.name)) ??
+            allCollections.find((c) => c.workspaceId === activeWorkspace?.id) ??
+            allCollections[0] ??
+            null;
+          daily = await api.createNote(
+            preferredCol?.workspaceId ?? activeWorkspace?.id ?? workspaces[0].id,
+            preferredCol?.id ?? null,
+            today,
+            "",
+            false,
+            null,
+          );
+        }
+        const nextMd = daily.contentMd.trim()
+          ? `${daily.contentMd.trimEnd()}\n- ${text}`
+          : `- ${text}`;
+        const updated = await api.updateNote(daily.id, daily.title, nextMd);
+        await refreshData(scope, filterQuery, sortBy);
+        if (activeNote?.id === updated.id) {
+          setActiveNote(updated);
+          setExternalReloadVersion((v) => v + 1);
+        }
+        showToast(`Added to ${today}`);
+      } else {
+        const wsId = activeWorkspace?.id ?? workspaces[0].id;
+        const colId =
+          activeCollection?.workspaceId === wsId
+            ? activeCollection.id
+            : allCollections.find((c) => c.workspaceId === wsId)?.id ?? null;
+        const created = await api.createNote(wsId, colId, text, "", false, null);
+        await refreshData(scope, filterQuery, sortBy);
+        setAppMode("notes");
+        setActiveNote(created);
+        setExternalReloadVersion((v) => v + 1);
+        showToast("Created note");
+      }
+    },
+    [workspaces, allNotesMeta, allCollections, activeWorkspace?.id, activeCollection, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
+  );
+
+  const handleDropNoteToCollection = useCallback(
+    async (noteId: string, _workspaceId: string, collectionId: string) => {
+      try {
+        const moved = await api.moveNote(noteId, collectionId, null);
+        await refreshData(scope, filterQuery, sortBy);
+        if (activeNote?.id === moved.id) setActiveNote(moved);
+        const colName = allCollections.find((c) => c.id === collectionId)?.name;
+        showToast(colName ? `Moved to ${colName}` : "Note moved");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not move note");
+      }
+    },
+    [refreshData, scope, filterQuery, sortBy, activeNote?.id, allCollections, showToast],
+  );
+
+  const handleDropNoteToTag = useCallback(
+    async (noteId: string, tag: string) => {
+      try {
+        const note = await api.getNote(noteId);
+        const cleanTag = tag.replace(/^#/, "").toLowerCase();
+        if (note.tags.includes(cleanTag)) {
+          showToast(`Already tagged #${cleanTag}`);
+          return;
+        }
+        const nextMd = note.contentMd.trim()
+          ? `${note.contentMd.trimEnd()}\n\n#${cleanTag}`
+          : `#${cleanTag}`;
+        const updated = await api.updateNote(note.id, note.title, nextMd);
+        await refreshData(scope, filterQuery, sortBy);
+        if (activeNote?.id === updated.id) {
+          setActiveNote(updated);
+          setExternalReloadVersion((v) => v + 1);
+        }
+        showToast(`Tagged #${cleanTag}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not tag note");
+      }
+    },
+    [refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
+  );
+
+  // Listen for native global hotkey & system tray events
+  useEffect(() => {
+    let cancelled = false;
+    let unCapture = () => {};
+    let unDaily = () => {};
+    void listenQuickCapture(() => setQuickCaptureOpen(true)).then((fn) => {
+      if (cancelled) fn();
+      else unCapture = fn;
+    });
+    void listenOpenDailyNote(() => void handleOpenDailyNote()).then((fn) => {
+      if (cancelled) fn();
+      else unDaily = fn;
+    });
+    return () => {
+      cancelled = true;
+      unCapture();
+      unDaily();
+    };
+  }, [handleOpenDailyNote]);
+
   const toggleCalculator = useCallback(() => {
     const next = !settingsRef.current.showCalculator;
     persistSettings({ ...settingsRef.current, showCalculator: next });
@@ -1902,7 +2166,7 @@ export default function App() {
       }
       if (!mod) return;
       const lower = e.key.toLowerCase();
-      if (lower === "k" || lower === "o") {
+      if ((lower === "k" || lower === "o") && !e.shiftKey) {
         e.preventDefault();
         setPaletteOpen((v) => !v);
       } else if (lower === "f" && !e.shiftKey) {
@@ -1946,6 +2210,23 @@ export default function App() {
       } else if (e.shiftKey && lower === "l" && hasTaskAccount && appMode === "notes") {
         e.preventDefault();
         setPromoteTaskTriggerVersion((v) => v + 1);
+      } else if (e.shiftKey && lower === "t") {
+        e.preventDefault();
+        void handleOpenDailyNote();
+      } else if (e.shiftKey && lower === "o" && appMode === "notes") {
+        e.preventDefault();
+        setTocOpen((v) => !v);
+      } else if (e.altKey && e.code === "Space") {
+        e.preventDefault();
+        setQuickCaptureOpen(true);
+      } else if (lower === "z" && !e.shiftKey && appMode === "tasks" && lastTaskUndoRef.current) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        if (tag !== "INPUT" && tag !== "TEXTAREA") {
+          e.preventDefault();
+          const fn = lastTaskUndoRef.current;
+          lastTaskUndoRef.current = null;
+          void fn();
+        }
       } else if (e.key === "\\") {
         e.preventDefault();
         toggleFocusMode();
@@ -1996,6 +2277,7 @@ export default function App() {
     appMode,
     handleToggleTasksMode,
     handleToggleTodayDrawer,
+    handleOpenDailyNote,
   ]);
 
   const conflictCount = useMemo(
@@ -2183,6 +2465,8 @@ export default function App() {
               scope={scope}
               onSelectScope={handleSelectScope}
               onCreateCollection={handleCreateCollection}
+              onDropNoteToCollection={handleDropNoteToCollection}
+              onDropNoteToTag={handleDropNoteToTag}
               conflictCount={conflictCount}
               draftCount={draftCount}
               pinnedCount={pinnedCount}
@@ -2196,6 +2480,7 @@ export default function App() {
               activeNoteId={activeNote?.id ?? null}
               onSelectNote={(id) => void handleSelectNote(id)}
               onCreateNote={() => void handleCreateNote(null)}
+              onOpenDailyNote={() => void handleOpenDailyNote()}
               filterQuery={filterQuery}
               onFilterQueryChange={setFilterQuery}
               sortBy={sortBy}
@@ -2243,6 +2528,11 @@ export default function App() {
               }}
               onLinkTaskToNote={handleLinkTaskToNote}
               promoteTaskTriggerVersion={promoteTaskTriggerVersion}
+              tocOpen={tocOpen}
+              onToggleToc={() => setTocOpen((v) => !v)}
+              isDailyNote={activeNote?.title.trim() === isoToday()}
+              todayTasksCount={todayTaskCount}
+              onPullTodayTasksIntoNote={handlePullTodayTasksIntoNote}
             />
             <TodayDrawer
               open={todayDrawerOpen && hasTaskAccount && !commentsOpen && !historyOpen}
@@ -2346,6 +2636,20 @@ export default function App() {
             lastTaskScope: { kind: "project", projectId },
           });
         }}
+        onOpenDailyNote={() => void handleOpenDailyNote()}
+        onToggleToc={() => setTocOpen((v) => !v)}
+        onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+      />
+
+      <QuickCaptureModal
+        open={quickCaptureOpen}
+        onClose={() => setQuickCaptureOpen(false)}
+        hasTaskAccount={hasTaskAccount}
+        projects={tasksData.projects}
+        collaborators={tasksData.collaborators}
+        defaultProjectId={defaultTaskProjectId}
+        onCaptureTask={(text, projectId) => handleQuickAddTask(text, projectId)}
+        onCaptureNote={handleQuickCaptureNote}
       />
 
       <QuickTaskModal
@@ -2413,14 +2717,28 @@ export default function App() {
 
       {toast && (
         <div
-          className="fixed bottom-5 right-5 z-50 rounded-xl px-3.5 py-2 text-[12.5px] font-medium"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-xl px-3.5 py-2 text-[12.5px] font-medium"
           style={{
             background: "var(--text-primary)",
             color: "var(--bg-editor)",
             boxShadow: "var(--shadow-pop)",
           }}
         >
-          {toast}
+          <span>{toast.message}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                const fn = toast.onAction!;
+                setToast(null);
+                fn();
+              }}
+              className="rounded-md px-2 py-0.5 text-[11.5px] font-semibold underline-offset-2 hover:underline"
+              style={{ color: "#f6b0ab" }}
+            >
+              {toast.actionLabel}
+            </button>
+          )}
         </div>
       )}
     </div>

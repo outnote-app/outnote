@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from "react";
-import { ArrowUpDown, Check, ChevronDown, ChevronRight, Pin, Search, X } from "lucide-react";
+import { ArrowUpDown, CalendarDays, Check, ChevronDown, ChevronRight, Pin, Search, X } from "lucide-react";
 import { buildNoteTree } from "../lib/api";
 import type { NoteSummary } from "../lib/types";
 
@@ -11,6 +11,7 @@ interface NoteListProps {
   activeNoteId: string | null;
   onSelectNote: (noteId: string) => void;
   onCreateNote: () => void;
+  onOpenDailyNote?: () => void;
   filterQuery: string;
   onFilterQueryChange: (q: string) => void;
   sortBy: "updated" | "title" | "created";
@@ -39,6 +40,7 @@ export const NoteList: React.FC<NoteListProps> = ({
   activeNoteId,
   onSelectNote,
   onCreateNote,
+  onOpenDailyNote,
   filterQuery,
   onFilterQueryChange,
   sortBy,
@@ -72,9 +74,20 @@ export const NoteList: React.FC<NoteListProps> = ({
         ? "var(--text-faint)"
         : null;
 
+    const totalTasks = n.tasksTotal ?? 0;
+    const doneTasks = n.tasksCompleted ?? 0;
+    const ringRadius = 4.5;
+    const ringCirc = 2 * Math.PI * ringRadius;
+    const ringDash = totalTasks > 0 ? (doneTasks / totalTasks) * ringCirc : 0;
+
     return (
       <button
         key={n.id}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer?.setData("application/x-outnote-note-id", n.id);
+          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+        }}
         onClick={() => onSelectNote(n.id)}
         className={`group relative w-full rounded-xl px-3 py-2.5 text-left transition-all ${
           active ? "" : "hover:bg-[var(--bg-hover)]"
@@ -134,10 +147,46 @@ export const NoteList: React.FC<NoteListProps> = ({
         )}
 
         <div
-          className="mt-1.5 text-[10.8px] tabular-nums"
+          className="mt-1.5 flex items-center justify-between text-[10.8px] tabular-nums"
           style={{ color: "var(--text-muted)" }}
         >
-          {formatRelativeTime(n.updatedAt)}
+          <span>{formatRelativeTime(n.updatedAt)}</span>
+          {totalTasks > 0 && (
+            <span
+              className="inline-flex items-center gap-1"
+              title={`${doneTasks} of ${totalTasks} tasks complete`}
+              style={{
+                color: doneTasks === totalTasks ? "var(--calc-result)" : "var(--text-muted)",
+              }}
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <circle
+                  cx="6"
+                  cy="6"
+                  r={ringRadius}
+                  fill="none"
+                  stroke="var(--border-strong)"
+                  strokeWidth="1.5"
+                />
+                {doneTasks > 0 && (
+                  <circle
+                    cx="6"
+                    cy="6"
+                    r={ringRadius}
+                    fill="none"
+                    stroke={doneTasks === totalTasks ? "var(--calc-result)" : "var(--accent)"}
+                    strokeWidth="1.5"
+                    strokeDasharray={`${ringDash} ${ringCirc}`}
+                    strokeLinecap="round"
+                    transform="rotate(-90 6 6)"
+                  />
+                )}
+              </svg>
+              <span>
+                {doneTasks}/{totalTasks}
+              </span>
+            </span>
+          )}
         </div>
       </button>
     );
@@ -164,6 +213,17 @@ export const NoteList: React.FC<NoteListProps> = ({
             {scopeTitle}
           </h2>
           <div className="flex items-center gap-0.5">
+            {onOpenDailyNote && (
+              <button
+                className="icon-btn"
+                style={{ width: 24, height: 24 }}
+                onClick={onOpenDailyNote}
+                title="Today's Daily Note (Ctrl+Shift+T)"
+                aria-label="Open Today's Daily Note"
+              >
+                <CalendarDays size={13} strokeWidth={1.75} />
+              </button>
+            )}
             <button
               className="icon-btn"
               style={{ width: 24, height: 24 }}

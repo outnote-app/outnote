@@ -27,6 +27,7 @@ import {
   Italic,
   Link2,
   List,
+  ListTree,
   Quote,
   Rows,
   Strikethrough,
@@ -36,10 +37,17 @@ import {
   Users,
   X,
 } from "lucide-react";
-import { api, openExternalUrl } from "../lib/api";
+import { api, countNoteTasksClient, openExternalUrl } from "../lib/api";
 import { fileToBase64, resolveAttachmentSrc } from "../lib/attachments";
 import { evaluateNoteLines, type CalcLineInput } from "../lib/calculator";
 import { Callout } from "../lib/calloutExtension";
+import {
+  extractEditorHeadings,
+  HeadingFold,
+  resetHeadingFolds,
+  toggleHeadingFold,
+  unfoldHeading,
+} from "../lib/headingFoldExtension";
 import {
   looksLikeMarkdown,
   OutNoteDetails,
@@ -68,6 +76,10 @@ import {
   type DetectedNoteTask,
 } from "../lib/noteTaskBridgeExtension";
 import { InNoteSearch, inNoteSearchKey } from "../lib/searchHighlight";
+import {
+  ParagraphSpotlight,
+  refreshSpotlightDecorations,
+} from "../lib/spotlightExtension";
 import { InlineTagHighlight } from "../lib/tagDecoration";
 import { parseTaskQuickAdd } from "../lib/taskQuickAdd";
 import { TodoistTaskLink } from "../lib/todoistLinkExtension";
@@ -91,6 +103,7 @@ import {
   TaskBridgePopover,
   type TaskBridgePopoverState,
 } from "./TaskBridgePopover";
+import { TocPopover } from "./TocPopover";
 
 const lowlight = createLowlight(all);
 
@@ -141,6 +154,11 @@ interface EditorPaneProps {
   onCreateTaskComment?: (taskId: string, content: string) => Promise<TaskComment | null>;
   onLinkTaskToNote?: (taskId: string, noteId: string | null) => Promise<void>;
   promoteTaskTriggerVersion?: number;
+  tocOpen?: boolean;
+  onToggleToc?: () => void;
+  isDailyNote?: boolean;
+  todayTasksCount?: number;
+  onPullTodayTasksIntoNote?: (noteId: string) => Promise<void>;
 }
 
 interface CalcRow {
@@ -356,6 +374,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onCreateTaskComment,
   onLinkTaskToNote,
   promoteTaskTriggerVersion = 0,
+  tocOpen = false,
+  onToggleToc,
+  isDailyNote = false,
+  todayTasksCount = 0,
+  onPullTodayTasksIntoNote,
 }) => {
   const [title, setTitle] = useState(note?.title ?? "");
   const [wordCount, setWordCount] = useState(0);
@@ -378,6 +401,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [showConflictDiff, setShowConflictDiff] = useState(false);
   const [bridgePopover, setBridgePopover] = useState<TaskBridgePopoverState | null>(null);
+  const [dismissedPullPromptNoteId, setDismissedPullPromptNoteId] = useState<string | null>(null);
 
   const [findTerm, setFindTerm] = useState("");
   const [findIndex, setFindIndex] = useState(0);
@@ -391,6 +415,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const workspaceRef = useRef<Workspace | null>(workspace);
   const typewriterRef = useRef(settings.typewriterMode);
   const showCalcRef = useRef(Boolean(settings.showCalculator));
+  const spotlightRef = useRef(Boolean(settings.paragraphSpotlight));
   const hasTaskAccountRef = useRef(hasTaskAccount);
   const todoistTasksRef = useRef(todoistTasks);
   const onLinkTaskToNoteRef = useRef(onLinkTaskToNote);
@@ -407,6 +432,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   workspaceRef.current = workspace;
   typewriterRef.current = settings.typewriterMode;
   showCalcRef.current = Boolean(settings.showCalculator);
+  spotlightRef.current = Boolean(settings.paragraphSpotlight);
   hasTaskAccountRef.current = hasTaskAccount;
   todoistTasksRef.current = todoistTasks;
   onLinkTaskToNoteRef.current = onLinkTaskToNote;
@@ -466,6 +492,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       TodoistTaskLink,
       NoteTaskBridge.configure({
         isEnabled: () => hasTaskAccountRef.current,
+      }),
+      HeadingFold,
+      ParagraphSpotlight.configure({
+        isEnabled: () => spotlightRef.current,
       }),
       OutNoteMathInline,
       OutNoteMathBlock,
@@ -555,6 +585,17 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         click(_view, event) {
           const target = event.target as HTMLElement | null;
           const ed = editorRef.current;
+
+          const foldEl = target?.closest(
+            ".outnote-heading-fold-btn[data-heading-pos], .outnote-heading-fold-badge[data-heading-pos]",
+          ) as HTMLElement | null;
+          if (foldEl && ed) {
+            event.preventDefault();
+            event.stopPropagation();
+            const hPos = Number(foldEl.getAttribute("data-heading-pos"));
+            if (Number.isFinite(hPos)) toggleHeadingFold(ed, hPos);
+            return true;
+          }
 
           const sendBtn = target?.closest(".outnote-task-send-btn[data-task-pos]") as HTMLElement | null;
           if (sendBtn && ed && hasTaskAccountRef.current) {
@@ -954,6 +995,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
   useEffect(() => {
     if (!editor) return;
+    editor.view.dom.classList.toggle("outnote-spotlight-on", Boolean(settings.paragraphSpotlight));
+    refreshSpotlightDecorations(editor);
+  }, [editor, settings.paragraphSpotlight]);
+
+  useEffect(() => {
+    if (!editor) return;
     if (!note) {
       loadedKeyRef.current = "";
       setTitle("");
@@ -973,6 +1020,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     setSlashState((s) => ({ ...s, open: false }));
     setMentionState((m) => ({ ...m, open: false }));
     setBacklinksOpen(false);
+    resetHeadingFolds(editor);
 
     suppressUpdateRef.current = true;
     editor.commands.setContent(note.contentMd, { contentType: "markdown" });
@@ -1671,6 +1719,39 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
 
               <EditorContent editor={editor} />
 
+              {isDailyNote &&
+                hasTaskAccount &&
+                todayTasksCount > 0 &&
+                onPullTodayTasksIntoNote &&
+                dismissedPullPromptNoteId !== note.id &&
+                !note.contentMd.includes("todoist://task/") &&
+                note.contentMd.trim().length === 0 && (
+                  <div
+                    className="mt-4 inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px]"
+                    style={{
+                      background: "var(--callout-tip-bg)",
+                      color: "var(--calc-result)",
+                      border: "1px solid var(--border-subtle)",
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void onPullTodayTasksIntoNote(note.id)}
+                      className="font-medium hover:underline"
+                    >
+                      Pull today&apos;s {todayTasksCount} task{todayTasksCount === 1 ? "" : "s"} ↓
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Dismiss pull tasks prompt"
+                      onClick={() => setDismissedPullPromptNoteId(note.id)}
+                      className="opacity-65 hover:opacity-100"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                )}
+
               {/* Whisper-quiet collapsible Backlinks footer (only when links exist) */}
               {backlinks.length > 0 && (
                 <section className="outnote-backlinks" aria-label="Backlinks">
@@ -1872,18 +1953,54 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         </div>
       </div>
 
-      {/* Optional quiet floating word-count pill */}
-      {settings.showWordCount && (
-        <div
-          className="pointer-events-none absolute bottom-3.5 right-5 rounded-full px-2.5 py-1 text-[11px] tabular-nums"
-          style={{
-            background: "var(--bg-chrome)",
-            color: "var(--text-muted)",
-            border: "1px solid var(--border-subtle)",
+      {/* Quiet floating Table of Contents + optional word-count pill */}
+      <div className="absolute bottom-3.5 right-5 flex items-center gap-1.5">
+        {settings.showWordCount && (
+          <div
+            className="pointer-events-none rounded-full px-2.5 py-1 text-[11px] tabular-nums"
+            style={{
+              background: "var(--bg-chrome)",
+              color: "var(--text-muted)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            {wordCount} words · {Math.max(1, Math.round(wordCount / 220))} min
+          </div>
+        )}
+        {onToggleToc && (
+          <button
+            type="button"
+            onClick={onToggleToc}
+            title="Table of Contents (Ctrl+Shift+O)"
+            aria-label="Table of Contents"
+            className="flex h-7 w-7 items-center justify-center rounded-full opacity-55 transition-opacity hover:opacity-100"
+            style={{
+              background: tocOpen ? "var(--bg-active)" : "var(--bg-chrome)",
+              color: tocOpen ? "var(--accent)" : "var(--text-muted)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            <ListTree size={13.5} />
+          </button>
+        )}
+      </div>
+
+      {tocOpen && onToggleToc && (
+        <TocPopover
+          open={tocOpen}
+          onClose={onToggleToc}
+          headings={extractEditorHeadings(editor)}
+          tasksCompleted={countNoteTasksClient(editor?.getMarkdown() ?? note.contentMd).completed}
+          tasksTotal={countNoteTasksClient(editor?.getMarkdown() ?? note.contentMd).total}
+          wordCount={wordCount}
+          onJumpToHeading={(pos) => {
+            if (!editor) return;
+            unfoldHeading(editor, pos);
+            editor.commands.focus(pos + 1, { scrollIntoView: false });
+            const dom = editor.view.nodeDOM(pos) as HTMLElement | null;
+            dom?.scrollIntoView?.({ behavior: "smooth", block: "start" });
           }}
-        >
-          {wordCount} words · {Math.max(1, Math.round(wordCount / 220))} min
-        </div>
+        />
       )}
 
       {note && (

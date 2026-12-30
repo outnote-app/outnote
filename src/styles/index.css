@@ -1081,6 +1081,81 @@ body,
   pointer-events: auto;
 }
 
+/* Completed linked Todoist pills soften gently */
+.outnote-editor li[data-checked="true"] .outnote-todoist-pill {
+  opacity: 0.52;
+  text-decoration: line-through;
+}
+
+/* Bear 2-style collapsible headings */
+.outnote-heading-fold-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: -20px;
+  margin-right: 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.outnote-heading-fold-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.outnote-editor h1:hover .outnote-heading-fold-btn,
+.outnote-editor h2:hover .outnote-heading-fold-btn,
+.outnote-editor h3:hover .outnote-heading-fold-btn,
+.outnote-editor .outnote-heading-folded .outnote-heading-fold-btn,
+.outnote-heading-fold-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.outnote-heading-fold-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  vertical-align: middle;
+  cursor: pointer;
+  user-select: none;
+}
+.outnote-heading-fold-badge:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.outnote-folded-block {
+  display: none !important;
+}
+
+/* Optional Bear Paragraph Spotlight focus dimming */
+.outnote-spotlight-on > * {
+  opacity: 0.42;
+  transition: opacity 160ms ease;
+}
+.outnote-spotlight-on > .outnote-spotlight-active,
+.outnote-spotlight-on > *:hover {
+  opacity: 1;
+}
+
 /* Preview zoom fallback in browser mode */
 :root {
   --preview-zoom: 1;

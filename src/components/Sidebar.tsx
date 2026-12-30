@@ -22,6 +22,12 @@ interface SidebarProps {
   scope: ActiveScope;
   onSelectScope: (scope: ActiveScope) => void;
   onCreateCollection: (workspaceId: string, name: string) => Promise<void>;
+  onDropNoteToCollection?: (
+    noteId: string,
+    workspaceId: string,
+    collectionId: string,
+  ) => Promise<void>;
+  onDropNoteToTag?: (noteId: string, tag: string) => Promise<void>;
   conflictCount: number;
   draftCount: number;
   pinnedCount: number;
@@ -36,6 +42,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   scope,
   onSelectScope,
   onCreateCollection,
+  onDropNoteToCollection,
+  onDropNoteToTag,
   conflictCount,
   draftCount,
   pinnedCount,
@@ -45,6 +53,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [expandedTags, setExpandedTags] = useState<Set<string>>(() => new Set());
   const [addingColWsId, setAddingColWsId] = useState<string | null>(null);
   const [newColName, setNewColName] = useState("");
+  const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
 
   const tagTree = useMemo(() => buildTagTree(tags), [tags]);
 
@@ -101,47 +110,115 @@ export const Sidebar: React.FC<SidebarProps> = ({
     onClick: () => void,
     count?: number,
     highlight = false,
-  ) => (
-    <button
-      key={key}
-      onClick={onClick}
-      className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.8px] transition-colors hover:bg-[var(--bg-hover)]"
-      style={{
-        background: active ? "var(--bg-active)" : undefined,
-        color: active ? "var(--accent)" : "var(--text-secondary)",
-        fontWeight: active ? 600 : 450,
-      }}
-    >
-      <span className="shrink-0 opacity-75">{icon}</span>
-      <span className="flex-1 truncate">{label}</span>
-      {count !== undefined && count > 0 && (
-        <span
-          className="text-[11px] tabular-nums"
-          style={{
-            color: highlight ? "var(--accent)" : "var(--text-muted)",
-            fontWeight: highlight ? 600 : 400,
-          }}
-        >
-          {count}
-        </span>
-      )}
-    </button>
-  );
+    onNoteDrop?: (noteId: string) => void,
+  ) => {
+    const isDropTarget = dropTargetKey === key;
+    return (
+      <button
+        key={key}
+        onClick={onClick}
+        onDragOver={
+          onNoteDrop
+            ? (e) => {
+                if (!Array.from(e.dataTransfer?.types ?? []).includes("application/x-outnote-note-id")) {
+                  return;
+                }
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+                if (dropTargetKey !== key) setDropTargetKey(key);
+              }
+            : undefined
+        }
+        onDragLeave={
+          onNoteDrop
+            ? () => {
+                setDropTargetKey((prev) => (prev === key ? null : prev));
+              }
+            : undefined
+        }
+        onDrop={
+          onNoteDrop
+            ? (e) => {
+                const nid = e.dataTransfer?.getData("application/x-outnote-note-id");
+                setDropTargetKey(null);
+                if (!nid) return;
+                e.preventDefault();
+                onNoteDrop(nid);
+              }
+            : undefined
+        }
+        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.8px] transition-colors hover:bg-[var(--bg-hover)]"
+        style={{
+          background: active || isDropTarget ? "var(--bg-active)" : undefined,
+          color: active || isDropTarget ? "var(--accent)" : "var(--text-secondary)",
+          fontWeight: active ? 600 : 450,
+          boxShadow: isDropTarget ? "0 0 0 1.5px var(--accent)" : undefined,
+        }}
+      >
+        <span className="shrink-0 opacity-75">{icon}</span>
+        <span className="flex-1 truncate">{label}</span>
+        {count !== undefined && count > 0 && (
+          <span
+            className="text-[11px] tabular-nums"
+            style={{
+              color: highlight ? "var(--accent)" : "var(--text-muted)",
+              fontWeight: highlight ? 600 : 400,
+            }}
+          >
+            {count}
+          </span>
+        )}
+      </button>
+    );
+  };
 
   const renderTagNode = (node: TagTreeNode, depth = 0) => {
     const isActive = scope.kind === "tag" && scope.tag === node.fullTag;
     const hasChildren = node.children.length > 0;
     const isExpanded = expandedTags.has(node.fullTag);
+    const dropKey = `tag:${node.fullTag}`;
+    const isDropTarget = dropTargetKey === dropKey;
     return (
       <div key={node.fullTag}>
         <button
           onClick={() => onSelectScope({ kind: "tag", tag: node.fullTag })}
+          onDragOver={
+            onDropNoteToTag
+              ? (e) => {
+                  if (!Array.from(e.dataTransfer?.types ?? []).includes("application/x-outnote-note-id")) {
+                    return;
+                  }
+                  e.preventDefault();
+                  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+                  if (dropTargetKey !== dropKey) setDropTargetKey(dropKey);
+                }
+              : undefined
+          }
+          onDragLeave={
+            onDropNoteToTag
+              ? () => {
+                  setDropTargetKey((prev) => (prev === dropKey ? null : prev));
+                }
+              : undefined
+          }
+          onDrop={
+            onDropNoteToTag
+              ? (e) => {
+                  const nid = e.dataTransfer?.getData("application/x-outnote-note-id");
+                  setDropTargetKey(null);
+                  if (!nid) return;
+                  e.preventDefault();
+                  void onDropNoteToTag(nid, node.fullTag);
+                }
+              : undefined
+          }
           className="flex w-full items-center gap-1.5 rounded-lg py-1 pr-2 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
           style={{
             paddingLeft: `${10 + depth * 12}px`,
-            background: isActive ? "var(--bg-active)" : undefined,
-            color: isActive ? "var(--accent)" : "var(--text-secondary)",
+            background: isActive || isDropTarget ? "var(--bg-active)" : undefined,
+            color: isActive || isDropTarget ? "var(--accent)" : "var(--text-secondary)",
             fontWeight: isActive ? 600 : 450,
+            boxShadow: isDropTarget ? "0 0 0 1.5px var(--accent)" : undefined,
           }}
         >
           {hasChildren ? (
@@ -284,6 +361,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             workspaceId: ws.id,
                             collectionId: col.id,
                           }),
+                        undefined,
+                        false,
+                        onDropNoteToCollection
+                          ? (nid) => void onDropNoteToCollection(nid, ws.id, col.id)
+                          : undefined,
                       ),
                     )}
                     {addingColWsId === ws.id && (

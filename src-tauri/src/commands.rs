@@ -5,7 +5,7 @@ use outnote_core::{
     markdown::{
         attach_todoist_link_to_line, extract_note_tasks, extract_todoist_task_states,
         promote_bullet_to_task_at_line, replace_task_line_body, toggle_markdown_task_at_line,
-        update_linked_todoist_checkbox,
+        update_linked_todoist_checkbox, update_linked_todoist_pill_label,
     },
     AppSettings, ArchivedAndDeletedDocs, AuthMode, CachedAttachment, Collection, ConflictInfo,
     ConflictResolution, CreateTaskRequest, LocalFolderProvider, Note, NoteFilter, NoteSummary,
@@ -1635,8 +1635,41 @@ pub async fn update_task(
         .await
         .map_err(err_str)?;
     let db = state.db.lock().map_err(err_str)?;
-    db.upsert_task_item(&task.account_id, &updated, task.linked_note_id.as_deref())
-        .map_err(err_str)
+    let saved = db
+        .upsert_task_item(&task.account_id, &updated, task.linked_note_id.as_deref())
+        .map_err(err_str)?;
+    if let Some(note_id) = saved.linked_note_id.as_deref() {
+        if let Ok(note) = db.get_note(note_id) {
+            let project_name = saved
+                .project_id
+                .as_deref()
+                .and_then(|pid| db.get_task_project(pid).ok())
+                .map(|p| p.name)
+                .unwrap_or_else(|| "Todoist".into());
+            let due_hint = saved
+                .due_string
+                .as_deref()
+                .or_else(|| saved.due_date.as_deref().map(|d| &d[..d.len().min(10)]))
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let badge = if let Some(d) = due_hint {
+                let pretty = match d.to_ascii_lowercase().as_str() {
+                    "today" => "Today",
+                    "tomorrow" => "Tomorrow",
+                    _ => d,
+                };
+                format!("✓ {project_name} · {pretty}")
+            } else {
+                format!("✓ {project_name}")
+            };
+            let (new_md, changed) =
+                update_linked_todoist_pill_label(&note.content_md, &saved.remote_id, &badge);
+            if changed {
+                let _ = db.update_note_content(&note.id, &note.title, &new_md);
+            }
+        }
+    }
+    Ok(saved)
 }
 
 #[tauri::command]

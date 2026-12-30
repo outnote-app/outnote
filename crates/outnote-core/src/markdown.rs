@@ -617,6 +617,57 @@ pub fn replace_task_line_body(md: &str, line_index: usize, new_body: &str) -> St
     out
 }
 
+/// Counts Markdown checkboxes outside fenced code blocks as `(completed, total)`.
+pub fn count_note_tasks(md: &str) -> (usize, usize) {
+    let tasks = extract_note_tasks(md);
+    let total = tasks.len();
+    let completed = tasks.iter().filter(|t| t.checked).count();
+    (completed, total)
+}
+
+/// Rewrites `[old](todoist://task/<remote_id>)` → `[new_label](todoist://task/<remote_id>)`.
+/// Returns `(new_md, changed)`.
+pub fn update_linked_todoist_pill_label(
+    md: &str,
+    todoist_remote_id: &str,
+    new_label: &str,
+) -> (String, bool) {
+    let needle = format!("](todoist://task/{todoist_remote_id})");
+    if !md.contains(&needle) {
+        return (md.to_string(), false);
+    }
+    let safe_label = new_label.replace('[', "(").replace(']', ")");
+    let mut out = String::with_capacity(md.len());
+    let mut rest = md;
+    let mut changed = false;
+
+    while let Some(mid_idx) = rest.find(&needle) {
+        let prefix = &rest[..mid_idx];
+        if let Some(open_idx) = prefix.rfind('[') {
+            let old_label = &prefix[open_idx + 1..];
+            if !old_label.contains('\n') {
+                out.push_str(&prefix[..open_idx]);
+                out.push('[');
+                out.push_str(&safe_label);
+                out.push_str(&needle);
+                if old_label != safe_label {
+                    changed = true;
+                }
+                rest = &rest[mid_idx + needle.len()..];
+                continue;
+            }
+        }
+        out.push_str(&rest[..mid_idx + needle.len()]);
+        rest = &rest[mid_idx + needle.len()..];
+    }
+    out.push_str(rest);
+    if changed {
+        (out, true)
+    } else {
+        (md.to_string(), false)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -758,5 +809,13 @@ List item (#q4/launch) and #12345 numeric skip plus #café trailing/slash/ #ops/
         assert!(cleaned.starts_with("  - [ ] Call vendor\n"));
         let linked = attach_todoist_link_to_line(&cleaned, 0, "✓ Ops · Tomorrow", "td-5");
         assert!(linked.starts_with("  - [ ] Call vendor [✓ Ops · Tomorrow](todoist://task/td-5)\n"));
+
+        assert_eq!(count_note_tasks(&linked), (1, 2));
+        let (relabelled, changed) =
+            update_linked_todoist_pill_label(&linked, "td-5", "✓ Ops · Today");
+        assert!(changed);
+        assert!(relabelled.contains("[✓ Ops · Today](todoist://task/td-5)"));
+        let (_, unchanged) = update_linked_todoist_pill_label(&relabelled, "td-5", "✓ Ops · Today");
+        assert!(!unchanged);
     }
 }

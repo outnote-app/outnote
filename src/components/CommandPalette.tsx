@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowUpCircle,
   Calculator,
+  CalendarDays,
   CheckSquare,
   Command,
   Copy,
@@ -11,6 +12,7 @@ import {
   Hash,
   History,
   Keyboard,
+  List,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -18,6 +20,7 @@ import {
   Search,
   Share2,
   SquarePen,
+  Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
 import type { Collection, SearchHit, TaskItem, TaskProject, Workspace } from "../lib/types";
@@ -51,6 +54,9 @@ interface CommandPaletteProps {
   onQuickAddTask: () => void;
   onSelectTask: (taskId: string) => void;
   onSelectTaskProject: (projectId: string) => void;
+  onOpenDailyNote: () => void;
+  onToggleToc: () => void;
+  onOpenQuickCapture: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -82,6 +88,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onQuickAddTask,
   onSelectTask,
   onSelectTaskProject,
+  onOpenDailyNote,
+  onToggleToc,
+  onOpenQuickCapture,
 }) => {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -120,6 +129,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const quickActions = [
     { id: "new", label: "New Note", shortcut: "Ctrl+N", icon: <SquarePen size={14} />, run: onCreateNote },
+    { id: "daily", label: "Today's Daily Note", shortcut: "Ctrl+Shift+T", icon: <CalendarDays size={14} />, run: onOpenDailyNote },
+    { id: "capture", label: "Quick Capture", shortcut: "Ctrl+Alt+Space", icon: <Zap size={14} />, run: onOpenQuickCapture },
+    { id: "toc", label: "Table of Contents", shortcut: "Ctrl+Shift+O", icon: <List size={14} />, run: onToggleToc },
     ...(hasTaskAccount
       ? [
           { id: "tasks-mode", label: "Switch to Tasks", shortcut: "Ctrl+3", icon: <CheckSquare size={14} />, run: onSwitchToTasks },
