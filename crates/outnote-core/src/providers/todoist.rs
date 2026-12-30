@@ -217,7 +217,7 @@ impl TodoistProvider {
         }
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent("OutNote/1.7.3")
+            .user_agent("OutNote/1.7.4")
             .build()?;
         Ok(Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),

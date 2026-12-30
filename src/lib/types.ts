@@ -265,6 +265,8 @@ export interface AppSettings {
   taskFontSize?: number | null;
   taskDensity?: TaskDensityId;
   taskWidth?: EditorWidthId;
+  collapsedTaskFolders?: string[];
+  collapsedWorkspaces?: string[];
 }
 
 export interface PromoteTaskOptions {

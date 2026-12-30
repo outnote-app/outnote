@@ -451,6 +451,10 @@ pub struct AppSettings {
     pub task_density: String,
     #[serde(default = "default_width")]
     pub task_width: String,
+    #[serde(default)]
+    pub collapsed_task_folders: Vec<String>,
+    #[serde(default)]
+    pub collapsed_workspaces: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -706,6 +710,8 @@ impl Default for AppSettings {
             task_font_size: None,
             task_density: default_task_density(),
             task_width: default_width(),
+            collapsed_task_folders: Vec::new(),
+            collapsed_workspaces: Vec::new(),
         }
     }
 }

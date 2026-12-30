@@ -31,6 +31,8 @@ interface SidebarProps {
   ) => Promise<void>;
   onDropNoteToTag?: (noteId: string, tag: string) => Promise<void>;
   onRenameTag?: (oldTag: string, newTag: string) => Promise<void>;
+  collapsedWorkspaceIds?: string[];
+  onToggleWorkspaceCollapsed?: (workspaceId: string) => void;
   conflictCount: number;
   draftCount: number;
   pinnedCount: number;
@@ -48,12 +50,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDropNoteToCollection,
   onDropNoteToTag,
   onRenameTag,
+  collapsedWorkspaceIds,
+  onToggleWorkspaceCollapsed,
   conflictCount,
   draftCount,
   pinnedCount,
   totalCount,
 }) => {
-  const [collapsedWs, setCollapsedWs] = useState<Set<string>>(() => new Set());
+  const [localCollapsedWs, setLocalCollapsedWs] = useState<Set<string>>(() => new Set());
+  const collapsedWsSet = useMemo(
+    () => (onToggleWorkspaceCollapsed ? new Set(collapsedWorkspaceIds ?? []) : localCollapsedWs),
+    [onToggleWorkspaceCollapsed, collapsedWorkspaceIds, localCollapsedWs],
+  );
   const [expandedTags, setExpandedTags] = useState<Set<string>>(() => new Set());
   const [addingColWsId, setAddingColWsId] = useState<string | null>(null);
   const [newColName, setNewColName] = useState("");
@@ -85,7 +93,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }, [scope]);
 
   const toggleWs = (wsId: string) => {
-    setCollapsedWs((prev) => {
+    if (onToggleWorkspaceCollapsed) {
+      onToggleWorkspaceCollapsed(wsId);
+      return;
+    }
+    setLocalCollapsedWs((prev) => {
       const next = new Set(prev);
       if (next.has(wsId)) next.delete(wsId);
       else next.add(wsId);
@@ -393,7 +405,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="mt-5 space-y-4">
           {workspaces.map((ws) => {
             const wsCols = collections.filter((c) => c.workspaceId === ws.id);
-            const isCollapsed = collapsedWs.has(ws.id);
+            const isCollapsed = collapsedWsSet.has(ws.id);
             const showGroupHeader = workspaces.length > 1;
 
             return (
@@ -425,11 +437,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </button>
                   <button
                     onClick={() => {
-                      setCollapsedWs((prev) => {
-                        const next = new Set(prev);
-                        next.delete(ws.id);
-                        return next;
-                      });
+                      if (collapsedWsSet.has(ws.id)) {
+                        if (onToggleWorkspaceCollapsed) {
+                          onToggleWorkspaceCollapsed(ws.id);
+                        } else {
+                          setLocalCollapsedWs((prev) => {
+                            const next = new Set(prev);
+                            next.delete(ws.id);
+                            return next;
+                          });
+                        }
+                      }
                       setAddingColWsId(ws.id);
                       setNewColName("");
                     }}

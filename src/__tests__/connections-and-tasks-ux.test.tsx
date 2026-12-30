@@ -308,4 +308,38 @@ describe("OutNote v1.6.0 Connections redesign, Today personal filter, Tasks dens
     const notesSidebarAgain = await app.findByLabelText("Sidebar");
     expect(notesSidebarAgain.style.width).toBe("0px");
   });
+
+  it("persists collapsed Todoist sidebar folders across Notes/Tasks switching and app remount", async () => {
+    const first = render(<App />);
+    fireEvent.click(await first.findByLabelText("Toggle Tasks"));
+    const sidebar1 = await first.findByLabelText("Tasks Sidebar");
+    expect(within(sidebar1).getByRole("button", { name: /Auction Ops/ })).toBeTruthy();
+
+    // Collapse Operations folder
+    fireEvent.click(within(sidebar1).getByRole("button", { name: /^Operations/ }));
+    await waitFor(() => {
+      expect(within(sidebar1).queryByRole("button", { name: /Auction Ops/ })).toBeNull();
+    });
+
+    // Switch to Notes and back to Tasks — Operations stays collapsed
+    fireEvent.click(first.getByLabelText("Toggle Tasks"));
+    await first.findByLabelText("Sidebar");
+    fireEvent.click(first.getByLabelText("Toggle Tasks"));
+    const sidebar2 = await first.findByLabelText("Tasks Sidebar");
+    expect(within(sidebar2).queryByRole("button", { name: /Auction Ops/ })).toBeNull();
+
+    // Unmount and remount <App /> — Operations stays collapsed across restart
+    first.unmount();
+    const second = render(<App />);
+    const sidebar3 = await second.findByLabelText("Tasks Sidebar");
+    expect(within(sidebar3).queryByRole("button", { name: /Auction Ops/ })).toBeNull();
+
+    // Re-expand Operations and verify it persists open
+    fireEvent.click(within(sidebar3).getByRole("button", { name: /^Operations/ }));
+    await waitFor(async () => {
+      expect(within(sidebar3).getByRole("button", { name: /Auction Ops/ })).toBeTruthy();
+      const s = await api.getSettings();
+      expect(s.collapsedTaskFolders ?? []).toEqual([]);
+    });
+  });
 });

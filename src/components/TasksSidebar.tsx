@@ -38,6 +38,8 @@ interface TasksSidebarProps {
   onSelectScope: (scope: TaskScope) => void;
   onSync: () => void;
   onOpenIntegrations: () => void;
+  collapsedFolderIds?: string[];
+  onToggleFolder?: (folderId: string) => void;
 }
 
 function isSameScope(a: TaskScope, b: TaskScope): boolean {
@@ -61,8 +63,16 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
   onSelectScope,
   onSync,
   onOpenIntegrations,
+  collapsedFolderIds,
+  onToggleFolder,
 }) => {
-  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(() => new Set());
+  const [localCollapsedFolders, setLocalCollapsedFolders] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const collapsedSet = useMemo(
+    () => (onToggleFolder ? new Set(collapsedFolderIds ?? []) : localCollapsedFolders),
+    [onToggleFolder, collapsedFolderIds, localCollapsedFolders],
+  );
 
   const openByProject = useMemo(() => {
     const map = new Map<string, number>();
@@ -135,7 +145,11 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
     ).length;
 
   const toggleFolder = (fid: string) => {
-    setCollapsedFolders((prev) => {
+    if (onToggleFolder) {
+      onToggleFolder(fid);
+      return;
+    }
+    setLocalCollapsedFolders((prev) => {
       const next = new Set(prev);
       if (next.has(fid)) next.delete(fid);
       else next.add(fid);
@@ -322,7 +336,8 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
                 const fProjects = sortedProjects.filter(
                   (p) => p.folderId === f.remoteId || p.folderId === f.id,
                 );
-                const collapsed = collapsedFolders.has(f.id);
+                const collapsed =
+                  collapsedSet.has(f.id) || collapsedSet.has(f.remoteId);
                 const folderOpenCount = fProjects.reduce(
                   (acc, p) => acc + (openByProject.get(p.id) || 0),
                   0,

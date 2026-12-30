@@ -108,6 +108,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   noteTaskProjects: {},
   collectionTaskProjects: {},
   paragraphSpotlight: false,
+  collapsedTaskFolders: [],
+  collapsedWorkspaces: [],
 };
 
 const EMPTY_TASKS_DATA: TaskWorkspaceData = {
@@ -1565,6 +1567,28 @@ export default function App() {
     [persistSettings],
   );
 
+  const handleToggleTaskFolder = useCallback(
+    (folderId: string) => {
+      const curr = settingsRef.current.collapsedTaskFolders ?? [];
+      const next = curr.includes(folderId)
+        ? curr.filter((id) => id !== folderId)
+        : [...curr, folderId];
+      persistSettings({ ...settingsRef.current, collapsedTaskFolders: next });
+    },
+    [persistSettings],
+  );
+
+  const handleToggleWorkspaceCollapsed = useCallback(
+    (wsId: string) => {
+      const curr = settingsRef.current.collapsedWorkspaces ?? [];
+      const next = curr.includes(wsId)
+        ? curr.filter((id) => id !== wsId)
+        : [...curr, wsId];
+      persistSettings({ ...settingsRef.current, collapsedWorkspaces: next });
+    },
+    [persistSettings],
+  );
+
   const handleToggleTodayDrawer = useCallback(() => {
     if (!hasTaskAccount) return;
     setTodayDrawerOpen((prev) => {
@@ -2867,6 +2891,8 @@ export default function App() {
               onSelectScope={handleSelectTaskScope}
               onSync={() => void handleSyncTasks()}
               onOpenIntegrations={() => setWorkspacesOpen(true)}
+              collapsedFolderIds={settings.collapsedTaskFolders ?? []}
+              onToggleFolder={handleToggleTaskFolder}
             />
             <TaskSheet
               settings={settings}
@@ -2919,6 +2945,8 @@ export default function App() {
               onDropNoteToCollection={handleDropNoteToCollection}
               onDropNoteToTag={handleDropNoteToTag}
               onRenameTag={handleRenameTag}
+              collapsedWorkspaceIds={settings.collapsedWorkspaces ?? []}
+              onToggleWorkspaceCollapsed={handleToggleWorkspaceCollapsed}
               conflictCount={conflictCount}
               draftCount={draftCount}
               pinnedCount={pinnedCount}

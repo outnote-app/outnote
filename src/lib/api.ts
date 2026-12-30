@@ -660,6 +660,8 @@ Tagged #ops/releases #eng/docs.`,
     taskFontSize: null,
     taskDensity: "cozy",
     taskWidth: "comfortable",
+    collapsedTaskFolders: [],
+    collapsedWorkspaces: [],
   };
 
   const comments: OutlineComment[] = [

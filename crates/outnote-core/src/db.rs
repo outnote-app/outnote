@@ -3327,12 +3327,16 @@ mod tests {
         assert_eq!(reloaded.task_font_size, None);
         assert_eq!(reloaded.task_density, "cozy");
         assert_eq!(reloaded.task_width, "comfortable");
+        assert!(reloaded.collapsed_task_folders.is_empty());
+        assert!(reloaded.collapsed_workspaces.is_empty());
         let mut s2 = reloaded;
         s2.paragraph_spotlight = true;
         s2.show_tasks_sidebar = false;
         s2.task_font_size = Some(13);
         s2.task_density = "compact".into();
         s2.task_width = "wide".into();
+        s2.collapsed_task_folders = vec!["ta-1:f:f-ops".into()];
+        s2.collapsed_workspaces = vec!["ws-1".into()];
         db.save_settings(&s2).unwrap();
         let saved = db.get_settings().unwrap();
         assert!(saved.paragraph_spotlight);
@@ -3340,6 +3344,8 @@ mod tests {
         assert_eq!(saved.task_font_size, Some(13));
         assert_eq!(saved.task_density, "compact");
         assert_eq!(saved.task_width, "wide");
+        assert_eq!(saved.collapsed_task_folders, vec!["ta-1:f:f-ops"]);
+        assert_eq!(saved.collapsed_workspaces, vec!["ws-1"]);
 
         let with_tasks = db
             .create_note(
