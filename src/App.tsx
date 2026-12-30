@@ -18,6 +18,7 @@ import { TodayDrawer } from "./components/TodayDrawer";
 import {
   api,
   applyWebviewZoom,
+  buildStickyProjectDefault,
   isTauri,
   listenSsoReady,
   openExternalUrl,
@@ -44,6 +45,7 @@ import type {
   OutlineRevision,
   OutlineShare,
   OutlineTemplate,
+  PromoteTaskOptions,
   TagCount,
   TaskAccount,
   TaskScope,
@@ -54,6 +56,7 @@ import type {
   WorkspaceUser,
 } from "./lib/types";
 import { parseTaskQuickAdd } from "./lib/taskQuickAdd";
+import type { DetectedNoteTask } from "./lib/noteTaskBridgeExtension";
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "paper-light",
@@ -77,6 +80,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   lastAppMode: "notes",
   lastTaskScope: { kind: "today" },
   showTodayDrawer: false,
+  noteTaskProjects: {},
+  collectionTaskProjects: {},
 };
 
 const EMPTY_TASKS_DATA: TaskWorkspaceData = {
@@ -1614,30 +1619,234 @@ export default function App() {
     [refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
   );
 
+  const defaultTaskProjectId = useMemo(
+    () => buildStickyProjectDefault(settings, activeNote, tasksData.projects),
+    [settings, activeNote, tasksData.projects],
+  );
+
+  const recordStickyTaskProject = useCallback(
+    (noteId: string, collectionId: string | null, projectId: string | null) => {
+      if (!projectId) return;
+      const curr = settingsRef.current;
+      const nextNoteMap = { ...(curr.noteTaskProjects ?? {}), [noteId]: projectId };
+      const nextColMap = collectionId
+        ? { ...(curr.collectionTaskProjects ?? {}), [collectionId]: projectId }
+        : { ...(curr.collectionTaskProjects ?? {}) };
+      persistSettings({
+        ...curr,
+        noteTaskProjects: nextNoteMap,
+        collectionTaskProjects: nextColMap,
+      });
+    },
+    [persistSettings],
+  );
+
   const handlePromoteNoteTask = useCallback(
-    async (noteId: string, lineIndex: number) => {
+    async (
+      noteId: string,
+      lineIndex: number,
+      projectId?: string | null,
+      options?: PromoteTaskOptions,
+      freshMd?: string,
+    ) => {
       if (!hasTaskAccount) {
         setWorkspacesOpen(true);
         return;
       }
       try {
+        // Flush editor content first so lineIndex always matches persisted Markdown
+        if (freshMd !== undefined && activeNote?.id === noteId) {
+          if (localSaveTimerRef.current) {
+            window.clearTimeout(localSaveTimerRef.current);
+            localSaveTimerRef.current = null;
+          }
+          pendingSaveRef.current = null;
+          await api.updateNote(noteId, activeNote.title, freshMd);
+        } else {
+          await flushPendingSave();
+        }
+        const targetProjectId = projectId ?? defaultTaskProjectId;
         const [updatedNote, createdTask] = await api.promoteNoteTaskToTodoist(
           noteId,
           lineIndex,
-          null,
+          targetProjectId,
+          options,
         );
+        recordStickyTaskProject(noteId, updatedNote.collectionId, createdTask.projectId ?? targetProjectId);
         await refreshTasksData();
         await refreshData(scope, filterQuery, sortBy);
         if (activeNote?.id === updatedNote.id) {
           setActiveNote(updatedNote);
           setExternalReloadVersion((v) => v + 1);
         }
-        showToast(`Sent “${createdTask.title}” to Todoist`);
+        const projName = tasksData.projects.find((p) => p.id === (createdTask.projectId ?? targetProjectId))?.name;
+        showToast(projName ? `Sent to ${projName}` : `Sent “${createdTask.title}” to Todoist`);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not send to Todoist");
       }
     },
-    [hasTaskAccount, refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
+    [
+      hasTaskAccount,
+      activeNote?.id,
+      activeNote?.title,
+      flushPendingSave,
+      defaultTaskProjectId,
+      recordStickyTaskProject,
+      refreshTasksData,
+      refreshData,
+      scope,
+      filterQuery,
+      sortBy,
+      tasksData.projects,
+      showToast,
+    ],
+  );
+
+  const handleBatchPromoteNoteTasks = useCallback(
+    async (
+      noteId: string,
+      items: DetectedNoteTask[],
+      projectId: string | null,
+      dueString: string | null,
+      freshMd?: string,
+    ) => {
+      if (!hasTaskAccount || items.length === 0) return;
+      try {
+        if (freshMd !== undefined && activeNote?.id === noteId) {
+          if (localSaveTimerRef.current) {
+            window.clearTimeout(localSaveTimerRef.current);
+            localSaveTimerRef.current = null;
+          }
+          pendingSaveRef.current = null;
+          await api.updateNote(noteId, activeNote.title, freshMd);
+        } else {
+          await flushPendingSave();
+        }
+        const targetProjectId = projectId ?? defaultTaskProjectId;
+        let lastNote: Note | null = null;
+        for (const item of items) {
+          const parsed = parseTaskQuickAdd(item.text, tasksData.collaborators, tasksData.projects);
+          const mentioned = item.mentionedName
+            ? tasksData.collaborators.find((c) =>
+                c.name.toLowerCase().includes(item.mentionedName!.toLowerCase()),
+              )
+            : null;
+          const [updatedNote] = await api.promoteNoteTaskToTodoist(
+            noteId,
+            item.lineIndex,
+            parsed.project?.id ?? targetProjectId,
+            {
+              titleOverride: parsed.title || item.text,
+              dueString: dueString ?? parsed.dueString ?? undefined,
+              dueDate: dueString ? undefined : parsed.dueDate ?? undefined,
+              priority: parsed.priority,
+              assigneeRemoteId: parsed.assignee?.remoteId ?? mentioned?.remoteId ?? undefined,
+              labels: parsed.labels,
+            },
+          );
+          lastNote = updatedNote;
+        }
+        if (lastNote) {
+          recordStickyTaskProject(noteId, lastNote.collectionId, targetProjectId);
+          if (activeNote?.id === lastNote.id) {
+            setActiveNote(lastNote);
+            setExternalReloadVersion((v) => v + 1);
+          }
+        }
+        await refreshTasksData();
+        await refreshData(scope, filterQuery, sortBy);
+        const projName = tasksData.projects.find((p) => p.id === targetProjectId)?.name ?? "Todoist";
+        showToast(`Sent ${items.length} task${items.length === 1 ? "" : "s"} to ${projName}`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not send tasks to Todoist");
+      }
+    },
+    [
+      hasTaskAccount,
+      activeNote?.id,
+      activeNote?.title,
+      flushPendingSave,
+      defaultTaskProjectId,
+      tasksData.collaborators,
+      tasksData.projects,
+      recordStickyTaskProject,
+      refreshTasksData,
+      refreshData,
+      scope,
+      filterQuery,
+      sortBy,
+      showToast,
+    ],
+  );
+
+  const handleDropNoteTaskToToday = useCallback(
+    async (payload: { noteId: string; lineIndex: number; freshMd?: string }) => {
+      await handlePromoteNoteTask(
+        payload.noteId,
+        payload.lineIndex,
+        defaultTaskProjectId,
+        { dueString: "today" },
+        payload.freshMd,
+      );
+    },
+    [handlePromoteNoteTask, defaultTaskProjectId],
+  );
+
+  const handleLinkTaskToNote = useCallback(
+    async (taskId: string, noteId: string | null) => {
+      try {
+        await api.linkTaskToNote(taskId, noteId);
+        await refreshTasksData();
+        showToast(noteId ? "Linked to note" : "Note unlinked");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not update note link");
+      }
+    },
+    [refreshTasksData, showToast],
+  );
+
+  const handleCreateNoteForTask = useCallback(
+    async (taskId: string) => {
+      if (workspaces.length === 0) {
+        setWorkspacesOpen(true);
+        return;
+      }
+      const wsId = activeWorkspace?.id ?? workspaces[0].id;
+      const colId =
+        activeCollection?.workspaceId === wsId
+          ? activeCollection.id
+          : allCollections.find((c) => c.workspaceId === wsId)?.id ?? null;
+      try {
+        const [note] = await api.createNoteForTask(taskId, wsId, colId);
+        await refreshTasksData();
+        await refreshData(scope, filterQuery, sortBy);
+        setAppMode("notes");
+        setActiveNote(note);
+        setExternalReloadVersion((v) => v + 1);
+        persistSettings({
+          ...settingsRef.current,
+          lastAppMode: "notes",
+          lastNoteId: note.id,
+          lastWorkspaceId: note.workspaceId,
+        });
+        showToast("Created linked note");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not create note");
+      }
+    },
+    [
+      workspaces,
+      activeWorkspace?.id,
+      activeCollection,
+      allCollections,
+      refreshTasksData,
+      refreshData,
+      scope,
+      filterQuery,
+      sortBy,
+      persistSettings,
+      showToast,
+    ],
   );
 
   const handleOpenTodoistTaskByRemoteId = useCallback(
@@ -1959,6 +2168,9 @@ export default function App() {
               }}
               onToggleNoteTask={handleToggleNoteTask}
               onPromoteNoteTask={handlePromoteNoteTask}
+              notes={allNotesMeta}
+              onCreateNoteForTask={handleCreateNoteForTask}
+              onLinkTaskToNote={handleLinkTaskToNote}
             />
           </>
         ) : (
@@ -2014,8 +2226,22 @@ export default function App() {
               backlinks={backlinks}
               onNotify={showToast}
               hasTaskAccount={hasTaskAccount}
+              todoistTasks={tasksData.tasks}
+              todoistProjects={tasksData.projects}
+              todoistCollaborators={tasksData.collaborators}
+              defaultTaskProjectId={defaultTaskProjectId}
               onOpenTodoistTask={handleOpenTodoistTaskByRemoteId}
-              onPromoteTaskLine={(noteId, lineIndex) => void handlePromoteNoteTask(noteId, lineIndex)}
+              onPromoteTaskLine={handlePromoteNoteTask}
+              onBatchPromoteTaskLines={handleBatchPromoteNoteTasks}
+              onToggleTodoistTask={handleToggleTaskComplete}
+              onUpdateTodoistTask={handleUpdateTask}
+              onLoadTaskComments={(tid) => api.listTaskComments(tid)}
+              onCreateTaskComment={async (tid, content) => {
+                const c = await api.createTaskComment(tid, content);
+                await refreshTasksData();
+                return c;
+              }}
+              onLinkTaskToNote={handleLinkTaskToNote}
               promoteTaskTriggerVersion={promoteTaskTriggerVersion}
             />
             <TodayDrawer
@@ -2038,6 +2264,7 @@ export default function App() {
                   lastTaskScope: { kind: "today" },
                 });
               }}
+              onDropNoteTaskToToday={handleDropNoteTaskToToday}
             />
             <CommentsDrawer
               open={commentsOpen && Boolean(isOutlineWorkspace && activeNote)}

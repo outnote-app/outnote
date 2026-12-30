@@ -562,6 +562,61 @@ pub fn attach_todoist_link_to_line(
     out
 }
 
+/// Converts a plain bullet list line (`- item`, `* item`, `+ item`) into `- [ ] item`,
+/// preserving indentation and leaving existing task lines untouched.
+pub fn promote_bullet_to_task_at_line(md: &str, line_index: usize) -> String {
+    let eol = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    let trailing_newline = md.ends_with('\n');
+    let mut lines: Vec<String> = md.lines().map(|s| s.to_string()).collect();
+    if let Some(line) = lines.get_mut(line_index) {
+        if parse_task_line_prefix(line).is_none() {
+            let bytes = line.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+                i += 1;
+            }
+            if i + 2 <= bytes.len()
+                && matches!(bytes[i], b'-' | b'*' | b'+')
+                && bytes[i + 1] == b' '
+            {
+                let indent = &line[..i];
+                let rest = line[i + 2..].trim_start();
+                if !rest.is_empty() {
+                    *line = format!("{indent}- [ ] {rest}");
+                }
+            }
+        }
+    }
+    let mut out = lines.join(eol);
+    if trailing_newline && !out.is_empty() {
+        out.push_str(eol);
+    }
+    out
+}
+
+/// Replaces the text body of a Markdown task line while keeping its indentation and checkbox prefix.
+pub fn replace_task_line_body(md: &str, line_index: usize, new_body: &str) -> String {
+    let eol = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    let trailing_newline = md.ends_with('\n');
+    let mut lines: Vec<String> = md.lines().map(|s| s.to_string()).collect();
+    if let Some(line) = lines.get_mut(line_index) {
+        if let Some((_box_idx, _checked, rest_start)) = parse_task_line_prefix(line) {
+            let prefix = line[..rest_start].to_string();
+            let prefix_spaced = if prefix.ends_with(' ') {
+                prefix
+            } else {
+                format!("{prefix} ")
+            };
+            *line = format!("{prefix_spaced}{}", new_body.trim());
+        }
+    }
+    let mut out = lines.join(eol);
+    if trailing_newline && !out.is_empty() {
+        out.push_str(eol);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -689,5 +744,19 @@ List item (#q4/launch) and #12345 numeric skip plus #café trailing/slash/ #ops/
             states,
             vec![("t-42".to_string(), false), ("t-99".to_string(), true)]
         );
+    }
+
+    #[test]
+    fn promote_bullet_and_replace_task_body() {
+        let md = "  - Call vendor tomorrow p1 >>\n- [x] Done item\n";
+        let as_task = promote_bullet_to_task_at_line(md, 0);
+        assert!(as_task.starts_with("  - [ ] Call vendor tomorrow p1 >>\n"));
+        let already = promote_bullet_to_task_at_line(&as_task, 1);
+        assert!(already.contains("- [x] Done item"));
+
+        let cleaned = replace_task_line_body(&as_task, 0, "Call vendor");
+        assert!(cleaned.starts_with("  - [ ] Call vendor\n"));
+        let linked = attach_todoist_link_to_line(&cleaned, 0, "✓ Ops · Tomorrow", "td-5");
+        assert!(linked.starts_with("  - [ ] Call vendor [✓ Ops · Tomorrow](todoist://task/td-5)\n"));
     }
 }

@@ -62,6 +62,7 @@ const SECTIONS: Array<{
     items: [
       { keys: "[]  or  - [ ] ", desc: "Instant checkbox task" },
       { keys: "[x] ", desc: "Checked task item" },
+      { keys: ">> + Enter", desc: "Instant send task line to Todoist" },
       { keys: "==text==", desc: "Highlight inline" },
       { keys: "~~text~~", desc: "Strikethrough" },
       { keys: "^sup^  /  ~sub~", desc: "Superscript / subscript" },

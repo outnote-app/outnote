@@ -58,8 +58,18 @@ import {
   type MentionOption,
 } from "../lib/mentionItems";
 import { OutNoteCodeBlock } from "../lib/mermaidCodeBlock";
+import {
+  collectSelectedUnlinkedTasks,
+  collectUnlinkedTasksUnderHeading,
+  findActiveUnlinkedTaskLine,
+  findMarkdownLineForTaskPos,
+  NoteTaskBridge,
+  refreshNoteTaskBridgeDecorations,
+  type DetectedNoteTask,
+} from "../lib/noteTaskBridgeExtension";
 import { InNoteSearch, inNoteSearchKey } from "../lib/searchHighlight";
 import { InlineTagHighlight } from "../lib/tagDecoration";
+import { parseTaskQuickAdd } from "../lib/taskQuickAdd";
 import { TodoistTaskLink } from "../lib/todoistLinkExtension";
 import type {
   AppSettings,
@@ -67,10 +77,20 @@ import type {
   ConflictResolution,
   Note,
   NoteSummary,
+  PromoteTaskOptions,
+  TaskCollaborator,
+  TaskComment,
+  TaskItem,
+  TaskProject,
+  UpdateTaskPatch,
   Workspace,
   WorkspaceGroup,
   WorkspaceUser,
 } from "../lib/types";
+import {
+  TaskBridgePopover,
+  type TaskBridgePopoverState,
+} from "./TaskBridgePopover";
 
 const lowlight = createLowlight(all);
 
@@ -96,8 +116,30 @@ interface EditorPaneProps {
   backlinks: NoteSummary[];
   onNotify?: (msg: string) => void;
   hasTaskAccount?: boolean;
+  todoistTasks?: TaskItem[];
+  todoistProjects?: TaskProject[];
+  todoistCollaborators?: TaskCollaborator[];
+  defaultTaskProjectId?: string | null;
   onOpenTodoistTask?: (remoteId: string) => void;
-  onPromoteTaskLine?: (noteId: string, lineIndex: number) => void;
+  onPromoteTaskLine?: (
+    noteId: string,
+    lineIndex: number,
+    projectId: string | null,
+    options?: PromoteTaskOptions,
+    freshMd?: string,
+  ) => Promise<void>;
+  onBatchPromoteTaskLines?: (
+    noteId: string,
+    items: DetectedNoteTask[],
+    projectId: string | null,
+    dueString: string | null,
+    freshMd?: string,
+  ) => Promise<void>;
+  onToggleTodoistTask?: (taskId: string, completed: boolean) => Promise<void>;
+  onUpdateTodoistTask?: (taskId: string, patch: UpdateTaskPatch) => Promise<void>;
+  onLoadTaskComments?: (taskId: string) => Promise<TaskComment[]>;
+  onCreateTaskComment?: (taskId: string, content: string) => Promise<TaskComment | null>;
+  onLinkTaskToNote?: (taskId: string, noteId: string | null) => Promise<void>;
   promoteTaskTriggerVersion?: number;
 }
 
@@ -301,8 +343,18 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   backlinks,
   onNotify,
   hasTaskAccount = false,
+  todoistTasks = [],
+  todoistProjects = [],
+  todoistCollaborators = [],
+  defaultTaskProjectId = null,
   onOpenTodoistTask,
   onPromoteTaskLine,
+  onBatchPromoteTaskLines,
+  onToggleTodoistTask,
+  onUpdateTodoistTask,
+  onLoadTaskComments,
+  onCreateTaskComment,
+  onLinkTaskToNote,
   promoteTaskTriggerVersion = 0,
 }) => {
   const [title, setTitle] = useState(note?.title ?? "");
@@ -325,6 +377,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const [mentionIndex, setMentionIndex] = useState(0);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [showConflictDiff, setShowConflictDiff] = useState(false);
+  const [bridgePopover, setBridgePopover] = useState<TaskBridgePopoverState | null>(null);
 
   const [findTerm, setFindTerm] = useState("");
   const [findIndex, setFindIndex] = useState(0);
@@ -338,6 +391,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const workspaceRef = useRef<Workspace | null>(workspace);
   const typewriterRef = useRef(settings.typewriterMode);
   const showCalcRef = useRef(Boolean(settings.showCalculator));
+  const hasTaskAccountRef = useRef(hasTaskAccount);
+  const todoistTasksRef = useRef(todoistTasks);
+  const onLinkTaskToNoteRef = useRef(onLinkTaskToNote);
+  const onSaveContentRef = useRef(onSaveContent);
+  const onNotifyRef = useRef(onNotify);
   const suppressUpdateRef = useRef(false);
   const loadedKeyRef = useRef<string>("");
   const handleSetLinkRef = useRef<() => void>(() => {});
@@ -349,6 +407,11 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   workspaceRef.current = workspace;
   typewriterRef.current = settings.typewriterMode;
   showCalcRef.current = Boolean(settings.showCalculator);
+  hasTaskAccountRef.current = hasTaskAccount;
+  todoistTasksRef.current = todoistTasks;
+  onLinkTaskToNoteRef.current = onLinkTaskToNote;
+  onSaveContentRef.current = onSaveContent;
+  onNotifyRef.current = onNotify;
 
   const hydrateImages = async (container: HTMLElement | null) => {
     const ws = workspaceRef.current;
@@ -401,6 +464,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       Callout,
       OutlineMention,
       TodoistTaskLink,
+      NoteTaskBridge.configure({
+        isEnabled: () => hasTaskAccountRef.current,
+      }),
       OutNoteMathInline,
       OutNoteMathBlock,
       OutNoteHighlight,
@@ -436,15 +502,6 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       },
       handleClick(_view, _pos, event) {
         const target = event.target as HTMLElement | null;
-        const tdEl = target?.closest(".outnote-todoist-pill[data-todoist-task-id]") as HTMLElement | null;
-        if (tdEl) {
-          const remoteId = tdEl.getAttribute("data-todoist-task-id") || "";
-          if (remoteId && onOpenTodoistTask) {
-            event.preventDefault();
-            onOpenTodoistTask(remoteId);
-            return true;
-          }
-        }
         const mentionEl = target?.closest(".outnote-mention[data-mention-type]") as HTMLElement | null;
         if (mentionEl) {
           const mType = mentionEl.getAttribute("data-mention-type");
@@ -493,6 +550,138 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           }
         }
         return false;
+      },
+      handleDOMEvents: {
+        click(_view, event) {
+          const target = event.target as HTMLElement | null;
+          const ed = editorRef.current;
+
+          const sendBtn = target?.closest(".outnote-task-send-btn[data-task-pos]") as HTMLElement | null;
+          if (sendBtn && ed && hasTaskAccountRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            const taskPos = Number(sendBtn.getAttribute("data-task-pos"));
+            const detected = Number.isFinite(taskPos)
+              ? findMarkdownLineForTaskPos(ed, taskPos)
+              : null;
+            if (detected) {
+              const rect = sendBtn.getBoundingClientRect();
+              setBridgePopover({
+                mode: "send",
+                top: rect.bottom + 6,
+                left: rect.left - 240,
+                task: detected,
+              });
+              return true;
+            }
+          }
+
+          const sectionBtn = target?.closest(".outnote-section-send-btn[data-heading-pos]") as HTMLElement | null;
+          if (sectionBtn && ed && hasTaskAccountRef.current) {
+            event.preventDefault();
+            event.stopPropagation();
+            const headingPos = Number(sectionBtn.getAttribute("data-heading-pos"));
+            const items = Number.isFinite(headingPos)
+              ? collectUnlinkedTasksUnderHeading(ed, headingPos)
+              : [];
+            if (items.length > 0) {
+              const rect = sectionBtn.getBoundingClientRect();
+              setBridgePopover({
+                mode: "batch",
+                top: rect.bottom + 6,
+                left: rect.left,
+                tasks: items,
+              });
+              return true;
+            }
+          }
+
+          const tdEl = target?.closest(".outnote-todoist-pill[data-todoist-task-id]") as HTMLElement | null;
+          if (tdEl) {
+            const remoteId = tdEl.getAttribute("data-todoist-task-id") || "";
+            if (remoteId) {
+              event.preventDefault();
+              event.stopPropagation();
+              const matched = todoistTasksRef.current.find((t) => t.remoteId === remoteId);
+              if (matched) {
+                const rect = tdEl.getBoundingClientRect();
+                setBridgePopover({
+                  mode: "peek",
+                  top: rect.bottom + 6,
+                  left: rect.left,
+                  taskId: matched.id,
+                });
+                return true;
+              }
+              if (onOpenTodoistTask) {
+                onOpenTodoistTask(remoteId);
+                return true;
+              }
+            }
+          }
+          return false;
+        },
+        dragstart(_view, event) {
+          const target = event.target as HTMLElement | null;
+          const handle = target?.closest(".outnote-task-drag-handle[data-task-pos]") as HTMLElement | null;
+          const ed = editorRef.current;
+          const currNote = noteRef.current;
+          if (!handle || !ed || !currNote || !event.dataTransfer) return false;
+          const taskPos = Number(handle.getAttribute("data-task-pos"));
+          const detected = Number.isFinite(taskPos)
+            ? findMarkdownLineForTaskPos(ed, taskPos)
+            : null;
+          if (!detected) return false;
+          event.dataTransfer.effectAllowed = "copyMove";
+          event.dataTransfer.setData(
+            "application/x-outnote-note-task",
+            JSON.stringify({
+              noteId: currNote.id,
+              lineIndex: detected.lineIndex,
+              text: detected.text,
+              freshMd: ed.getMarkdown(),
+            }),
+          );
+          return true;
+        },
+        dragover(_view, event) {
+          const types = Array.from(event.dataTransfer?.types ?? []);
+          if (!types.includes("application/x-outnote-todoist-task")) return false;
+          event.preventDefault();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+          return true;
+        },
+        drop(view, event) {
+          const raw = event.dataTransfer?.getData("application/x-outnote-todoist-task");
+          const ed = editorRef.current;
+          const currNote = noteRef.current;
+          if (!raw || !ed || !currNote) return false;
+          event.preventDefault();
+          try {
+            const payload = JSON.parse(raw) as {
+              taskId: string;
+              remoteId: string;
+              title: string;
+              projectName?: string;
+              dueLabel?: string;
+            };
+            const badge = payload.dueLabel
+              ? `✓ ${payload.projectName || "Todoist"} · ${payload.dueLabel}`
+              : `✓ ${payload.projectName || "Todoist"}`;
+            const mdLine = `- [ ] ${payload.title} [${badge}](todoist://task/${payload.remoteId})`;
+            const dropPos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+            const insertAt = dropPos ?? view.state.doc.content.size;
+            ed.chain().focus().insertContentAt(insertAt, mdLine, { contentType: "markdown" }).run();
+            onSaveContentRef.current(currNote.id, titleRef.current, ed.getMarkdown());
+            if (payload.taskId && onLinkTaskToNoteRef.current) {
+              void onLinkTaskToNoteRef.current(payload.taskId, currNote.id);
+            }
+            onNotifyRef.current?.(`Embedded “${payload.title}”`);
+          } catch {
+            // Ignore malformed drag payload
+          }
+          return true;
+        },
       },
       handlePaste(view, event) {
         const items = Array.from(event.clipboardData?.items ?? []);
@@ -760,6 +949,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   }, [editor, settings.spellcheck]);
 
   useEffect(() => {
+    refreshNoteTaskBridgeDecorations(editor);
+  }, [editor, hasTaskAccount, externalReloadVersion]);
+
+  useEffect(() => {
     if (!editor) return;
     if (!note) {
       loadedKeyRef.current = "";
@@ -850,10 +1043,27 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   };
 
   useEffect(() => {
-    if (!promoteTaskTriggerVersion || !hasTaskAccount || !note || !onPromoteTaskLine) return;
-    const idx = findActiveTaskLineIndex();
-    if (idx !== null) {
-      onPromoteTaskLine(note.id, idx);
+    if (!promoteTaskTriggerVersion || !hasTaskAccount || !note || !editor) return;
+    const selected = collectSelectedUnlinkedTasks(editor);
+    const { from } = editor.state.selection;
+    const coords = editor.view.coordsAtPos(from);
+    if (selected.length >= 2) {
+      setBridgePopover({
+        mode: "batch",
+        top: coords.bottom + 8,
+        left: coords.left,
+        tasks: selected,
+      });
+      return;
+    }
+    const active = findActiveUnlinkedTaskLine(editor);
+    if (active) {
+      setBridgePopover({
+        mode: "send",
+        top: coords.bottom + 8,
+        left: coords.left,
+        task: active,
+      });
     } else {
       onNotify?.("Put your cursor inside an unlinked checklist line first");
     }
@@ -946,6 +1156,49 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       e.preventDefault();
       setMentionState((m) => ({ ...m, open: false }));
       return;
+    }
+
+    if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && hasTaskAccount && note && editor && onPromoteTaskLine) {
+      const { $from } = editor.state.selection;
+      const inTask = (() => {
+        for (let d = $from.depth; d > 0; d--) {
+          if ($from.node(d).type.name === "taskItem") return true;
+        }
+        return false;
+      })();
+      if (inTask) {
+        const lineText = $from.parent.textContent.trim();
+        if (/\s>>$/.test(lineText) && lineText.replace(/\s*>>$/, "").trim().length > 0) {
+          const active = findActiveUnlinkedTaskLine(editor);
+          if (active) {
+            e.preventDefault();
+            const cleanedRaw = active.text.replace(/\s*>>$/, "").trim();
+            const parsed = parseTaskQuickAdd(cleanedRaw, todoistCollaborators, todoistProjects);
+            const mentioned = active.mentionedName
+              ? todoistCollaborators.find((c) =>
+                  c.name.toLowerCase().includes(active.mentionedName!.toLowerCase()),
+                )
+              : null;
+            const chosenProject = parsed.project?.id ?? defaultTaskProjectId;
+            const opts: PromoteTaskOptions = {
+              titleOverride: parsed.title || cleanedRaw,
+              dueString: parsed.dueString ?? undefined,
+              dueDate: parsed.dueDate ?? undefined,
+              priority: parsed.priority,
+              assigneeRemoteId: parsed.assignee?.remoteId ?? mentioned?.remoteId ?? undefined,
+              labels: parsed.labels,
+            };
+            void onPromoteTaskLine(
+              note.id,
+              active.lineIndex,
+              chosenProject,
+              opts,
+              editor.getMarkdown(),
+            );
+            return;
+          }
+        }
+      }
     }
 
     if (!slashState.open || filteredSlash.length === 0) return;
@@ -1362,22 +1615,57 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                   {hasTaskAccount &&
                     note &&
                     onPromoteTaskLine &&
-                    editor.isActive("taskItem") &&
-                    findActiveTaskLineIndex() !== null && (
-                      <button
-                        type="button"
-                        title="Send task line to Todoist (Ctrl+Shift+L)"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          const idx = findActiveTaskLineIndex();
-                          if (idx !== null) onPromoteTaskLine(note.id, idx);
-                        }}
-                        className="ml-0.5 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-[var(--bg-active)]"
-                        style={{ color: "var(--calc-result)" }}
-                      >
-                        → Todoist
-                      </button>
-                    )}
+                    (() => {
+                      const multi = collectSelectedUnlinkedTasks(editor);
+                      if (multi.length >= 2 && onBatchPromoteTaskLines) {
+                        return (
+                          <button
+                            type="button"
+                            title="Send selected items to Todoist"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              const coords = editor.view.coordsAtPos(editor.state.selection.to);
+                              setBridgePopover({
+                                mode: "batch",
+                                top: coords.bottom + 8,
+                                left: coords.left,
+                                tasks: multi,
+                              });
+                            }}
+                            className="ml-0.5 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-[var(--bg-active)]"
+                            style={{ color: "var(--calc-result)" }}
+                          >
+                            → {multi.length} to Todoist
+                          </button>
+                        );
+                      }
+                      if (editor.isActive("taskItem") && findActiveTaskLineIndex() !== null) {
+                        return (
+                          <button
+                            type="button"
+                            title="Send task line to Todoist (Ctrl+Shift+L)"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              const active = findActiveUnlinkedTaskLine(editor);
+                              if (active) {
+                                const coords = editor.view.coordsAtPos(editor.state.selection.to);
+                                setBridgePopover({
+                                  mode: "send",
+                                  top: coords.bottom + 8,
+                                  left: coords.left,
+                                  task: active,
+                                });
+                              }
+                            }}
+                            className="ml-0.5 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-[var(--bg-active)]"
+                            style={{ color: "var(--calc-result)" }}
+                          >
+                            → Todoist
+                          </button>
+                        );
+                      }
+                      return null;
+                    })()}
                 </BubbleMenu>
               )}
 
@@ -1596,6 +1884,40 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         >
           {wordCount} words · {Math.max(1, Math.round(wordCount / 220))} min
         </div>
+      )}
+
+      {note && (
+        <TaskBridgePopover
+          state={bridgePopover}
+          onClose={() => setBridgePopover(null)}
+          projects={todoistProjects}
+          collaborators={todoistCollaborators}
+          tasks={todoistTasks}
+          defaultProjectId={defaultTaskProjectId}
+          onSendSingle={async (lineIndex, projectId, opts) => {
+            if (!onPromoteTaskLine || !editor) return;
+            await onPromoteTaskLine(note.id, lineIndex, projectId, opts, editor.getMarkdown());
+          }}
+          onSendBatch={async (items, projectId, dueString) => {
+            if (!onBatchPromoteTaskLines || !editor) return;
+            await onBatchPromoteTaskLines(note.id, items, projectId, dueString, editor.getMarkdown());
+          }}
+          onToggleComplete={async (taskId, completed) => {
+            if (!onToggleTodoistTask) return;
+            await onToggleTodoistTask(taskId, completed);
+          }}
+          onUpdateTask={async (taskId, patch) => {
+            if (!onUpdateTodoistTask) return;
+            await onUpdateTodoistTask(taskId, patch);
+          }}
+          onLoadComments={async (taskId) =>
+            onLoadTaskComments ? onLoadTaskComments(taskId) : []
+          }
+          onCreateComment={async (taskId, content) =>
+            onCreateTaskComment ? onCreateTaskComment(taskId, content) : null
+          }
+          onOpenInTasks={(remoteId) => onOpenTodoistTask?.(remoteId)}
+        />
       )}
     </main>
   );

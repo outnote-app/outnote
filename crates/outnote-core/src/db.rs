@@ -1948,6 +1948,15 @@ impl Database {
         self.get_task_item(task_id)
     }
 
+    pub fn set_task_linked_note(&self, task_id: &str, note_id: Option<&str>) -> Result<TaskItem> {
+        let now = Utc::now().to_rfc3339();
+        self.conn()?.execute(
+            "UPDATE task_items SET linked_note_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![note_id, now, task_id],
+        )?;
+        self.get_task_item(task_id)
+    }
+
     pub fn delete_task_item(&self, task_id: &str) -> Result<()> {
         let conn = self.conn()?;
         conn.execute(
@@ -3037,5 +3046,77 @@ mod tests {
             .unwrap()
             .content_md
             .contains("- [x] Rotate API key"));
+    }
+
+    #[test]
+    fn set_task_linked_note_and_sticky_project_settings_round_trip() {
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Personal",
+                WorkspaceKind::LocalFolder,
+                None,
+                Some("/tmp"),
+                AuthMode::None,
+            )
+            .unwrap();
+        let note = db
+            .create_note(&ws.id, None, None, "Plan", "Details", false)
+            .unwrap();
+        let acc = db
+            .upsert_task_account("todoist", "Todoist", Some("u-1"), Some("Alex"), None)
+            .unwrap();
+        let task = db
+            .upsert_task_item(
+                &acc.id,
+                &RemoteTaskItem {
+                    remote_id: "t-link".into(),
+                    project_remote_id: None,
+                    section_remote_id: None,
+                    parent_remote_id: None,
+                    title: "Draft plan".into(),
+                    description_md: "".into(),
+                    due_date: None,
+                    due_string: None,
+                    is_recurring: false,
+                    deadline: None,
+                    priority: 4,
+                    assignee_remote_id: None,
+                    labels: vec![],
+                    comment_count: 0,
+                    completed: false,
+                    remote_url: None,
+                    sort_order: 0,
+                    created_at: None,
+                },
+                None,
+            )
+            .unwrap();
+        assert!(task.linked_note_id.is_none());
+        let linked = db.set_task_linked_note(&task.id, Some(&note.id)).unwrap();
+        assert_eq!(linked.linked_note_id.as_deref(), Some(note.id.as_str()));
+        let unlinked = db.set_task_linked_note(&task.id, None).unwrap();
+        assert!(unlinked.linked_note_id.is_none());
+
+        let mut s = db.get_settings().unwrap();
+        s.note_task_projects.insert(note.id.clone(), "tp-1".into());
+        s.collection_task_projects
+            .insert("col-1".into(), "tp-2".into());
+        db.save_settings(&s).unwrap();
+        let reloaded = db.get_settings().unwrap();
+        assert_eq!(
+            reloaded
+                .note_task_projects
+                .get(&note.id)
+                .map(String::as_str),
+            Some("tp-1")
+        );
+        assert_eq!(
+            reloaded
+                .collection_task_projects
+                .get("col-1")
+                .map(String::as_str),
+            Some("tp-2")
+        );
     }
 }

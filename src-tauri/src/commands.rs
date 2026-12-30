@@ -4,15 +4,16 @@ use chrono::Utc;
 use outnote_core::{
     markdown::{
         attach_todoist_link_to_line, extract_note_tasks, extract_todoist_task_states,
-        toggle_markdown_task_at_line, update_linked_todoist_checkbox,
+        promote_bullet_to_task_at_line, replace_task_line_body, toggle_markdown_task_at_line,
+        update_linked_todoist_checkbox,
     },
     AppSettings, ArchivedAndDeletedDocs, AuthMode, CachedAttachment, Collection, ConflictInfo,
     ConflictResolution, CreateTaskRequest, LocalFolderProvider, Note, NoteFilter, NoteSummary,
     OutlineCollaborator, OutlineComment, OutlineNotificationsPage, OutlineProvider,
-    OutlineRevision, OutlineShare, OutlineTemplate, SearchHit, SyncEngine, SyncResult, TagCount,
-    TaskAccount, TaskComment, TaskItem, TaskProvider, TaskSyncResult, TaskWorkspaceData,
-    TodoistProvider, UpdateTaskRequest, Workspace, WorkspaceGroup, WorkspaceKind,
-    WorkspaceProvider, WorkspaceUser,
+    OutlineRevision, OutlineShare, OutlineTemplate, PromoteTaskOptions, SearchHit, SyncEngine,
+    SyncResult, TagCount, TaskAccount, TaskComment, TaskItem, TaskProvider, TaskSyncResult,
+    TaskWorkspaceData, TodoistProvider, UpdateTaskRequest, Workspace, WorkspaceGroup,
+    WorkspaceKind, WorkspaceProvider, WorkspaceUser,
 };
 use tauri::{AppHandle, State};
 use uuid::Uuid;
@@ -1823,12 +1824,15 @@ pub async fn promote_note_task_to_todoist(
     note_id: String,
     line_index: usize,
     project_id: Option<String>,
+    options: Option<PromoteTaskOptions>,
 ) -> Result<(Note, TaskItem), String> {
     let aid = default_task_account_id(&state, None)?;
-    let (note, parsed, project_remote_id, project_label) = {
+    let opts = options.unwrap_or_default();
+    let (note, normalized_md, parsed, project_remote_id, project_label) = {
         let db = state.db.lock().map_err(err_str)?;
         let note = db.get_note(&note_id).map_err(err_str)?;
-        let parsed = extract_note_tasks(&note.content_md)
+        let normalized_md = promote_bullet_to_task_at_line(&note.content_md, line_index);
+        let parsed = extract_note_tasks(&normalized_md)
             .into_iter()
             .find(|t| t.line_index == line_index)
             .ok_or_else(|| "Task checkbox line not found in note.".to_string())?;
@@ -1837,6 +1841,7 @@ pub async fn promote_note_task_to_todoist(
             .and_then(|pid| db.get_task_project(pid).ok());
         (
             note,
+            normalized_md,
             parsed,
             proj.as_ref().map(|p| p.remote_id.clone()),
             proj.map(|p| p.name).unwrap_or_else(|| "Todoist".into()),
@@ -1853,26 +1858,123 @@ pub async fn promote_note_task_to_todoist(
         }
     }
 
+    let final_title = opts
+        .title_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| parsed.text.clone());
+
     let provider = todoist_provider_for_account(&state, &aid)?;
     let created = provider
         .create_task(&CreateTaskRequest {
-            title: parsed.text.clone(),
+            title: final_title.clone(),
             description_md: Some(format!("From OutNote: {}", note.title)),
             project_remote_id,
+            due_string: opts.due_string.clone(),
+            due_date: opts.due_date.clone(),
+            priority: opts.priority,
+            assignee_remote_id: opts.assignee_remote_id.clone(),
+            labels: opts.labels.clone(),
             ..Default::default()
         })
         .await
         .map_err(err_str)?;
 
+    let badge = opts
+        .badge_label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            let due_hint = opts
+                .due_string
+                .as_deref()
+                .or(opts.due_date.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(d) = due_hint {
+                format!("✓ {project_label} · {d}")
+            } else {
+                format!("✓ {project_label}")
+            }
+        });
+
+    let body_md = if opts
+        .title_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some()
+    {
+        replace_task_line_body(&normalized_md, line_index, &final_title)
+    } else {
+        normalized_md
+    };
+
     let db = state.db.lock().map_err(err_str)?;
     let task = db
         .upsert_task_item(&aid, &created, Some(&note.id))
         .map_err(err_str)?;
-    let badge = format!("✓ {project_label}");
-    let new_md =
-        attach_todoist_link_to_line(&note.content_md, line_index, &badge, &created.remote_id);
+    let new_md = attach_todoist_link_to_line(&body_md, line_index, &badge, &created.remote_id);
     let updated_note = db
         .update_note_content(&note.id, &note.title, &new_md)
         .map_err(err_str)?;
     Ok((updated_note, task))
+}
+
+#[tauri::command]
+pub async fn link_task_to_note(
+    state: State<'_, AppState>,
+    task_id: String,
+    note_id: Option<String>,
+) -> Result<TaskItem, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.set_task_linked_note(&task_id, note_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn create_note_for_task(
+    state: State<'_, AppState>,
+    task_id: String,
+    workspace_id: String,
+    collection_id: Option<String>,
+) -> Result<(Note, TaskItem), String> {
+    let db = state.db.lock().map_err(err_str)?;
+    let task = db.get_task_item(&task_id).map_err(err_str)?;
+    let project_label = task
+        .project_id
+        .as_deref()
+        .and_then(|pid| db.get_task_project(pid).ok())
+        .map(|p| p.name)
+        .unwrap_or_else(|| "Todoist".into());
+    let checkbox = if task.completed { "x" } else { " " };
+    let mut md = String::new();
+    if !task.description_md.trim().is_empty() {
+        md.push_str(task.description_md.trim());
+        md.push_str("\n\n");
+    }
+    md.push_str(&format!(
+        "- [{checkbox}] {} [✓ {}](todoist://task/{})\n",
+        task.title.trim(),
+        project_label.replace('[', "(").replace(']', ")"),
+        task.remote_id
+    ));
+    let note = db
+        .create_note(
+            &workspace_id,
+            collection_id.as_deref(),
+            None,
+            task.title.trim(),
+            &md,
+            false,
+        )
+        .map_err(err_str)?;
+    let updated_task = db
+        .set_task_linked_note(&task_id, Some(&note.id))
+        .map_err(err_str)?;
+    Ok((note, updated_task))
 }

@@ -12,6 +12,12 @@ interface TodayDrawerProps {
   onToggleComplete: (taskId: string, completed: boolean) => void;
   onQuickAdd: (rawText: string, projectId: string | null) => Promise<void>;
   onOpenFullTasks: () => void;
+  onDropNoteTaskToToday?: (payload: {
+    noteId: string;
+    lineIndex: number;
+    text?: string;
+    freshMd?: string;
+  }) => Promise<void>;
 }
 
 function todayIso(): string {
@@ -28,8 +34,10 @@ export const TodayDrawer: React.FC<TodayDrawerProps> = ({
   onToggleComplete,
   onQuickAdd,
   onOpenFullTasks,
+  onDropNoteTaskToToday,
 }) => {
   const [draft, setDraft] = useState("");
+  const [dragOver, setDragOver] = useState(false);
   const today = todayIso();
 
   const dueTasks = useMemo(
@@ -59,10 +67,40 @@ export const TodayDrawer: React.FC<TodayDrawerProps> = ({
   return (
     <aside
       aria-label="Today Tasks Drawer"
-      className="flex h-full w-[280px] shrink-0 flex-col"
+      onDragOver={(e) => {
+        if (!Array.from(e.dataTransfer?.types ?? []).includes("application/x-outnote-note-task")) {
+          return;
+        }
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+        if (!dragOver) setDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+          setDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        const raw = e.dataTransfer?.getData("application/x-outnote-note-task");
+        setDragOver(false);
+        if (!raw || !onDropNoteTaskToToday) return;
+        e.preventDefault();
+        try {
+          const payload = JSON.parse(raw) as {
+            noteId: string;
+            lineIndex: number;
+            text?: string;
+            freshMd?: string;
+          };
+          void onDropNoteTaskToToday(payload);
+        } catch {
+          // Ignore malformed payload
+        }
+      }}
+      className="flex h-full w-[280px] shrink-0 flex-col transition-colors"
       style={{
-        background: "var(--bg-list)",
-        borderLeft: "1px solid var(--border-subtle)",
+        background: dragOver ? "var(--bg-active)" : "var(--bg-list)",
+        borderLeft: dragOver ? "2px dashed var(--accent)" : "1px solid var(--border-subtle)",
       }}
     >
       <div
@@ -84,14 +122,28 @@ export const TodayDrawer: React.FC<TodayDrawerProps> = ({
         </button>
       </div>
 
+      {dragOver && (
+        <div
+          className="mx-3 mt-2.5 rounded-xl px-3 py-2 text-center text-[11.5px] font-medium"
+          style={{
+            border: "1px dashed var(--accent)",
+            background: "var(--bg-editor)",
+            color: "var(--accent)",
+          }}
+        >
+          Drop to add to Today
+        </div>
+      )}
+
       <div className="flex-1 overflow-y-auto p-3 space-y-2">
         {dueTasks.length === 0 ? (
           <div className="py-10 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-            Nothing due today. Enjoy the quiet.
+            Nothing due today. Drag a checkbox here or add one below.
           </div>
         ) : (
           dueTasks.map((t) => {
             const overdue = Boolean(t.dueDate && t.dueDate.slice(0, 10) < today);
+            const projectName = t.projectId ? projectNameById.get(t.projectId) ?? "Todoist" : "Todoist";
             const ringColor =
               t.priority === 1
                 ? "var(--accent)"
@@ -103,7 +155,21 @@ export const TodayDrawer: React.FC<TodayDrawerProps> = ({
             return (
               <div
                 key={t.id}
-                className="flex items-start gap-2.5 rounded-xl px-2.5 py-2 transition-colors hover:bg-[var(--bg-hover)]"
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer?.setData(
+                    "application/x-outnote-todoist-task",
+                    JSON.stringify({
+                      taskId: t.id,
+                      remoteId: t.remoteId,
+                      title: t.title,
+                      projectName,
+                      dueLabel: overdue ? t.dueDate?.slice(0, 10) : "Today",
+                    }),
+                  );
+                }}
+                title="Drag into note to embed as a live synced task"
+                className="flex cursor-grab items-start gap-2.5 rounded-xl px-2.5 py-2 transition-colors hover:bg-[var(--bg-hover)] active:cursor-grabbing"
               >
                 <button
                   type="button"

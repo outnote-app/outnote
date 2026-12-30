@@ -105,6 +105,8 @@ pub fn run() {
             commands::list_note_tasks,
             commands::toggle_note_task,
             commands::promote_note_task_to_todoist,
+            commands::link_task_to_note,
+            commands::create_note_for_task,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OutNote");

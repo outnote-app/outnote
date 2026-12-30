@@ -14,6 +14,7 @@ import type {
   OutlineRevision,
   OutlineShare,
   OutlineTemplate,
+  PromoteTaskOptions,
   SearchHit,
   SsoReadyPayload,
   SyncResult,
@@ -233,6 +234,41 @@ export function slugifyFilename(title: string): string {
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   return `${slug || "untitled"}.md`;
+}
+
+export function formatTodoistPillLabel(
+  projectName: string,
+  dueString?: string | null,
+  dueDate?: string | null,
+): string {
+  const base = projectName.trim() || "Todoist";
+  const dueRaw = (dueString || dueDate?.slice(0, 10) || "").trim();
+  if (!dueRaw) return `✓ ${base}`;
+  const duePretty =
+    dueRaw.toLowerCase() === "today"
+      ? "Today"
+      : dueRaw.toLowerCase() === "tomorrow"
+        ? "Tomorrow"
+        : dueRaw;
+  return `✓ ${base} · ${duePretty}`;
+}
+
+export function buildStickyProjectDefault(
+  settings: AppSettings,
+  note: Note | null,
+  projects: TaskProject[],
+): string | null {
+  if (projects.length === 0) return null;
+  const valid = new Set(projects.map((p) => p.id));
+  if (note?.id) {
+    const byNote = settings.noteTaskProjects?.[note.id];
+    if (byNote && valid.has(byNote)) return byNote;
+  }
+  if (note?.collectionId) {
+    const byCol = settings.collectionTaskProjects?.[note.collectionId];
+    if (byCol && valid.has(byCol)) return byCol;
+  }
+  return projects.find((p) => p.isInbox)?.id ?? projects[0].id;
 }
 
 // ───────────────────────────────────────────────────────────────────────────
@@ -546,6 +582,8 @@ Tagged #ops/releases #eng/docs.`,
     lastAppMode: "notes",
     lastTaskScope: { kind: "today" },
     showTodayDrawer: false,
+    noteTaskProjects: {},
+    collectionTaskProjects: {},
   };
 
   const comments: OutlineComment[] = [
@@ -2274,36 +2312,108 @@ export const api = {
     noteId: string,
     lineIndex: number,
     projectId: string | null = null,
+    options?: PromoteTaskOptions,
   ): Promise<[Note, TaskItem]> {
     if (isTauri) {
       return tauriInvoke("promote_note_task_to_todoist", {
         noteId,
         lineIndex,
         projectId,
+        options: options ?? null,
       });
     }
     const n = demo.notes.find((x) => x.id === noteId);
     if (!n) throw new Error("Note not found");
     const lines = n.contentMd.split(/\r?\n/);
-    const rawLine = lines[lineIndex] ?? "";
-    const text = rawLine
+    let rawLine = lines[lineIndex] ?? "";
+    if (!/^[ \t]*[-*+]\s+\[[ xX]\]/.test(rawLine)) {
+      rawLine = rawLine.replace(/^([ \t]*)[-*+]\s+/, "$1- [ ] ");
+    }
+    const extractedText = rawLine
       .replace(/^[ \t]*[-*+]\s+\[[ xX]\]\s*/, "")
       .replace(/@\[([^\]]+)\]\(mention:\/\/[^)]+\)/g, "@$1")
       .trim();
+    const title = options?.titleOverride?.trim() || extractedText || "Task";
     const proj =
       (projectId ? demo.taskProjects.find((p) => p.id === projectId) : null) ??
       demo.taskProjects.find((p) => p.isInbox) ??
       demo.taskProjects[0] ??
       null;
-    const task = await api.quickAddTask(text || "Task", proj?.id ?? null, null, null, {
-      title: text || "Task",
+    let dueDate = options?.dueDate ?? null;
+    if (!dueDate && options?.dueString) {
+      const ds = options.dueString.trim().toLowerCase();
+      if (ds === "today") dueDate = demoTodayIso();
+      else if (ds === "tomorrow") {
+        const d = new Date(Date.now() + 86_400_000);
+        dueDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      } else if (/^\d{4}-\d{2}-\d{2}/.test(ds)) {
+        dueDate = ds.slice(0, 10);
+      }
+    }
+    const task = await api.quickAddTask(title, proj?.id ?? null, null, null, {
+      title,
+      dueDate,
+      dueString: options?.dueString ?? null,
+      priority: options?.priority ?? 4,
+      assigneeId: options?.assigneeRemoteId ?? null,
+      labels: options?.labels ?? [],
     });
+    const stored = demo.taskItems.find((x) => x.id === task.id);
+    if (stored) stored.linkedNoteId = noteId;
     task.linkedNoteId = noteId;
-    const badge = `✓ ${proj?.name ?? "Todoist"}`;
-    lines[lineIndex] = `${rawLine.trimEnd()} [${badge}](todoist://task/${task.remoteId})`;
+    const badge =
+      options?.badgeLabel?.trim() ||
+      formatTodoistPillLabel(proj?.name ?? "Todoist", options?.dueString, dueDate);
+    const prefixMatch = /^([ \t]*[-*+]\s+\[[ xX]\]\s*)/.exec(rawLine);
+    const prefix = prefixMatch ? prefixMatch[1] : "- [ ] ";
+    const body = options?.titleOverride?.trim()
+      ? options.titleOverride.trim()
+      : rawLine.slice(prefix.length).trimEnd();
+    lines[lineIndex] = `${prefix}${body} [${badge}](todoist://task/${task.remoteId})`;
     n.contentMd = lines.join("\n");
     n.excerpt = buildExcerpt(n.contentMd, n.title);
     n.updatedAt = new Date().toISOString();
     return [{ ...n }, { ...task }];
+  },
+
+  async linkTaskToNote(taskId: string, noteId: string | null): Promise<TaskItem> {
+    if (isTauri) return tauriInvoke("link_task_to_note", { taskId, noteId });
+    const t = demo.taskItems.find((x) => x.id === taskId);
+    if (!t) throw new Error("Task not found");
+    t.linkedNoteId = noteId;
+    t.updatedAt = new Date().toISOString();
+    return { ...t };
+  },
+
+  async createNoteForTask(
+    taskId: string,
+    workspaceId: string,
+    collectionId: string | null = null,
+  ): Promise<[Note, TaskItem]> {
+    if (isTauri) {
+      return tauriInvoke("create_note_for_task", {
+        taskId,
+        workspaceId,
+        collectionId,
+      });
+    }
+    const t = demo.taskItems.find((x) => x.id === taskId);
+    if (!t) throw new Error("Task not found");
+    const projName =
+      demo.taskProjects.find((p) => p.id === t.projectId)?.name ?? "Todoist";
+    const checkbox = t.completed ? "x" : " ";
+    const intro = t.descriptionMd.trim() ? `${t.descriptionMd.trim()}\n\n` : "";
+    const md = `${intro}- [${checkbox}] ${t.title} [✓ ${projName}](todoist://task/${t.remoteId})\n`;
+    const note = await api.createNote(
+      workspaceId,
+      collectionId,
+      t.title,
+      md,
+      false,
+      null,
+    );
+    t.linkedNoteId = note.id;
+    t.updatedAt = new Date().toISOString();
+    return [{ ...note }, { ...t }];
   },
 };

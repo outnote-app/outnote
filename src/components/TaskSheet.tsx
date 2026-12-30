@@ -16,6 +16,7 @@ import {
 import { openExternalUrl } from "../lib/api";
 import { parseTaskQuickAdd } from "../lib/taskQuickAdd";
 import type {
+  NoteSummary,
   NoteTaskItem,
   TaskAccount,
   TaskCollaborator,
@@ -55,6 +56,9 @@ interface TaskSheetProps {
   onOpenLinkedNote: (noteId: string) => void;
   onToggleNoteTask: (noteId: string, lineIndex: number, checked: boolean) => Promise<void>;
   onPromoteNoteTask: (noteId: string, lineIndex: number) => Promise<void>;
+  notes?: NoteSummary[];
+  onCreateNoteForTask?: (taskId: string) => Promise<void>;
+  onLinkTaskToNote?: (taskId: string, noteId: string | null) => Promise<void>;
 }
 
 function todayIso(): string {
@@ -113,6 +117,9 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   onOpenLinkedNote,
   onToggleNoteTask,
   onPromoteNoteTask,
+  notes = [],
+  onCreateNoteForTask,
+  onLinkTaskToNote,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [commentsByTask, setCommentsByTask] = useState<Record<string, TaskComment[]>>({});
@@ -483,6 +490,71 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
                 >
                   <ExternalLink size={11.5} /> Todoist
                 </button>
+              )}
+
+              {t.linkedNoteId ? (
+                <span className="inline-flex items-center gap-1 rounded-lg px-2 py-1" style={{ background: "var(--bg-hover)" }}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenLinkedNote(t.linkedNoteId!)}
+                    className="font-medium hover:underline"
+                    style={{ color: "var(--text-secondary)" }}
+                  >
+                    ↗ {notes.find((n) => n.id === t.linkedNoteId)?.title || "Linked note"}
+                  </button>
+                  {onLinkTaskToNote && (
+                    <button
+                      type="button"
+                      onClick={() => void onLinkTaskToNote(t.id, null)}
+                      className="ml-0.5 text-[10.5px] opacity-65 hover:opacity-100"
+                      style={{ color: "var(--text-muted)" }}
+                      title="Unlink note"
+                    >
+                      Unlink
+                    </button>
+                  )}
+                </span>
+              ) : (
+                (onCreateNoteForTask || onLinkTaskToNote) && (
+                  <span className="inline-flex items-center gap-1">
+                    {onCreateNoteForTask && (
+                      <button
+                        type="button"
+                        onClick={() => void onCreateNoteForTask(t.id)}
+                        className="rounded-lg px-2 py-1 font-medium hover:bg-[var(--bg-active)]"
+                        style={{
+                          background: "var(--bg-sidebar)",
+                          border: "1px solid var(--border-subtle)",
+                          color: "var(--text-secondary)",
+                        }}
+                      >
+                        + New note
+                      </button>
+                    )}
+                    {onLinkTaskToNote && notes.length > 0 && (
+                      <select
+                        aria-label="Link existing note"
+                        value=""
+                        onChange={(e) => {
+                          if (e.target.value) void onLinkTaskToNote(t.id, e.target.value);
+                        }}
+                        className="max-w-[130px] rounded-lg px-1.5 py-1 outline-none"
+                        style={{
+                          background: "var(--bg-sidebar)",
+                          border: "1px solid var(--border-subtle)",
+                          color: "var(--text-muted)",
+                        }}
+                      >
+                        <option value="">Link note…</option>
+                        {notes.map((n) => (
+                          <option key={n.id} value={n.id}>
+                            {n.title || "Untitled"}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </span>
+                )
               )}
 
               <button

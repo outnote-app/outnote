@@ -179,7 +179,7 @@ impl OutlineProvider {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
-            .user_agent("OutNote/1.3.0")
+            .user_agent("OutNote/1.4.0")
             .build()?;
         Ok(Self {
             base_url: parsed,

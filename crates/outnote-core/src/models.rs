@@ -421,6 +421,22 @@ pub struct AppSettings {
     pub last_task_scope: Option<TaskScope>,
     #[serde(default)]
     pub show_today_drawer: bool,
+    #[serde(default)]
+    pub note_task_projects: std::collections::HashMap<String, String>,
+    #[serde(default)]
+    pub collection_task_projects: std::collections::HashMap<String, String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PromoteTaskOptions {
+    pub title_override: Option<String>,
+    pub due_string: Option<String>,
+    pub due_date: Option<String>,
+    pub priority: Option<u8>,
+    pub assignee_remote_id: Option<String>,
+    pub labels: Vec<String>,
+    pub badge_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -653,6 +669,8 @@ impl Default for AppSettings {
             last_app_mode: None,
             last_task_scope: None,
             show_today_drawer: false,
+            note_task_projects: std::collections::HashMap::new(),
+            collection_task_projects: std::collections::HashMap::new(),
         }
     }
 }

@@ -249,6 +249,18 @@ export interface AppSettings {
   lastAppMode?: AppMode;
   lastTaskScope?: TaskScope | null;
   showTodayDrawer?: boolean;
+  noteTaskProjects?: Record<string, string>;
+  collectionTaskProjects?: Record<string, string>;
+}
+
+export interface PromoteTaskOptions {
+  titleOverride?: string;
+  dueString?: string;
+  dueDate?: string;
+  priority?: 1 | 2 | 3 | 4;
+  assigneeRemoteId?: string;
+  labels?: string[];
+  badgeLabel?: string;
 }
 
 export type AppMode = "notes" | "tasks";

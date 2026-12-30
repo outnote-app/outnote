@@ -992,6 +992,95 @@ body,
   filter: brightness(0.95);
 }
 
+/* Quiet hover-only Bear Note <-> Todoist bridge controls */
+.outnote-task-drag-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: -16px;
+  margin-right: 2px;
+  width: 14px;
+  font-size: 11px;
+  line-height: 1;
+  letter-spacing: -1px;
+  color: var(--text-faint);
+  cursor: grab;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 120ms ease, color 120ms ease;
+}
+.outnote-task-drag-handle:active {
+  cursor: grabbing;
+}
+.outnote-task-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6px;
+  padding: 0 5px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  vertical-align: middle;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.outnote-task-send-btn:hover {
+  background: var(--bg-active);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.outnote-editor li[data-type="taskItem"]:hover > div > p > .outnote-task-drag-handle,
+.outnote-editor li[data-type="taskItem"]:focus-within > div > p > .outnote-task-drag-handle,
+.outnote-editor li[data-type="taskItem"]:hover > div > p > .outnote-task-send-btn,
+.outnote-editor li[data-type="taskItem"]:focus-within > div > p > .outnote-task-send-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+.outnote-section-send-btn {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  vertical-align: middle;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  user-select: none;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+.outnote-section-send-btn:hover {
+  background: var(--bg-active);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+.outnote-editor h1:hover .outnote-section-send-btn,
+.outnote-editor h2:hover .outnote-section-send-btn,
+.outnote-editor h3:hover .outnote-section-send-btn,
+.outnote-editor h4:hover .outnote-section-send-btn,
+.outnote-editor h5:hover .outnote-section-send-btn,
+.outnote-editor h6:hover .outnote-section-send-btn,
+.outnote-section-send-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* Preview zoom fallback in browser mode */
 :root {
   --preview-zoom: 1;
