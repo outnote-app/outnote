@@ -55,6 +55,11 @@ import {
   pickSaveMarkdownPath,
   slugifyFilename,
 } from "./lib/api";
+import {
+  useAutoSync,
+  type AutoSyncNotifier,
+  type SyncOutcomeResult,
+} from "./lib/autoSync";
 import { isPersonalScheduleTask } from "./lib/taskFilters";
 import {
   checkForAppUpdate,
@@ -202,6 +207,7 @@ export default function App() {
   const [taskScope, setTaskScope] = useState<TaskScope>({ kind: "today" });
   const [tasksData, setTasksData] = useState<TaskWorkspaceData>(EMPTY_TASKS_DATA);
   const [tasksSyncing, setTasksSyncing] = useState(false);
+  const [taskAuthExpired, setTaskAuthExpired] = useState(false);
   const [todayDrawerOpen, setTodayDrawerOpen] = useState(false);
   const [quickTaskOpen, setQuickTaskOpen] = useState(false);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
@@ -248,6 +254,12 @@ export default function App() {
   settingsRef.current = settings;
   const initializedRef = useRef(false);
   const refreshSeqRef = useRef(0);
+  const syncingRef = useRef(false);
+  const tasksSyncingRef = useRef(false);
+  const taskAuthExpiredRef = useRef(false);
+  taskAuthExpiredRef.current = taskAuthExpired;
+  const lastUserEditAtRef = useRef(0);
+  const autoSyncNotifierRef = useRef<AutoSyncNotifier | null>(null);
 
   const activeWorkspace = useMemo(() => {
     const wsId =
@@ -518,16 +530,19 @@ export default function App() {
   );
 
   const handleSync = useCallback(
-    async (targetWsId?: string, silent = false) => {
+    async (targetWsId?: string, silent = false): Promise<SyncOutcomeResult> => {
       const wsId = targetWsId ?? activeWorkspace?.id;
-      if (!wsId || syncing) return;
+      if (!wsId) return { ok: false };
+      if (syncingRef.current) return { ok: true };
+      syncingRef.current = true;
       setSyncing(true);
       try {
         const res = await api.syncWorkspace(wsId);
         if (res.authExpired) {
           setAuthExpiredWsIds((prev) => new Set(prev).add(wsId));
           if (!silent) showToast("Session expired — please sign in again.");
-          return;
+          autoSyncNotifierRef.current?.notifyOutlineSynced(wsId, false);
+          return { ok: false, authExpired: true };
         }
         setAuthExpiredWsIds((prev) => {
           const next = new Set(prev);
@@ -535,12 +550,20 @@ export default function App() {
           return next;
         });
         await refreshData(scope, filterQuery, sortBy);
-        if (activeNote && activeNote.workspaceId === wsId) {
+        if (
+          activeNote &&
+          activeNote.workspaceId === wsId &&
+          pendingSaveRef.current?.noteId !== activeNote.id
+        ) {
           const refreshed = await api.getNote(activeNote.id).catch(() => null);
-          if (refreshed) {
+          if (refreshed && pendingSaveRef.current?.noteId !== activeNote.id) {
+            const contentChanged =
+              refreshed.contentMd !== activeNote.contentMd ||
+              refreshed.title !== activeNote.title ||
+              refreshed.conflictRemoteMd !== activeNote.conflictRemoteMd;
             setActiveNote(refreshed);
             if (!refreshed.localDirty) setSaveStatus("synced");
-            if (res.notesPulled > 0 || res.conflicts > 0) {
+            if (contentChanged) {
               setExternalReloadVersion((v) => v + 1);
             }
           }
@@ -552,13 +575,18 @@ export default function App() {
               : res.message || `Synced (${res.notesPulled}↓ ${res.notesPushed}↑)`,
           );
         }
+        autoSyncNotifierRef.current?.notifyOutlineSynced(wsId, true);
+        return { ok: true };
       } catch (err) {
         if (!silent) showToast(err instanceof Error ? err.message : "Sync failed");
+        autoSyncNotifierRef.current?.notifyOutlineSynced(wsId, false);
+        return { ok: false };
       } finally {
+        syncingRef.current = false;
         setSyncing(false);
       }
     },
-    [activeWorkspace?.id, syncing, refreshData, scope, filterQuery, sortBy, activeNote, showToast],
+    [activeWorkspace?.id, refreshData, scope, filterQuery, sortBy, activeNote, showToast],
   );
 
   // Listen for SSO re-auth completing for an existing workspace
@@ -628,6 +656,7 @@ export default function App() {
 
   const handleSaveContent = useCallback(
     (noteId: string, title: string, contentMd: string) => {
+      lastUserEditAtRef.current = Date.now();
       pendingSaveRef.current = { noteId, title, contentMd };
       setSaveStatus("saving");
       if (localSaveTimerRef.current) window.clearTimeout(localSaveTimerRef.current);
@@ -1863,35 +1892,97 @@ export default function App() {
   }, [hasTaskAccount, persistSettings]);
 
   const handleSyncTasks = useCallback(
-    async (accountId?: string) => {
+    async (accountId?: string, silent = false): Promise<SyncOutcomeResult> => {
       const aid = accountId ?? activeTaskAccount?.id;
-      if (!aid || tasksSyncing) return;
+      if (!aid) return { ok: false };
+      if (tasksSyncingRef.current) return { ok: true };
+      tasksSyncingRef.current = true;
       setTasksSyncing(true);
       try {
         const res = await api.syncTaskAccount(aid);
+        if (res.authExpired) {
+          const wasExpired = taskAuthExpiredRef.current;
+          setTaskAuthExpired(true);
+          if (!silent || !wasExpired) {
+            showToast("Todoist token expired — reconnect in Integrations");
+          }
+          autoSyncNotifierRef.current?.notifyTodoistSynced(aid, false);
+          return { ok: false, authExpired: true };
+        }
+        setTaskAuthExpired(false);
         await refreshTasksData();
         if (res.notesUpdated > 0) {
           await refreshData(scope, filterQuery, sortBy);
-          if (activeNote) {
+          if (activeNote && pendingSaveRef.current?.noteId !== activeNote.id) {
             const refreshed = await api.getNote(activeNote.id).catch(() => null);
-            if (refreshed) {
+            if (refreshed && pendingSaveRef.current?.noteId !== activeNote.id) {
+              const contentChanged =
+                refreshed.contentMd !== activeNote.contentMd ||
+                refreshed.title !== activeNote.title;
               setActiveNote(refreshed);
-              setExternalReloadVersion((v) => v + 1);
+              if (contentChanged) {
+                setExternalReloadVersion((v) => v + 1);
+              }
             }
           }
         }
-        showToast(res.authExpired ? "Todoist token expired — reconnect in Integrations" : res.message || `Synced ${res.tasksSynced} tasks`);
+        if (!silent) {
+          showToast(res.message || `Synced ${res.tasksSynced} tasks`);
+        }
+        autoSyncNotifierRef.current?.notifyTodoistSynced(aid, true);
+        return { ok: true };
       } catch (err) {
-        showToast(err instanceof Error ? err.message : "Todoist sync failed");
+        if (!silent) {
+          showToast(err instanceof Error ? err.message : "Todoist sync failed");
+        }
+        autoSyncNotifierRef.current?.notifyTodoistSynced(aid, false);
+        return { ok: false };
       } finally {
+        tasksSyncingRef.current = false;
         setTasksSyncing(false);
       }
     },
-    [activeTaskAccount?.id, tasksSyncing, refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote, showToast],
+    [activeTaskAccount?.id, refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote, showToast],
   );
+
+  const isUserEditing = useCallback(
+    () =>
+      Boolean(pendingSaveRef.current || localSaveTimerRef.current) ||
+      Date.now() - lastUserEditAtRef.current < 4_000,
+    [],
+  );
+
+  const outlineWorkspaceIds = useMemo(
+    () => workspaces.filter((w) => w.kind === "outline").map((w) => w.id),
+    [workspaces],
+  );
+
+  const autoSyncNotifier = useAutoSync({
+    enabled: isTauri && settings.autoSync,
+    outlineWorkspaceIds,
+    authExpiredWsIds,
+    taskAccountId: activeTaskAccount?.id ?? null,
+    taskAuthExpired,
+    isUserEditing,
+    syncOutlineWorkspace: (wsId) => handleSync(wsId, true),
+    syncTodoistAccount: (aid) => handleSyncTasks(aid, true),
+  });
+  autoSyncNotifierRef.current = autoSyncNotifier;
+
+  const handleManualSync = useCallback(() => {
+    if (appMode === "tasks" && activeTaskAccount) {
+      void handleSyncTasks(undefined, false);
+      return;
+    }
+    void handleSync(undefined, false);
+    if (activeTaskAccount) {
+      void handleSyncTasks(undefined, true);
+    }
+  }, [appMode, activeTaskAccount, handleSync, handleSyncTasks]);
 
   const handleTodoistConnected = useCallback(
     async (account: TaskAccount) => {
+      setTaskAuthExpired(false);
       await refreshTasksData();
       setAppMode("tasks");
       setTaskScope({ kind: "today" });
@@ -1911,6 +2002,7 @@ export default function App() {
         return;
       }
       await api.deleteTaskAccount(accountId);
+      setTaskAuthExpired(false);
       const data = await refreshTasksData();
       if (data.accounts.length === 0) {
         setAppMode("notes");
@@ -2937,7 +3029,7 @@ export default function App() {
             label: "Sync Now",
             icon: <RefreshCw size={13.5} />,
             shortcut: "Ctrl+Shift+S",
-            onSelect: () => void handleSync(undefined, false),
+            onSelect: handleManualSync,
           },
           {
             kind: "item",
@@ -2952,7 +3044,7 @@ export default function App() {
     };
     window.addEventListener("contextmenu", onGlobalContextMenu);
     return () => window.removeEventListener("contextmenu", onGlobalContextMenu);
-  }, [handleCreateNote, handleOpenDailyNote, handleSync, toggleFocusMode]);
+  }, [handleCreateNote, handleOpenDailyNote, handleManualSync, toggleFocusMode]);
 
   // Global keyboard shortcuts & Ctrl+Wheel smooth zoom
   useEffect(() => {
@@ -3030,7 +3122,7 @@ export default function App() {
         toggleFocusMode();
       } else if (e.shiftKey && lower === "s") {
         e.preventDefault();
-        void handleSync(undefined, false);
+        handleManualSync();
       } else if (e.shiftKey && lower === "m") {
         e.preventDefault();
         toggleCalculator();
@@ -3069,7 +3161,7 @@ export default function App() {
     toggleNoteList,
     toggleCalculator,
     toggleFocusMode,
-    handleSync,
+    handleManualSync,
     setZoom,
     hasTaskAccount,
     appMode,
