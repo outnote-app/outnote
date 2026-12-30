@@ -2,7 +2,7 @@
 
 A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
 
-> **OutNote v1.1.0** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **Outline `@` mentions**, rich Markdown parity (`+++` toggles, LaTeX math, Mermaid), **synced Stars**, **draft publishing**, and **backlinks**!
+> **OutNote v1.2.0** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **Outline Wave 2** (Comments drawer, Notifications bell, Templates, Version History, Public Share links & Collaborators, and Archive/Trash)!
 
 <p align="center">
   <picture>
@@ -42,7 +42,7 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 
 ## Quick Start (Windows)
 
-1. Download the latest `OutNote` installer (`OutNote_1.1.0_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
+1. Download the latest `OutNote` installer (`OutNote_1.2.0_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
 2. Launch **OutNote**. *(Community builds are currently unsigned by Authenticode, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned. OutNote's in-app updater independently verifies every update with an embedded Ed25519 signing key.)*
 3. Click the **Workspaces** icon in the top-right header (or follow the first-run prompt):
    - **Outline SSO (recommended for SSO/IAP-protected instances):** Enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in with Browser**, and complete your normal sign-in/MFA flow. Session cookies are stored securely in Windows Credential Manager.

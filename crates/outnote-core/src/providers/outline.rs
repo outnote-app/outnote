@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 use url::Url;
 
 use crate::error::{OutNoteError, Result};
+use crate::models::{
+    ArchivedRemoteDoc, CommentReaction, OutlineCollaborator, OutlineComment, OutlineNotification,
+    OutlineNotificationsPage, OutlineRevision, OutlineShare, OutlineTemplate,
+};
 use crate::providers::{
     DownloadedAttachment, RemoteCollection, RemoteNote, UploadedAttachment, WorkspaceProvider,
 };
@@ -79,9 +83,20 @@ fn is_mutating_method(method: &str) -> bool {
             | "documents.list"
             | "documents.drafts"
             | "documents.info"
+            | "documents.memberships"
+            | "documents.group_memberships"
+            | "documents.archived"
+            | "documents.deleted"
             | "users.list"
             | "groups.list"
             | "stars.list"
+            | "comments.list"
+            | "notifications.list"
+            | "templates.list"
+            | "revisions.list"
+            | "revisions.info"
+            | "shares.info"
+            | "shares.list"
     )
 }
 
@@ -164,7 +179,7 @@ impl OutlineProvider {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
-            .user_agent("OutNote/1.1.0")
+            .user_agent("OutNote/1.2.0")
             .build()?;
         Ok(Self {
             base_url: parsed,
@@ -679,6 +694,530 @@ impl OutlineProvider {
         Ok(ids)
     }
 
+    // ── Comments & Reactions ────────────────────────────────────────────────
+
+    pub async fn list_comments(&self, document_id: &str) -> Result<Vec<OutlineComment>> {
+        let resp = self
+            .rpc(
+                "comments.list",
+                json!({ "documentId": document_id, "includeAnchorText": true, "limit": 100 }),
+            )
+            .await?;
+        let items = resp
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(items.iter().filter_map(parse_comment).collect())
+    }
+
+    pub async fn create_comment(
+        &self,
+        document_id: &str,
+        text: &str,
+        parent_comment_id: Option<&str>,
+    ) -> Result<OutlineComment> {
+        let trimmed = text.trim();
+        let mut payload = json!({
+            "documentId": document_id,
+            "text": trimmed,
+        });
+        if let Some(pid) = parent_comment_id.filter(|s| !s.is_empty()) {
+            payload["parentCommentId"] = json!(pid);
+        }
+        let resp = match self.rpc("comments.create", payload).await {
+            Ok(val) => val,
+            Err(OutNoteError::Provider(msg)) if msg.contains("400") => {
+                // Fallback for older Outline versions requiring ProseMirror JSON `data`
+                let mut pm_payload = json!({
+                    "documentId": document_id,
+                    "data": {
+                        "type": "doc",
+                        "content": trimmed.split('\n').map(|line| {
+                            json!({
+                                "type": "paragraph",
+                                "content": if line.is_empty() { json!([]) } else { json!([{ "type": "text", "text": line }]) }
+                            })
+                        }).collect::<Vec<_>>()
+                    }
+                });
+                if let Some(pid) = parent_comment_id.filter(|s| !s.is_empty()) {
+                    pm_payload["parentCommentId"] = json!(pid);
+                }
+                self.rpc("comments.create", pm_payload).await?
+            }
+            Err(e) => return Err(e),
+        };
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in comments.create".into()))?;
+        parse_comment(data).ok_or_else(|| OutNoteError::Provider("Invalid comment payload".into()))
+    }
+
+    pub async fn resolve_comment(
+        &self,
+        comment_id: &str,
+        resolved: bool,
+    ) -> Result<OutlineComment> {
+        let method = if resolved {
+            "comments.resolve"
+        } else {
+            "comments.unresolve"
+        };
+        let resp = self.rpc(method, json!({ "id": comment_id })).await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider(format!("Missing data in {method}")))?;
+        parse_comment(data).ok_or_else(|| OutNoteError::Provider("Invalid comment payload".into()))
+    }
+
+    pub async fn delete_comment(&self, comment_id: &str) -> Result<()> {
+        self.rpc("comments.delete", json!({ "id": comment_id }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn toggle_comment_reaction(
+        &self,
+        comment_id: &str,
+        emoji: &str,
+        add: bool,
+    ) -> Result<()> {
+        let method = if add {
+            "comments.add_reaction"
+        } else {
+            "comments.remove_reaction"
+        };
+        self.rpc(method, json!({ "id": comment_id, "emoji": emoji }))
+            .await?;
+        Ok(())
+    }
+
+    // ── Notifications ───────────────────────────────────────────────────────
+
+    pub async fn list_notifications(&self) -> Result<OutlineNotificationsPage> {
+        let resp = self
+            .rpc(
+                "notifications.list",
+                json!({ "archived": false, "limit": 40 }),
+            )
+            .await?;
+        let data = resp.get("data").cloned().unwrap_or(Value::Null);
+        let raw_list = data
+            .get("notifications")
+            .and_then(|v| v.as_array())
+            .or_else(|| data.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let notifications: Vec<OutlineNotification> =
+            raw_list.iter().filter_map(parse_notification).collect();
+        let unseen = data
+            .get("unseen")
+            .and_then(|v| v.as_u64())
+            .map(|u| u as usize)
+            .unwrap_or_else(|| {
+                notifications
+                    .iter()
+                    .filter(|n| n.viewed_at.is_none())
+                    .count()
+            });
+        Ok(OutlineNotificationsPage {
+            notifications,
+            unseen,
+        })
+    }
+
+    pub async fn mark_notification_viewed(&self, notification_id: &str) -> Result<()> {
+        self.rpc(
+            "notifications.update",
+            json!({
+                "id": notification_id,
+                "viewedAt": chrono::Utc::now().to_rfc3339(),
+            }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    pub async fn mark_all_notifications_viewed(&self) -> Result<()> {
+        self.rpc(
+            "notifications.update_all",
+            json!({ "viewedAt": chrono::Utc::now().to_rfc3339() }),
+        )
+        .await?;
+        Ok(())
+    }
+
+    // ── Templates ───────────────────────────────────────────────────────────
+
+    pub async fn list_templates(&self) -> Result<Vec<OutlineTemplate>> {
+        let resp = match self.rpc("templates.list", json!({ "limit": 100 })).await {
+            Ok(v) => v,
+            Err(_) => {
+                self.rpc("documents.list", json!({ "template": true, "limit": 100 }))
+                    .await?
+            }
+        };
+        let items = resp
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(items.iter().filter_map(parse_template).collect())
+    }
+
+    pub async fn create_note_from_template(
+        &self,
+        template_id: &str,
+        collection_remote_id: Option<&str>,
+        title: Option<&str>,
+    ) -> Result<RemoteNote> {
+        let mut payload = json!({
+            "templateId": template_id,
+            "publish": true,
+        });
+        if let Some(cid) = collection_remote_id.filter(|s| !s.is_empty()) {
+            payload["collectionId"] = json!(cid);
+        }
+        if let Some(t) = title.filter(|s| !s.trim().is_empty()) {
+            payload["title"] = json!(t.trim());
+        }
+        let resp = self.rpc("documents.create", payload).await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in documents.create".into()))?;
+        parse_document(data)
+            .ok_or_else(|| OutNoteError::Provider("Invalid document payload".into()))
+    }
+
+    pub async fn templatize_note(&self, document_id: &str) -> Result<OutlineTemplate> {
+        let resp = self
+            .rpc("documents.templatize", json!({ "id": document_id }))
+            .await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in documents.templatize".into()))?;
+        parse_template(data)
+            .ok_or_else(|| OutNoteError::Provider("Invalid template payload".into()))
+    }
+
+    // ── Revisions ───────────────────────────────────────────────────────────
+
+    pub async fn list_revisions(&self, document_id: &str) -> Result<Vec<OutlineRevision>> {
+        let resp = self
+            .rpc(
+                "revisions.list",
+                json!({ "documentId": document_id, "limit": 40 }),
+            )
+            .await?;
+        let items = resp
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(items.iter().filter_map(parse_revision).collect())
+    }
+
+    pub async fn get_revision(&self, revision_id: &str) -> Result<OutlineRevision> {
+        let resp = self
+            .rpc("revisions.info", json!({ "id": revision_id }))
+            .await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in revisions.info".into()))?;
+        parse_revision(data)
+            .ok_or_else(|| OutNoteError::Provider("Invalid revision payload".into()))
+    }
+
+    // ── Shares & Collaborators ──────────────────────────────────────────────
+
+    pub async fn get_document_share(&self, document_id: &str) -> Result<Option<OutlineShare>> {
+        if let Ok(resp) = self
+            .rpc("shares.info", json!({ "documentId": document_id }))
+            .await
+        {
+            if let Some(share) = resp.get("data").and_then(parse_share) {
+                return Ok(Some(share));
+            }
+        }
+        let resp = self.rpc("shares.list", json!({ "limit": 100 })).await?;
+        let found = resp
+            .get("data")
+            .and_then(|d| d.as_array())
+            .and_then(|arr| {
+                arr.iter().find(|item| {
+                    item.get("documentId").and_then(|v| v.as_str()) == Some(document_id)
+                })
+            })
+            .and_then(parse_share);
+        Ok(found)
+    }
+
+    pub async fn upsert_document_share(
+        &self,
+        document_id: &str,
+        published: bool,
+        include_child_documents: bool,
+    ) -> Result<OutlineShare> {
+        let existing = self.get_document_share(document_id).await.ok().flatten();
+        let share_id = if let Some(s) = existing {
+            s.id
+        } else {
+            let created = self
+                .rpc("shares.create", json!({ "documentId": document_id }))
+                .await?;
+            created
+                .get("data")
+                .and_then(|d| d.get("id"))
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| OutNoteError::Provider("Missing share id in shares.create".into()))?
+                .to_string()
+        };
+        let updated = self
+            .rpc(
+                "shares.update",
+                json!({
+                    "id": share_id,
+                    "published": published,
+                    "includeChildDocuments": include_child_documents,
+                }),
+            )
+            .await?;
+        let data = updated
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in shares.update".into()))?;
+        parse_share(data).ok_or_else(|| OutNoteError::Provider("Invalid share payload".into()))
+    }
+
+    pub async fn revoke_share(&self, share_id: &str) -> Result<()> {
+        self.rpc("shares.revoke", json!({ "id": share_id })).await?;
+        Ok(())
+    }
+
+    pub async fn list_document_collaborators(
+        &self,
+        document_id: &str,
+    ) -> Result<Vec<OutlineCollaborator>> {
+        let mut out = Vec::new();
+        if let Ok(resp) = self
+            .rpc(
+                "documents.memberships",
+                json!({ "id": document_id, "limit": 100 }),
+            )
+            .await
+        {
+            let data = resp.get("data").cloned().unwrap_or(Value::Null);
+            let users_map: std::collections::HashMap<String, &Value> = data
+                .get("users")
+                .and_then(|u| u.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|u| {
+                            u.get("id")
+                                .and_then(|v| v.as_str())
+                                .map(|id| (id.to_string(), u))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let memberships = data
+                .get("memberships")
+                .and_then(|m| m.as_array())
+                .or_else(|| data.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for m in memberships {
+                let Some(mid) = m.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let user_obj = m.get("user").or_else(|| {
+                    m.get("userId")
+                        .and_then(|v| v.as_str())
+                        .and_then(|id| users_map.get(id).copied())
+                });
+                let Some(uid) = m
+                    .get("userId")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| user_obj.and_then(|u| u.get("id").and_then(|v| v.as_str())))
+                else {
+                    continue;
+                };
+                let name = user_obj
+                    .and_then(|u| u.get("name").and_then(|v| v.as_str()))
+                    .unwrap_or("User")
+                    .to_string();
+                out.push(OutlineCollaborator {
+                    membership_id: mid.to_string(),
+                    target_id: uid.to_string(),
+                    kind: "user".to_string(),
+                    name,
+                    email: user_obj
+                        .and_then(|u| u.get("email").and_then(|v| v.as_str()))
+                        .map(str::to_string),
+                    color: user_obj
+                        .and_then(|u| u.get("color").and_then(|v| v.as_str()))
+                        .map(str::to_string),
+                    permission: m
+                        .get("permission")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("read")
+                        .to_string(),
+                });
+            }
+        }
+        if let Ok(resp) = self
+            .rpc(
+                "documents.group_memberships",
+                json!({ "id": document_id, "limit": 100 }),
+            )
+            .await
+        {
+            let data = resp.get("data").cloned().unwrap_or(Value::Null);
+            let groups_map: std::collections::HashMap<String, &Value> = data
+                .get("groups")
+                .and_then(|g| g.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|g| {
+                            g.get("id")
+                                .and_then(|v| v.as_str())
+                                .map(|id| (id.to_string(), g))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let memberships = data
+                .get("groupMemberships")
+                .and_then(|m| m.as_array())
+                .or_else(|| data.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for m in memberships {
+                let Some(mid) = m.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                let grp_obj = m.get("group").or_else(|| {
+                    m.get("groupId")
+                        .and_then(|v| v.as_str())
+                        .and_then(|id| groups_map.get(id).copied())
+                });
+                let Some(gid) = m
+                    .get("groupId")
+                    .and_then(|v| v.as_str())
+                    .or_else(|| grp_obj.and_then(|g| g.get("id").and_then(|v| v.as_str())))
+                else {
+                    continue;
+                };
+                let name = grp_obj
+                    .and_then(|g| g.get("name").and_then(|v| v.as_str()))
+                    .unwrap_or("Group")
+                    .to_string();
+                out.push(OutlineCollaborator {
+                    membership_id: mid.to_string(),
+                    target_id: gid.to_string(),
+                    kind: "group".to_string(),
+                    name,
+                    email: None,
+                    color: None,
+                    permission: m
+                        .get("permission")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("read")
+                        .to_string(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub async fn add_document_collaborator(
+        &self,
+        document_id: &str,
+        kind: &str,
+        target_id: &str,
+        permission: &str,
+    ) -> Result<()> {
+        if kind == "group" {
+            self.rpc(
+                "documents.add_group",
+                json!({ "id": document_id, "groupId": target_id, "permission": permission }),
+            )
+            .await?;
+        } else {
+            self.rpc(
+                "documents.add_user",
+                json!({ "id": document_id, "userId": target_id, "permission": permission }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn remove_document_collaborator(
+        &self,
+        document_id: &str,
+        kind: &str,
+        target_id: &str,
+    ) -> Result<()> {
+        if kind == "group" {
+            self.rpc(
+                "documents.remove_group",
+                json!({ "id": document_id, "groupId": target_id }),
+            )
+            .await?;
+        } else {
+            self.rpc(
+                "documents.remove_user",
+                json!({ "id": document_id, "userId": target_id }),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    // ── Archive & Trash ─────────────────────────────────────────────────────
+
+    pub async fn archive_note(&self, document_id: &str) -> Result<()> {
+        self.rpc("documents.archive", json!({ "id": document_id }))
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_archived_notes(&self) -> Result<Vec<ArchivedRemoteDoc>> {
+        let resp = self
+            .rpc("documents.archived", json!({ "offset": 0, "limit": 100 }))
+            .await?;
+        let items = resp
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(items.iter().filter_map(parse_archived_doc).collect())
+    }
+
+    pub async fn list_deleted_notes(&self) -> Result<Vec<ArchivedRemoteDoc>> {
+        let resp = self
+            .rpc("documents.deleted", json!({ "offset": 0, "limit": 100 }))
+            .await?;
+        let items = resp
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default();
+        Ok(items.iter().filter_map(parse_archived_doc).collect())
+    }
+
+    pub async fn restore_note(&self, document_id: &str) -> Result<RemoteNote> {
+        let resp = self
+            .rpc("documents.restore", json!({ "id": document_id }))
+            .await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in documents.restore".into()))?;
+        parse_document(data)
+            .ok_or_else(|| OutNoteError::Provider("Invalid document payload".into()))
+    }
+
     pub async fn download_attachment(&self, url_or_path: &str) -> Result<DownloadedAttachment> {
         let mut current =
             if url_or_path.starts_with("http://") || url_or_path.starts_with("https://") {
@@ -1084,6 +1623,321 @@ impl WorkspaceProvider for OutlineProvider {
             content_type: content_type.to_string(),
         })
     }
+}
+
+pub fn prosemirror_to_text(node: &Value) -> String {
+    let mut out = String::new();
+    render_pm_node(node, &mut out);
+    out.trim().to_string()
+}
+
+fn render_pm_node(node: &Value, out: &mut String) {
+    let ty = node.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    match ty {
+        "text" => {
+            if let Some(t) = node.get("text").and_then(|v| v.as_str()) {
+                out.push_str(t);
+            }
+        }
+        "mention" => {
+            let label = node
+                .get("attrs")
+                .and_then(|a| a.get("label"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("someone");
+            out.push('@');
+            out.push_str(label);
+        }
+        "hard_break" => out.push('\n'),
+        "paragraph" | "heading" => {
+            if !out.is_empty()
+                && !out.ends_with('\n')
+                && !out.ends_with("- ")
+                && !out.ends_with("- [ ] ")
+            {
+                out.push('\n');
+            }
+            if let Some(children) = node.get("content").and_then(|c| c.as_array()) {
+                for ch in children {
+                    render_pm_node(ch, out);
+                }
+            }
+        }
+        "bullet_list" | "ordered_list" | "checkbox_list" => {
+            if let Some(children) = node.get("content").and_then(|c| c.as_array()) {
+                for ch in children {
+                    if !out.is_empty() && !out.ends_with('\n') {
+                        out.push('\n');
+                    }
+                    out.push_str(if ty == "checkbox_list" {
+                        "- [ ] "
+                    } else {
+                        "- "
+                    });
+                    if let Some(inner) = ch.get("content").and_then(|c| c.as_array()) {
+                        for item_child in inner {
+                            render_pm_node(item_child, out);
+                        }
+                    }
+                }
+            }
+        }
+        "code_block" | "code_fence" => {
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push('`');
+            if let Some(children) = node.get("content").and_then(|c| c.as_array()) {
+                for ch in children {
+                    render_pm_node(ch, out);
+                }
+            }
+            out.push('`');
+        }
+        _ => {
+            if let Some(children) = node.get("content").and_then(|c| c.as_array()) {
+                for ch in children {
+                    render_pm_node(ch, out);
+                }
+            }
+        }
+    }
+}
+
+fn parse_comment(v: &Value) -> Option<OutlineComment> {
+    let id = v.get("id")?.as_str()?.to_string();
+    let document_id = v
+        .get("documentId")
+        .and_then(|x| x.as_str())
+        .unwrap_or("")
+        .to_string();
+    let text = v
+        .get("text")
+        .and_then(|x| x.as_str())
+        .map(str::to_string)
+        .or_else(|| v.get("data").map(prosemirror_to_text))
+        .unwrap_or_default();
+    let created_by = v.get("createdBy");
+    let reactions = v
+        .get("reactions")
+        .and_then(|r| r.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let emoji = item.get("emoji")?.as_str()?.to_string();
+                    let user_ids = item
+                        .get("userIds")
+                        .and_then(|u| u.as_array())
+                        .map(|ua| {
+                            ua.iter()
+                                .filter_map(|x| x.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    Some(CommentReaction { emoji, user_ids })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(OutlineComment {
+        id,
+        document_id,
+        parent_comment_id: v
+            .get("parentCommentId")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        text,
+        anchor_text: v
+            .get("anchorText")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        created_by_id: v
+            .get("createdById")
+            .and_then(|x| x.as_str())
+            .or_else(|| created_by.and_then(|u| u.get("id").and_then(|x| x.as_str())))
+            .unwrap_or("")
+            .to_string(),
+        created_by_name: created_by
+            .and_then(|u| u.get("name").and_then(|x| x.as_str()))
+            .unwrap_or("Teammate")
+            .to_string(),
+        created_by_color: created_by
+            .and_then(|u| u.get("color").and_then(|x| x.as_str()))
+            .map(str::to_string),
+        resolved_at: v
+            .get("resolvedAt")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        resolved_by_name: v
+            .get("resolvedBy")
+            .and_then(|u| u.get("name").and_then(|x| x.as_str()))
+            .map(str::to_string),
+        reactions,
+        created_at: v
+            .get("createdAt")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        updated_at: v
+            .get("updatedAt")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+fn parse_notification(v: &Value) -> Option<OutlineNotification> {
+    let id = v.get("id")?.as_str()?.to_string();
+    let actor = v.get("actor");
+    let doc = v.get("document");
+    let comment = v.get("comment");
+    let group = v.get("group");
+    Some(OutlineNotification {
+        id,
+        event: v
+            .get("event")
+            .and_then(|x| x.as_str())
+            .unwrap_or("documents.update")
+            .to_string(),
+        viewed_at: v
+            .get("viewedAt")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        created_at: v
+            .get("createdAt")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        actor_name: actor
+            .and_then(|a| a.get("name").and_then(|x| x.as_str()))
+            .map(str::to_string),
+        actor_color: actor
+            .and_then(|a| a.get("color").and_then(|x| x.as_str()))
+            .map(str::to_string),
+        document_id: v
+            .get("documentId")
+            .and_then(|x| x.as_str())
+            .or_else(|| doc.and_then(|d| d.get("id").and_then(|x| x.as_str())))
+            .map(str::to_string),
+        document_title: doc
+            .and_then(|d| d.get("title").and_then(|x| x.as_str()))
+            .map(str::to_string),
+        comment_text: comment
+            .and_then(|c| c.get("data").map(prosemirror_to_text))
+            .filter(|s| !s.is_empty()),
+        group_name: group
+            .and_then(|g| g.get("name").and_then(|x| x.as_str()))
+            .map(str::to_string),
+    })
+}
+
+fn parse_template(v: &Value) -> Option<OutlineTemplate> {
+    let id = v.get("id")?.as_str()?.to_string();
+    let title = v
+        .get("title")
+        .and_then(|x| x.as_str())
+        .unwrap_or("Untitled template")
+        .to_string();
+    let text = v
+        .get("text")
+        .and_then(|x| x.as_str())
+        .map(str::to_string)
+        .or_else(|| v.get("data").map(prosemirror_to_text))
+        .unwrap_or_default();
+    Some(OutlineTemplate {
+        id,
+        title,
+        collection_id: v
+            .get("collectionId")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        text,
+        updated_at: v
+            .get("updatedAt")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+    })
+}
+
+fn parse_revision(v: &Value) -> Option<OutlineRevision> {
+    let id = v.get("id")?.as_str()?.to_string();
+    let created_by = v.get("createdBy");
+    Some(OutlineRevision {
+        id,
+        document_id: v
+            .get("documentId")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+        title: v
+            .get("title")
+            .and_then(|x| x.as_str())
+            .unwrap_or("Untitled")
+            .to_string(),
+        text: v.get("text").and_then(|x| x.as_str()).map(str::to_string),
+        created_by_name: created_by
+            .and_then(|u| u.get("name").and_then(|x| x.as_str()))
+            .unwrap_or("Teammate")
+            .to_string(),
+        created_by_color: created_by
+            .and_then(|u| u.get("color").and_then(|x| x.as_str()))
+            .map(str::to_string),
+        created_at: v
+            .get("createdAt")
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string(),
+    })
+}
+
+fn parse_share(v: &Value) -> Option<OutlineShare> {
+    let id = v.get("id")?.as_str()?.to_string();
+    let url = v.get("url")?.as_str()?.to_string();
+    Some(OutlineShare {
+        id,
+        document_id: v
+            .get("documentId")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        published: v
+            .get("published")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        url,
+        include_child_documents: v
+            .get("includeChildDocuments")
+            .and_then(|x| x.as_bool())
+            .unwrap_or(false),
+        views: v.get("views").and_then(|x| x.as_i64()).unwrap_or(0),
+    })
+}
+
+fn parse_archived_doc(v: &Value) -> Option<ArchivedRemoteDoc> {
+    let remote_id = v.get("id")?.as_str()?.to_string();
+    Some(ArchivedRemoteDoc {
+        remote_id,
+        title: v
+            .get("title")
+            .and_then(|x| x.as_str())
+            .unwrap_or("Untitled")
+            .to_string(),
+        collection_remote_id: v
+            .get("collectionId")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        archived_at: v
+            .get("archivedAt")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        deleted_at: v
+            .get("deletedAt")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+        updated_at: v
+            .get("updatedAt")
+            .and_then(|x| x.as_str())
+            .map(str::to_string),
+    })
 }
 
 #[cfg(test)]
@@ -1520,5 +2374,141 @@ mod tests {
 
         let unpublished = provider.unpublish_note("doc-1").await.unwrap();
         assert!(unpublished.is_draft);
+    }
+
+    #[test]
+    fn prosemirror_to_text_renders_paragraphs_mentions_and_lists() {
+        let doc = json!({
+            "type": "doc",
+            "content": [
+                {
+                    "type": "paragraph",
+                    "content": [
+                        { "type": "text", "text": "Hey " },
+                        { "type": "mention", "attrs": { "label": "Priya Nair" } },
+                        { "type": "text", "text": " check this." }
+                    ]
+                },
+                {
+                    "type": "bullet_list",
+                    "content": [
+                        { "type": "list_item", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Step one" }] }] }
+                    ]
+                }
+            ]
+        });
+        assert_eq!(
+            prosemirror_to_text(&doc),
+            "Hey @Priya Nair check this.\n- Step one"
+        );
+    }
+
+    #[tokio::test]
+    async fn wave2_comments_notifications_templates_revisions_shares_archive() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..8 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (_m, path, _headers, _body) = read_http_request(&mut s).await;
+                let body = match path.as_str() {
+                    "/api/comments.list" => json!({
+                        "data": [{
+                            "id": "c-1",
+                            "documentId": "doc-1",
+                            "parentCommentId": null,
+                            "data": { "type": "doc", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Looks sharp!" }] }] },
+                            "anchorText": "Rollout",
+                            "createdBy": { "id": "u-1", "name": "Alex Rivera", "color": "#d44d49" },
+                            "createdById": "u-1",
+                            "reactions": [{ "emoji": "👍", "userIds": ["u-1"] }],
+                            "createdAt": "2026-12-29T00:00:00Z",
+                            "updatedAt": "2026-12-29T00:00:00Z"
+                        }]
+                    }),
+                    "/api/comments.resolve" => json!({
+                        "data": {
+                            "id": "c-1",
+                            "documentId": "doc-1",
+                            "data": { "type": "doc", "content": [{ "type": "paragraph", "content": [{ "type": "text", "text": "Looks sharp!" }] }] },
+                            "createdBy": { "id": "u-1", "name": "Alex Rivera" },
+                            "createdById": "u-1",
+                            "resolvedAt": "2026-12-29T01:00:00Z",
+                            "resolvedBy": { "id": "u-1", "name": "Alex Rivera" },
+                            "reactions": [],
+                            "createdAt": "2026-12-29T00:00:00Z",
+                            "updatedAt": "2026-12-29T01:00:00Z"
+                        }
+                    }),
+                    "/api/notifications.list" => json!({
+                        "data": {
+                            "unseen": 1,
+                            "notifications": [{
+                                "id": "n-1",
+                                "event": "documents.mention",
+                                "viewedAt": null,
+                                "createdAt": "2026-12-29T00:00:00Z",
+                                "actor": { "id": "u-2", "name": "Priya Nair", "color": "#4e7ab5" },
+                                "document": { "id": "doc-1", "title": "Deployment Runbook" }
+                            }]
+                        }
+                    }),
+                    "/api/templates.list" => json!({
+                        "data": [{ "id": "tpl-1", "title": "Weekly Sync", "text": "## Agenda\n- ", "collectionId": "col-1" }]
+                    }),
+                    "/api/revisions.list" => json!({
+                        "data": [{ "id": "rev-1", "documentId": "doc-1", "title": "Deployment Runbook", "createdBy": { "id": "u-1", "name": "Alex Rivera" }, "createdAt": "2026-12-29T00:00:00Z" }]
+                    }),
+                    "/api/revisions.info" => json!({
+                        "data": { "id": "rev-1", "documentId": "doc-1", "title": "Deployment Runbook", "text": "Old content", "createdBy": { "id": "u-1", "name": "Alex Rivera" }, "createdAt": "2026-12-29T00:00:00Z" }
+                    }),
+                    "/api/documents.archived" => json!({
+                        "data": [{ "id": "doc-old", "title": "Legacy Spec", "archivedAt": "2026-12-20T00:00:00Z" }]
+                    }),
+                    "/api/documents.restore" => json!({
+                        "data": { "id": "doc-old", "urlId": "old", "title": "Legacy Spec", "text": "Back!", "revision": 2, "publishedAt": "2026-12-20T00:00:00Z" }
+                    }),
+                    _ => json!({ "data": {} }),
+                };
+                write_http_response(
+                    &mut s,
+                    "200 OK",
+                    "application/json",
+                    &[],
+                    body.to_string().as_bytes(),
+                )
+                .await;
+            }
+        });
+
+        let provider = OutlineProvider::with_api_token(&format!("http://{addr}"), "tok-1").unwrap();
+        let comments = provider.list_comments("doc-1").await.unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].text, "Looks sharp!");
+        assert_eq!(comments[0].reactions[0].emoji, "👍");
+
+        let resolved = provider.resolve_comment("c-1", true).await.unwrap();
+        assert!(resolved.resolved_at.is_some());
+
+        let page = provider.list_notifications().await.unwrap();
+        assert_eq!(page.unseen, 1);
+        assert_eq!(
+            page.notifications[0].document_title.as_deref(),
+            Some("Deployment Runbook")
+        );
+
+        let templates = provider.list_templates().await.unwrap();
+        assert_eq!(templates[0].title, "Weekly Sync");
+
+        let revs = provider.list_revisions("doc-1").await.unwrap();
+        assert_eq!(revs[0].id, "rev-1");
+        let full_rev = provider.get_revision("rev-1").await.unwrap();
+        assert_eq!(full_rev.text.as_deref(), Some("Old content"));
+
+        let archived = provider.list_archived_notes().await.unwrap();
+        assert_eq!(archived[0].title, "Legacy Spec");
+        let restored = provider.restore_note("doc-old").await.unwrap();
+        assert_eq!(restored.content_md, "Back!");
     }
 }

@@ -25,7 +25,7 @@ Community feedback and ideas are welcome anytime in [GitHub Discussions](https:/
 
 Focus: complete Outline parity quietly without adding clutter, and make OutNote effortless to install on Windows, macOS, and Linux.
 
-- [ ] **Outline Wave 2 (v1.2.0):** On-demand Comments drawer (threaded replies, `@mentions`, reactions, resolve), Notifications inbox bell, Templates (*New from Template* / *Save as Template*), Revision History viewer & restore, Public Share links & Collaborators
+- [x] **Outline Native Wave 2 (v1.2.0):** On-demand Comments drawer (threaded replies, `@mentions`, reactions, resolve), Notifications inbox bell, Templates (*New from Template* / *Save as Template*), Revision History viewer & restore, Public Share links & Collaborators, and Archive/Trash restore
 - [ ] **Outline Wave 3 (v1.3.0):** Cross-note **Tasks** smart view (filterable by *Assigned to me* / *All* / *Others* with 1-click check-off), Archive & Trash browser, document emoji icons, and PDF/file attachment cards
 - [ ] Drag-and-drop note moving across collections and sub-note reparenting
 - [ ] Image drag-and-drop, paste preview polish, and inline image width controls

@@ -39,6 +39,96 @@ export interface WorkspaceGroup {
 
 export type MentionType = "user" | "group" | "date" | "document" | "collection";
 
+export interface CommentReaction {
+  emoji: string;
+  userIds: string[];
+}
+
+export interface OutlineComment {
+  id: string;
+  documentId: string;
+  parentCommentId: string | null;
+  text: string;
+  anchorText: string | null;
+  createdById: string;
+  createdByName: string;
+  createdByColor: string | null;
+  resolvedAt: string | null;
+  resolvedByName: string | null;
+  reactions: CommentReaction[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OutlineNotification {
+  id: string;
+  event: string;
+  viewedAt: string | null;
+  createdAt: string;
+  actorName: string | null;
+  actorColor: string | null;
+  documentId: string | null;
+  documentTitle: string | null;
+  commentText: string | null;
+  groupName: string | null;
+}
+
+export interface OutlineNotificationsPage {
+  notifications: OutlineNotification[];
+  unseen: number;
+}
+
+export interface OutlineTemplate {
+  id: string;
+  title: string;
+  collectionId: string | null;
+  text: string;
+  updatedAt: string | null;
+}
+
+export interface OutlineRevision {
+  id: string;
+  documentId: string;
+  title: string;
+  text: string | null;
+  createdByName: string;
+  createdByColor: string | null;
+  createdAt: string;
+}
+
+export interface OutlineShare {
+  id: string;
+  documentId: string | null;
+  published: boolean;
+  url: string;
+  includeChildDocuments: boolean;
+  views: number;
+}
+
+export interface OutlineCollaborator {
+  membershipId: string;
+  targetId: string;
+  kind: "user" | "group";
+  name: string;
+  email: string | null;
+  color: string | null;
+  permission: "read" | "read_write";
+}
+
+export interface ArchivedRemoteDoc {
+  remoteId: string;
+  title: string;
+  collectionRemoteId: string | null;
+  archivedAt: string | null;
+  deletedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ArchivedAndDeletedDocs {
+  archived: ArchivedRemoteDoc[];
+  deleted: ArchivedRemoteDoc[];
+}
+
 export interface Collection {
   id: string;
   workspaceId: string;

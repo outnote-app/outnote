@@ -2,10 +2,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::Utc;
 use outnote_core::{
-    AppSettings, AuthMode, CachedAttachment, Collection, ConflictInfo, ConflictResolution,
-    LocalFolderProvider, Note, NoteFilter, NoteSummary, OutlineProvider, SearchHit, SyncEngine,
-    SyncResult, TagCount, Workspace, WorkspaceGroup, WorkspaceKind, WorkspaceProvider,
-    WorkspaceUser,
+    AppSettings, ArchivedAndDeletedDocs, AuthMode, CachedAttachment, Collection, ConflictInfo,
+    ConflictResolution, LocalFolderProvider, Note, NoteFilter, NoteSummary, OutlineCollaborator,
+    OutlineComment, OutlineNotificationsPage, OutlineProvider, OutlineRevision, OutlineShare,
+    OutlineTemplate, SearchHit, SyncEngine, SyncResult, TagCount, Workspace, WorkspaceGroup,
+    WorkspaceKind, WorkspaceProvider, WorkspaceUser,
 };
 use tauri::{AppHandle, State};
 use uuid::Uuid;
@@ -955,4 +956,394 @@ pub async fn export_note_markdown(
         format!("# {}\n\n{}", note.title, note.content_md)
     };
     std::fs::write(&dest_path, content.as_bytes()).map_err(err_str)
+}
+
+fn outline_provider_for_workspace(
+    state: &AppState,
+    ws: &Workspace,
+) -> Result<OutlineProvider, String> {
+    if ws.kind != WorkspaceKind::Outline {
+        return Err("This feature is available on Outline workspaces.".into());
+    }
+    let base_url = ws
+        .base_url
+        .as_deref()
+        .ok_or_else(|| "Missing Outline server URL".to_string())?;
+    let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+    OutlineProvider::new(base_url, auth).map_err(err_str)
+}
+
+fn outline_context_for_note(
+    state: &AppState,
+    note_id: &str,
+) -> Result<(OutlineProvider, String, Note), String> {
+    let (ws, note) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(note_id).map_err(err_str)?;
+        let ws = db.get_workspace(&note.workspace_id).map_err(err_str)?;
+        (ws, note)
+    };
+    let rid = note
+        .remote_id
+        .clone()
+        .ok_or_else(|| "Sync this note to Outline first.".to_string())?;
+    let provider = outline_provider_for_workspace(state, &ws)?;
+    Ok((provider, rid, note))
+}
+
+#[tauri::command]
+pub async fn list_comments(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Vec<OutlineComment>, String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider.list_comments(&rid).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn create_comment(
+    state: State<'_, AppState>,
+    note_id: String,
+    text: String,
+    parent_comment_id: Option<String>,
+) -> Result<OutlineComment, String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider
+        .create_comment(&rid, &text, parent_comment_id.as_deref())
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn resolve_comment(
+    state: State<'_, AppState>,
+    note_id: String,
+    comment_id: String,
+    resolved: bool,
+) -> Result<OutlineComment, String> {
+    let (provider, _, _) = outline_context_for_note(&state, &note_id)?;
+    provider
+        .resolve_comment(&comment_id, resolved)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn delete_comment(
+    state: State<'_, AppState>,
+    note_id: String,
+    comment_id: String,
+) -> Result<(), String> {
+    let (provider, _, _) = outline_context_for_note(&state, &note_id)?;
+    provider.delete_comment(&comment_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn toggle_comment_reaction(
+    state: State<'_, AppState>,
+    note_id: String,
+    comment_id: String,
+    emoji: String,
+    add: bool,
+) -> Result<(), String> {
+    let (provider, _, _) = outline_context_for_note(&state, &note_id)?;
+    provider
+        .toggle_comment_reaction(&comment_id, &emoji, add)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_notifications(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<OutlineNotificationsPage, String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let provider = outline_provider_for_workspace(&state, &ws)?;
+    provider.list_notifications().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn mark_notification_viewed(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    notification_id: String,
+) -> Result<(), String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let provider = outline_provider_for_workspace(&state, &ws)?;
+    provider
+        .mark_notification_viewed(&notification_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn mark_all_notifications_viewed(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<(), String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let provider = outline_provider_for_workspace(&state, &ws)?;
+    provider
+        .mark_all_notifications_viewed()
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_templates(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<OutlineTemplate>, String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let provider = outline_provider_for_workspace(&state, &ws)?;
+    provider.list_templates().await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn create_note_from_template(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    template_id: String,
+    collection_id: Option<String>,
+) -> Result<Note, String> {
+    let (ws, col_remote_id) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let ws = db.get_workspace(&workspace_id).map_err(err_str)?;
+        let cols = db.list_collections(&ws.id).map_err(err_str)?;
+        let col_rid = collection_id
+            .as_deref()
+            .and_then(|cid| cols.iter().find(|c| c.id == cid))
+            .or_else(|| cols.first())
+            .and_then(|c| c.remote_id.clone());
+        (ws, col_rid)
+    };
+    let provider = outline_provider_for_workspace(&state, &ws)?;
+    let rn = provider
+        .create_note_from_template(&template_id, col_remote_id.as_deref(), None)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    let local_col_id = rn.collection_remote_id.as_deref().and_then(|crid| {
+        db.find_collection_by_remote_id(&workspace_id, crid)
+            .ok()
+            .flatten()
+            .map(|c| c.id)
+    });
+    db.upsert_remote_note(
+        &workspace_id,
+        local_col_id.as_deref().or(collection_id.as_deref()),
+        None,
+        &rn.remote_id,
+        rn.remote_url_id.as_deref(),
+        &rn.title,
+        &rn.content_md,
+        rn.is_draft,
+        rn.revision,
+        rn.updated_at.as_deref(),
+        rn.created_at.as_deref(),
+    )
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn templatize_note(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<OutlineTemplate, String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider.templatize_note(&rid).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_revisions(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Vec<OutlineRevision>, String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider.list_revisions(&rid).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_revision(
+    state: State<'_, AppState>,
+    note_id: String,
+    revision_id: String,
+) -> Result<OutlineRevision, String> {
+    let (provider, _, _) = outline_context_for_note(&state, &note_id)?;
+    provider.get_revision(&revision_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn restore_revision(
+    state: State<'_, AppState>,
+    note_id: String,
+    revision_id: String,
+) -> Result<Note, String> {
+    let (provider, rid, note) = outline_context_for_note(&state, &note_id)?;
+    let rev = provider.get_revision(&revision_id).await.map_err(err_str)?;
+    let restored_md = rev.text.unwrap_or_else(|| note.content_md.clone());
+    let updated = provider
+        .update_note(&rid, &rev.title, &restored_md)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.upsert_remote_note(
+        &note.workspace_id,
+        note.collection_id.as_deref(),
+        note.parent_note_id.as_deref(),
+        &updated.remote_id,
+        updated.remote_url_id.as_deref(),
+        &updated.title,
+        &updated.content_md,
+        updated.is_draft,
+        updated.revision,
+        updated.updated_at.as_deref(),
+        Some(&note.created_at),
+    )
+    .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn get_document_share(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Option<OutlineShare>, String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider.get_document_share(&rid).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn upsert_document_share(
+    state: State<'_, AppState>,
+    note_id: String,
+    published: bool,
+    include_child_documents: bool,
+) -> Result<OutlineShare, String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider
+        .upsert_document_share(&rid, published, include_child_documents)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn revoke_document_share(
+    state: State<'_, AppState>,
+    note_id: String,
+    share_id: String,
+) -> Result<(), String> {
+    let (provider, _, _) = outline_context_for_note(&state, &note_id)?;
+    provider.revoke_share(&share_id).await.map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_document_collaborators(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Vec<OutlineCollaborator>, String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider
+        .list_document_collaborators(&rid)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn add_document_collaborator(
+    state: State<'_, AppState>,
+    note_id: String,
+    kind: String,
+    target_id: String,
+    permission: String,
+) -> Result<(), String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider
+        .add_document_collaborator(&rid, &kind, &target_id, &permission)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn remove_document_collaborator(
+    state: State<'_, AppState>,
+    note_id: String,
+    kind: String,
+    target_id: String,
+) -> Result<(), String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider
+        .remove_document_collaborator(&rid, &kind, &target_id)
+        .await
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn archive_note(state: State<'_, AppState>, note_id: String) -> Result<(), String> {
+    let (provider, rid, _) = outline_context_for_note(&state, &note_id)?;
+    provider.archive_note(&rid).await.map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.delete_note(&note_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_archived_and_deleted(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<ArchivedAndDeletedDocs, String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let provider = outline_provider_for_workspace(&state, &ws)?;
+    let archived = provider.list_archived_notes().await.unwrap_or_default();
+    let deleted = provider.list_deleted_notes().await.unwrap_or_default();
+    Ok(ArchivedAndDeletedDocs { archived, deleted })
+}
+
+#[tauri::command]
+pub async fn restore_remote_note(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    remote_id: String,
+) -> Result<Note, String> {
+    let ws = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_workspace(&workspace_id).map_err(err_str)?
+    };
+    let provider = outline_provider_for_workspace(&state, &ws)?;
+    let rn = provider.restore_note(&remote_id).await.map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    let local_col_id = rn.collection_remote_id.as_deref().and_then(|crid| {
+        db.find_collection_by_remote_id(&workspace_id, crid)
+            .ok()
+            .flatten()
+            .map(|c| c.id)
+    });
+    db.upsert_remote_note(
+        &workspace_id,
+        local_col_id.as_deref(),
+        None,
+        &rn.remote_id,
+        rn.remote_url_id.as_deref(),
+        &rn.title,
+        &rn.content_md,
+        rn.is_draft,
+        rn.revision,
+        rn.updated_at.as_deref(),
+        rn.created_at.as_deref(),
+    )
+    .map_err(err_str)
 }

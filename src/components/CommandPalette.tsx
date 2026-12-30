@@ -1,14 +1,19 @@
 import React, { useEffect, useState } from "react";
 import {
+  Archive,
   ArrowUpCircle,
   Calculator,
   Command,
   Copy,
+  FilePlus2,
   FileText,
+  History,
   Keyboard,
+  MessageSquare,
   RefreshCw,
   RotateCcw,
   Search,
+  Share2,
   SquarePen,
 } from "lucide-react";
 import { api } from "../lib/api";
@@ -30,6 +35,12 @@ interface CommandPaletteProps {
   onToggleFocus: () => void;
   onSync: () => void;
   onOpenWorkspaces: () => void;
+  isOutlineWorkspace: boolean;
+  onOpenTemplates: () => void;
+  onOpenHistory: () => void;
+  onOpenShare: () => void;
+  onToggleComments: () => void;
+  onOpenArchive: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -48,6 +59,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleFocus,
   onSync,
   onOpenWorkspaces,
+  isOutlineWorkspace,
+  onOpenTemplates,
+  onOpenHistory,
+  onOpenShare,
+  onToggleComments,
+  onOpenArchive,
 }) => {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -86,6 +103,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const quickActions = [
     { id: "new", label: "New Note", shortcut: "Ctrl+N", icon: <SquarePen size={14} />, run: onCreateNote },
+    ...(isOutlineWorkspace
+      ? [
+          { id: "tpl", label: "New from Template…", shortcut: "", icon: <FilePlus2 size={14} />, run: onOpenTemplates },
+          { id: "cmt", label: "Toggle Comments", shortcut: "", icon: <MessageSquare size={14} />, run: onToggleComments },
+          { id: "hist", label: "Version History", shortcut: "", icon: <History size={14} />, run: onOpenHistory },
+          { id: "share", label: "Share Note…", shortcut: "", icon: <Share2 size={14} />, run: onOpenShare },
+          { id: "arch", label: "Archived & Trash…", shortcut: "", icon: <Archive size={14} />, run: onOpenArchive },
+        ]
+      : []),
     { id: "find", label: "Find in Note", shortcut: "Ctrl+F", icon: <Search size={14} />, run: onFindInNote },
     { id: "dup", label: "Duplicate Note", shortcut: "Ctrl+Shift+D", icon: <Copy size={14} />, run: onDuplicateNote },
     { id: "focus", label: "Toggle Focus Mode", shortcut: "Ctrl+\\", icon: <Command size={14} />, run: onToggleFocus },

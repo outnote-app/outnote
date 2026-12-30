@@ -88,6 +88,116 @@ pub struct WorkspaceGroup {
     pub member_count: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentReaction {
+    pub emoji: String,
+    pub user_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineComment {
+    pub id: String,
+    pub document_id: String,
+    pub parent_comment_id: Option<String>,
+    pub text: String,
+    pub anchor_text: Option<String>,
+    pub created_by_id: String,
+    pub created_by_name: String,
+    pub created_by_color: Option<String>,
+    pub resolved_at: Option<String>,
+    pub resolved_by_name: Option<String>,
+    pub reactions: Vec<CommentReaction>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineNotification {
+    pub id: String,
+    pub event: String,
+    pub viewed_at: Option<String>,
+    pub created_at: String,
+    pub actor_name: Option<String>,
+    pub actor_color: Option<String>,
+    pub document_id: Option<String>,
+    pub document_title: Option<String>,
+    pub comment_text: Option<String>,
+    pub group_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineNotificationsPage {
+    pub notifications: Vec<OutlineNotification>,
+    pub unseen: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineTemplate {
+    pub id: String,
+    pub title: String,
+    pub collection_id: Option<String>,
+    pub text: String,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineRevision {
+    pub id: String,
+    pub document_id: String,
+    pub title: String,
+    pub text: Option<String>,
+    pub created_by_name: String,
+    pub created_by_color: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineShare {
+    pub id: String,
+    pub document_id: Option<String>,
+    pub published: bool,
+    pub url: String,
+    pub include_child_documents: bool,
+    pub views: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OutlineCollaborator {
+    pub membership_id: String,
+    pub target_id: String,
+    pub kind: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub color: Option<String>,
+    pub permission: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedRemoteDoc {
+    pub remote_id: String,
+    pub title: String,
+    pub collection_remote_id: Option<String>,
+    pub archived_at: Option<String>,
+    pub deleted_at: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchivedAndDeletedDocs {
+    pub archived: Vec<ArchivedRemoteDoc>,
+    pub deleted: Vec<ArchivedRemoteDoc>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Collection {

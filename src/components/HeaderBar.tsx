@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import {
+  Archive,
   ArrowUpCircle,
+  Bell,
   Calculator,
   ChevronRight,
   Columns2,
@@ -9,9 +11,11 @@ import {
   ExternalLink,
   FilePlus2,
   FolderInput,
+  History,
   Keyboard,
   Layers,
   Loader2,
+  MessageSquare,
   Minus,
   MoreHorizontal,
   PanelLeft,
@@ -19,6 +23,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Share2,
   SlidersHorizontal,
   Square,
   SquarePen,
@@ -33,9 +38,11 @@ import type {
   EditorWidthId,
   FontFamilyId,
   Note,
+  OutlineNotification,
   ThemeId,
   Workspace,
 } from "../lib/types";
+import { NotificationsPopover } from "./NotificationsPopover";
 
 interface HeaderBarProps {
   showSidebar: boolean;
@@ -71,6 +78,20 @@ interface HeaderBarProps {
   onDeleteNote: () => void;
   onOpenWorkspaces: () => void;
   onBreadcrumbClick: () => void;
+  isOutlineWorkspace: boolean;
+  notifications: OutlineNotification[];
+  unseenNotifications: number;
+  notificationsLoading: boolean;
+  onOpenNotifications: () => void;
+  onMarkAllNotificationsRead: () => void;
+  onSelectNotification: (n: OutlineNotification) => void;
+  commentsOpen: boolean;
+  openCommentCount: number;
+  onToggleComments: () => void;
+  onOpenHistory: () => void;
+  onOpenShare: () => void;
+  onSaveAsTemplate: () => void;
+  onArchiveNote: () => void;
 }
 
 const THEMES: Array<{ id: ThemeId; label: string; bg: string; accent: string }> = [
@@ -119,8 +140,22 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onDeleteNote,
   onOpenWorkspaces,
   onBreadcrumbClick,
+  isOutlineWorkspace,
+  notifications,
+  unseenNotifications,
+  notificationsLoading,
+  onOpenNotifications,
+  onMarkAllNotificationsRead,
+  onSelectNotification,
+  commentsOpen,
+  openCommentCount,
+  onToggleComments,
+  onOpenHistory,
+  onOpenShare,
+  onSaveAsTemplate,
+  onArchiveNote,
 }) => {
-  const [openMenu, setOpenMenu] = useState<"appearance" | "more" | null>(null);
+  const [openMenu, setOpenMenu] = useState<"appearance" | "more" | "notifications" | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
 
@@ -438,6 +473,62 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           <Calculator size={14} strokeWidth={1.75} />
         </button>
 
+        {isOutlineWorkspace && activeNote && (
+          <button
+            className="icon-btn relative"
+            data-accent={commentsOpen}
+            onClick={onToggleComments}
+            title="Comments"
+            aria-label="Toggle Comments"
+          >
+            <MessageSquare size={14} strokeWidth={1.75} />
+            {openCommentCount > 0 && (
+              <span
+                className="absolute right-0.5 top-0.5 flex h-3.5 min-w-[14px] items-center justify-center rounded-full px-1 text-[9px] font-semibold tabular-nums text-white"
+                style={{ background: "var(--accent)" }}
+              >
+                {openCommentCount > 9 ? "9+" : openCommentCount}
+              </span>
+            )}
+          </button>
+        )}
+
+        {isOutlineWorkspace && (
+          <div className="relative">
+            <button
+              className="icon-btn relative"
+              data-active={openMenu === "notifications"}
+              onClick={() => {
+                setMoveOpen(false);
+                setOpenMenu((m) => {
+                  const next = m === "notifications" ? null : "notifications";
+                  if (next === "notifications") onOpenNotifications();
+                  return next;
+                });
+              }}
+              title="Notifications"
+              aria-label="Notifications"
+            >
+              <Bell size={14} strokeWidth={1.75} />
+              {unseenNotifications > 0 && (
+                <span
+                  className="absolute right-1.5 top-1.5 h-[6px] w-[6px] rounded-full"
+                  style={{ background: "var(--accent)" }}
+                />
+              )}
+            </button>
+            <NotificationsPopover
+              open={openMenu === "notifications"}
+              onClose={closeMenus}
+              notifications={notifications}
+              unseen={unseenNotifications}
+              loading={notificationsLoading}
+              onMarkAllRead={onMarkAllNotificationsRead}
+              onSelectNotification={onSelectNotification}
+            />
+          </div>
+        )}
+
         {activeNote && (
           <button
             className="icon-btn"
@@ -731,7 +822,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.1.0</span>
+                  <span>OutNote v1.2.0</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"
@@ -853,6 +944,55 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                           </div>
                         )}
                       </div>
+                    )}
+
+                    {isOutlineWorkspace && (
+                      <>
+                        <button
+                          onClick={() => {
+                            closeMenus();
+                            onOpenShare();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Share2 size={14} style={{ color: "var(--text-muted)" }} />
+                          Share…
+                        </button>
+                        <button
+                          onClick={() => {
+                            closeMenus();
+                            onOpenHistory();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <History size={14} style={{ color: "var(--text-muted)" }} />
+                          Version History
+                        </button>
+                        <button
+                          onClick={() => {
+                            closeMenus();
+                            onSaveAsTemplate();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <FilePlus2 size={14} style={{ color: "var(--text-muted)" }} />
+                          Save as Template
+                        </button>
+                        <button
+                          onClick={() => {
+                            closeMenus();
+                            onArchiveNote();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-primary)" }}
+                        >
+                          <Archive size={14} style={{ color: "var(--text-muted)" }} />
+                          Archive note
+                        </button>
+                      </>
                     )}
 
                     <button

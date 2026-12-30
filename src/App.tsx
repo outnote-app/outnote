@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AddWorkspaceModal } from "./components/AddWorkspaceModal";
+import { ArchiveTrashModal } from "./components/ArchiveTrashModal";
 import { CommandPalette } from "./components/CommandPalette";
+import { CommentsDrawer } from "./components/CommentsDrawer";
 import { EditorPane } from "./components/EditorPane";
 import { HeaderBar } from "./components/HeaderBar";
+import { HistoryDrawer } from "./components/HistoryDrawer";
 import { NoteList } from "./components/NoteList";
+import { ShareModal } from "./components/ShareModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { Sidebar } from "./components/Sidebar";
+import { TemplatesModal } from "./components/TemplatesModal";
 import {
   api,
   applyWebviewZoom,
@@ -23,10 +28,17 @@ import {
 import type {
   ActiveScope,
   AppSettings,
+  ArchivedAndDeletedDocs,
   Collection,
   ConflictResolution,
   Note,
   NoteSummary,
+  OutlineCollaborator,
+  OutlineComment,
+  OutlineNotification,
+  OutlineRevision,
+  OutlineShare,
+  OutlineTemplate,
   TagCount,
   Workspace,
   WorkspaceGroup,
@@ -78,6 +90,36 @@ export default function App() {
   const [workspaceUsers, setWorkspaceUsers] = useState<WorkspaceUser[]>([]);
   const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceGroup[]>([]);
   const [backlinks, setBacklinks] = useState<NoteSummary[]>([]);
+
+  // Outline Wave 2 state
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [comments, setComments] = useState<OutlineComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+
+  const [notifications, setNotifications] = useState<OutlineNotification[]>([]);
+  const [unseenNotifications, setUnseenNotifications] = useState(0);
+  const [notificationsLoading, setNotificationsLoading] = useState(false);
+
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [revisions, setRevisions] = useState<OutlineRevision[]>([]);
+  const [selectedRevision, setSelectedRevision] = useState<OutlineRevision | null>(null);
+  const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const [restoringRevision, setRestoringRevision] = useState(false);
+
+  const [shareOpen, setShareOpen] = useState(false);
+  const [docShare, setDocShare] = useState<OutlineShare | null>(null);
+  const [docCollaborators, setDocCollaborators] = useState<OutlineCollaborator[]>([]);
+
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [templates, setTemplates] = useState<OutlineTemplate[]>([]);
+  const [templatesLoading, setTemplatesLoading] = useState(false);
+
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveData, setArchiveData] = useState<ArchivedAndDeletedDocs>({
+    archived: [],
+    deleted: [],
+  });
+  const [archiveLoading, setArchiveLoading] = useState(false);
 
   const [scope, setScope] = useState<ActiveScope>({ kind: "all" });
   const [filterQuery, setFilterQuery] = useState("");
@@ -669,6 +711,390 @@ export default function App() {
     };
   }, [activeNote?.id, allNotesMeta]);
 
+  // Outline Wave 2: load notifications when active workspace is Outline
+  const isOutlineWorkspace = activeWorkspace?.kind === "outline";
+  const loadNotifications = useCallback(async (wsId: string) => {
+    setNotificationsLoading(true);
+    try {
+      const page = await api.listNotifications(wsId);
+      setNotifications(page.notifications);
+      setUnseenNotifications(page.unseen);
+    } catch {
+      // Best-effort polling
+    } finally {
+      setNotificationsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeWorkspace || activeWorkspace.kind !== "outline") {
+      setNotifications([]);
+      setUnseenNotifications(0);
+      setCommentsOpen(false);
+      setHistoryOpen(false);
+      return;
+    }
+    void loadNotifications(activeWorkspace.id);
+  }, [activeWorkspace?.id, activeWorkspace?.kind, activeWorkspace?.lastSyncedAt, loadNotifications]);
+
+  // Load comments when switching notes in an Outline workspace
+  const loadComments = useCallback(async (noteId: string) => {
+    setCommentsLoading(true);
+    try {
+      const list = await api.listComments(noteId);
+      setComments(list);
+    } catch {
+      setComments([]);
+    } finally {
+      setCommentsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!activeNote || !isOutlineWorkspace) {
+      setComments([]);
+      return;
+    }
+    void loadComments(activeNote.id);
+  }, [activeNote?.id, isOutlineWorkspace, loadComments]);
+
+  const handleToggleComments = useCallback(() => {
+    setCommentsOpen((prev) => {
+      const next = !prev;
+      if (next) setHistoryOpen(false);
+      return next;
+    });
+  }, []);
+
+  const handleCreateComment = useCallback(
+    async (text: string, parentCommentId: string | null) => {
+      if (!activeNote) return;
+      try {
+        await api.createComment(activeNote.id, text, parentCommentId);
+        await loadComments(activeNote.id);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not post comment");
+      }
+    },
+    [activeNote, loadComments, showToast],
+  );
+
+  const handleResolveComment = useCallback(
+    async (commentId: string, resolved: boolean) => {
+      if (!activeNote) return;
+      try {
+        await api.resolveComment(activeNote.id, commentId, resolved);
+        await loadComments(activeNote.id);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not update thread");
+      }
+    },
+    [activeNote, loadComments, showToast],
+  );
+
+  const handleDeleteComment = useCallback(
+    async (commentId: string) => {
+      if (!activeNote) return;
+      try {
+        await api.deleteComment(activeNote.id, commentId);
+        await loadComments(activeNote.id);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not delete comment");
+      }
+    },
+    [activeNote, loadComments, showToast],
+  );
+
+  const handleToggleCommentReaction = useCallback(
+    async (commentId: string, emoji: string, add: boolean) => {
+      if (!activeNote) return;
+      try {
+        await api.toggleCommentReaction(activeNote.id, commentId, emoji, add);
+        await loadComments(activeNote.id);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not react");
+      }
+    },
+    [activeNote, loadComments, showToast],
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    if (!activeWorkspace) return;
+    void api
+      .markAllNotificationsViewed(activeWorkspace.id)
+      .then(() => {
+        setNotifications((prev) =>
+          prev.map((n) => ({ ...n, viewedAt: n.viewedAt ?? new Date().toISOString() })),
+        );
+        setUnseenNotifications(0);
+      })
+      .catch(() => {});
+  }, [activeWorkspace]);
+
+  const handleSelectNotification = useCallback(
+    (n: OutlineNotification) => {
+      if (activeWorkspace && !n.viewedAt) {
+        void api.markNotificationViewed(activeWorkspace.id, n.id).then(() => {
+          setNotifications((prev) =>
+            prev.map((x) =>
+              x.id === n.id ? { ...x, viewedAt: new Date().toISOString() } : x,
+            ),
+          );
+          setUnseenNotifications((u) => Math.max(0, u - 1));
+        });
+      }
+      if (n.documentId) {
+        const match = allNotesMeta.find(
+          (note) =>
+            note.remoteId === n.documentId ||
+            note.id === n.documentId ||
+            note.title === n.documentTitle,
+        );
+        if (match) {
+          void handleSelectNote(match.id);
+        } else {
+          showToast("Sync workspace to open this note");
+        }
+      }
+    },
+    [activeWorkspace, allNotesMeta, handleSelectNote, showToast],
+  );
+
+  const handleOpenHistory = useCallback(async () => {
+    if (!activeNote || !isOutlineWorkspace) return;
+    setCommentsOpen(false);
+    setHistoryOpen(true);
+    setSelectedRevision(null);
+    setRevisionsLoading(true);
+    try {
+      const list = await api.listRevisions(activeNote.id);
+      setRevisions(list);
+      if (list[0]) {
+        const full = await api.getRevision(activeNote.id, list[0].id).catch(() => list[0]);
+        setSelectedRevision(full);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not load history");
+      setRevisions([]);
+    } finally {
+      setRevisionsLoading(false);
+    }
+  }, [activeNote, isOutlineWorkspace, showToast]);
+
+  const handleSelectRevision = useCallback(
+    async (rev: OutlineRevision) => {
+      if (!activeNote) return;
+      setSelectedRevision(rev);
+      if (rev.text === null) {
+        const full = await api.getRevision(activeNote.id, rev.id).catch(() => rev);
+        setSelectedRevision(full);
+      }
+    },
+    [activeNote],
+  );
+
+  const handleRestoreRevision = useCallback(
+    async (revisionId: string) => {
+      if (!activeNote) return;
+      setRestoringRevision(true);
+      try {
+        const restored = await api.restoreRevision(activeNote.id, revisionId);
+        setActiveNote(restored);
+        setExternalReloadVersion((v) => v + 1);
+        setSaveStatus("synced");
+        setHistoryOpen(false);
+        await refreshData(scope, filterQuery, sortBy);
+        showToast("Version restored");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not restore version");
+      } finally {
+        setRestoringRevision(false);
+      }
+    },
+    [activeNote, refreshData, scope, filterQuery, sortBy, showToast],
+  );
+
+  const handleOpenShare = useCallback(async () => {
+    if (!activeNote || !isOutlineWorkspace) return;
+    setShareOpen(true);
+    try {
+      const [share, collabs] = await Promise.all([
+        api.getDocumentShare(activeNote.id).catch(() => null),
+        api.listDocumentCollaborators(activeNote.id).catch(() => [] as OutlineCollaborator[]),
+      ]);
+      setDocShare(share);
+      setDocCollaborators(collabs);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not load sharing");
+    }
+  }, [activeNote, isOutlineWorkspace, showToast]);
+
+  const handleTogglePublicShare = useCallback(
+    async (published: boolean, includeChildren: boolean) => {
+      if (!activeNote) return;
+      try {
+        const updated = await api.upsertDocumentShare(
+          activeNote.id,
+          published,
+          includeChildren,
+        );
+        setDocShare(updated);
+        showToast(published ? "Public link enabled" : "Public link disabled");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not update share link");
+      }
+    },
+    [activeNote, showToast],
+  );
+
+  const handleRevokeShare = useCallback(
+    async (shareId: string) => {
+      if (!activeNote) return;
+      try {
+        await api.revokeDocumentShare(activeNote.id, shareId);
+        setDocShare(null);
+        showToast("Public link revoked");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not revoke link");
+      }
+    },
+    [activeNote, showToast],
+  );
+
+  const handleAddCollaborator = useCallback(
+    async (kind: "user" | "group", targetId: string, permission: "read" | "read_write") => {
+      if (!activeNote) return;
+      try {
+        await api.addDocumentCollaborator(activeNote.id, kind, targetId, permission);
+        const collabs = await api.listDocumentCollaborators(activeNote.id);
+        setDocCollaborators(collabs);
+        showToast("Collaborator added");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not add collaborator");
+      }
+    },
+    [activeNote, showToast],
+  );
+
+  const handleRemoveCollaborator = useCallback(
+    async (kind: "user" | "group", targetId: string) => {
+      if (!activeNote) return;
+      try {
+        await api.removeDocumentCollaborator(activeNote.id, kind, targetId);
+        const collabs = await api.listDocumentCollaborators(activeNote.id);
+        setDocCollaborators(collabs);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not remove collaborator");
+      }
+    },
+    [activeNote, showToast],
+  );
+
+  const handleOpenTemplates = useCallback(async () => {
+    if (!activeWorkspace || activeWorkspace.kind !== "outline") return;
+    setTemplatesOpen(true);
+    setTemplatesLoading(true);
+    try {
+      const list = await api.listTemplates(activeWorkspace.id);
+      setTemplates(list);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not load templates");
+      setTemplates([]);
+    } finally {
+      setTemplatesLoading(false);
+    }
+  }, [activeWorkspace, showToast]);
+
+  const handleUseTemplate = useCallback(
+    async (templateId: string) => {
+      if (!activeWorkspace) return;
+      try {
+        const colId =
+          scope.kind === "collection" && scope.workspaceId === activeWorkspace.id
+            ? scope.collectionId
+            : activeCollection?.id ?? null;
+        const created = await api.createNoteFromTemplate(
+          activeWorkspace.id,
+          templateId,
+          colId,
+        );
+        await refreshData(scope, filterQuery, sortBy);
+        setActiveNote(created);
+        setExternalReloadVersion((v) => v + 1);
+        showToast(`Created from template`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not create from template");
+      }
+    },
+    [activeWorkspace, scope, activeCollection?.id, refreshData, filterQuery, sortBy, showToast],
+  );
+
+  const handleSaveAsTemplate = useCallback(async () => {
+    if (!activeNote) return;
+    try {
+      const tpl = await api.templatizeNote(activeNote.id);
+      showToast(`Saved template “${tpl.title}”`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not save template");
+    }
+  }, [activeNote, showToast]);
+
+  const handleArchiveNote = useCallback(async () => {
+    if (!activeNote) return;
+    try {
+      await api.archiveNote(activeNote.id);
+      const { scoped } = await refreshData(scope, filterQuery, sortBy);
+      if (scoped.length > 0) {
+        const next = await api.getNote(scoped[0].id);
+        setActiveNote(next);
+        setExternalReloadVersion((v) => v + 1);
+      } else {
+        setActiveNote(null);
+      }
+      showToast("Note archived");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not archive note");
+    }
+  }, [activeNote, refreshData, scope, filterQuery, sortBy, showToast]);
+
+  const handleOpenArchive = useCallback(async () => {
+    if (!activeWorkspace || activeWorkspace.kind !== "outline") return;
+    setArchiveOpen(true);
+    setArchiveLoading(true);
+    try {
+      const data = await api.listArchivedAndDeleted(activeWorkspace.id);
+      setArchiveData(data);
+    } catch {
+      setArchiveData({ archived: [], deleted: [] });
+    } finally {
+      setArchiveLoading(false);
+    }
+  }, [activeWorkspace]);
+
+  const handleRestoreArchived = useCallback(
+    async (remoteId: string) => {
+      if (!activeWorkspace) return;
+      try {
+        const restored = await api.restoreRemoteNote(activeWorkspace.id, remoteId);
+        await refreshData(scope, filterQuery, sortBy);
+        const data = await api.listArchivedAndDeleted(activeWorkspace.id);
+        setArchiveData(data);
+        setActiveNote(restored);
+        setExternalReloadVersion((v) => v + 1);
+        setArchiveOpen(false);
+        showToast(`Restored “${restored.title}”`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not restore note");
+      }
+    },
+    [activeWorkspace, refreshData, scope, filterQuery, sortBy, showToast],
+  );
+
+  const openCommentCount = useMemo(
+    () => comments.filter((c) => !c.parentCommentId && !c.resolvedAt).length,
+    [comments],
+  );
+
   const handleTogglePublished = useCallback(async () => {
     if (!activeNote) return;
     const nextPublished = activeNote.isDraft;
@@ -1086,6 +1512,24 @@ export default function App() {
             }
           }
         }}
+        isOutlineWorkspace={Boolean(isOutlineWorkspace)}
+        notifications={notifications}
+        unseenNotifications={unseenNotifications}
+        notificationsLoading={notificationsLoading}
+        onOpenNotifications={() => {
+          if (activeWorkspace && isOutlineWorkspace) {
+            void loadNotifications(activeWorkspace.id);
+          }
+        }}
+        onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+        onSelectNotification={handleSelectNotification}
+        commentsOpen={commentsOpen}
+        openCommentCount={openCommentCount}
+        onToggleComments={handleToggleComments}
+        onOpenHistory={() => void handleOpenHistory()}
+        onOpenShare={() => void handleOpenShare()}
+        onSaveAsTemplate={() => void handleSaveAsTemplate()}
+        onArchiveNote={() => void handleArchiveNote()}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
@@ -1140,6 +1584,28 @@ export default function App() {
           backlinks={backlinks}
           onNotify={showToast}
         />
+        <CommentsDrawer
+          open={commentsOpen && Boolean(isOutlineWorkspace && activeNote)}
+          onClose={() => setCommentsOpen(false)}
+          comments={comments}
+          loading={commentsLoading}
+          users={workspaceUsers}
+          currentUserId={activeWorkspace?.remoteUserId ?? null}
+          onCreateComment={handleCreateComment}
+          onResolveComment={handleResolveComment}
+          onDeleteComment={handleDeleteComment}
+          onToggleReaction={handleToggleCommentReaction}
+        />
+        <HistoryDrawer
+          open={historyOpen && Boolean(isOutlineWorkspace && activeNote)}
+          onClose={() => setHistoryOpen(false)}
+          revisions={revisions}
+          selectedRevision={selectedRevision}
+          loading={revisionsLoading}
+          restoring={restoringRevision}
+          onSelectRevision={(rev) => void handleSelectRevision(rev)}
+          onRestoreRevision={(revId) => void handleRestoreRevision(revId)}
+        />
       </div>
 
       <CommandPalette
@@ -1158,6 +1624,43 @@ export default function App() {
         onToggleFocus={toggleFocusMode}
         onSync={() => void handleSync(undefined, false)}
         onOpenWorkspaces={() => setWorkspacesOpen(true)}
+        isOutlineWorkspace={Boolean(isOutlineWorkspace)}
+        onOpenTemplates={() => void handleOpenTemplates()}
+        onOpenHistory={() => void handleOpenHistory()}
+        onOpenShare={() => void handleOpenShare()}
+        onToggleComments={handleToggleComments}
+        onOpenArchive={() => void handleOpenArchive()}
+      />
+
+      <ShareModal
+        open={shareOpen}
+        onClose={() => setShareOpen(false)}
+        noteTitle={activeNote?.title ?? ""}
+        share={docShare}
+        collaborators={docCollaborators}
+        users={workspaceUsers}
+        groups={workspaceGroups}
+        onTogglePublic={handleTogglePublicShare}
+        onRevokeShare={handleRevokeShare}
+        onAddCollaborator={handleAddCollaborator}
+        onRemoveCollaborator={handleRemoveCollaborator}
+        onNotify={showToast}
+      />
+
+      <TemplatesModal
+        open={templatesOpen}
+        onClose={() => setTemplatesOpen(false)}
+        templates={templates}
+        loading={templatesLoading}
+        onUseTemplate={(tid) => void handleUseTemplate(tid)}
+      />
+
+      <ArchiveTrashModal
+        open={archiveOpen}
+        onClose={() => setArchiveOpen(false)}
+        data={archiveData}
+        loading={archiveLoading}
+        onRestore={(rid) => void handleRestoreArchived(rid)}
       />
 
       <ShortcutsModal

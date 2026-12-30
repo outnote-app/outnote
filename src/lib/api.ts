@@ -1,11 +1,18 @@
 import type {
   AppSettings,
+  ArchivedAndDeletedDocs,
   Collection,
   ConflictInfo,
   ConflictResolution,
   Note,
   NoteFilter,
   NoteSummary,
+  OutlineCollaborator,
+  OutlineComment,
+  OutlineNotificationsPage,
+  OutlineRevision,
+  OutlineShare,
+  OutlineTemplate,
   SearchHit,
   SsoReadyPayload,
   SyncResult,
@@ -526,7 +533,160 @@ Tagged #ops/releases #eng/docs.`,
     sortBy: "updated",
   };
 
-  return { workspaces, workspaceUsers, workspaceGroups, collections, notes, settings };
+  const comments: OutlineComment[] = [
+    {
+      id: "cmt-1",
+      documentId: "note-runbook",
+      parentCommentId: null,
+      text: "Let's double-check rollback latency targets with @Priya Nair before Friday.",
+      anchorText: "Monitor p95 latency",
+      createdById: "u-alex",
+      createdByName: "Alex Rivera",
+      createdByColor: "#d44d49",
+      resolvedAt: null,
+      resolvedByName: null,
+      reactions: [{ emoji: "👍", userIds: ["u-priya"] }],
+      createdAt: earlier,
+      updatedAt: earlier,
+    },
+    {
+      id: "cmt-2",
+      documentId: "note-runbook",
+      parentCommentId: "cmt-1",
+      text: "Looks good — updated the dry-run checklist step.",
+      anchorText: null,
+      createdById: "u-priya",
+      createdByName: "Priya Nair",
+      createdByColor: "#4e7ab5",
+      resolvedAt: null,
+      resolvedByName: null,
+      reactions: [],
+      createdAt: now,
+      updatedAt: now,
+    },
+  ];
+
+  const notifications: OutlineNotificationsPage = {
+    unseen: 2,
+    notifications: [
+      {
+        id: "notif-1",
+        event: "documents.mention",
+        viewedAt: null,
+        createdAt: earlier,
+        actorName: "Priya Nair",
+        actorColor: "#4e7ab5",
+        documentId: "remote-runbook-2",
+        documentTitle: "Rollback Procedure",
+        commentText: null,
+        groupName: null,
+      },
+      {
+        id: "notif-2",
+        event: "comments.create",
+        viewedAt: null,
+        createdAt: now,
+        actorName: "Sam Chen",
+        actorColor: "#4d9170",
+        documentId: "remote-runbook-1",
+        documentTitle: "Deployment Runbook",
+        commentText: "Let's confirm the canary threshold.",
+        groupName: null,
+      },
+    ],
+  };
+
+  const templates: OutlineTemplate[] = [
+    {
+      id: "tpl-weekly",
+      title: "Weekly Team Sync",
+      collectionId: "col-eng",
+      text: "## Wins\n- \n\n## Priorities\n- [ ] \n\n## Blockers\n- ",
+      updatedAt: yesterday,
+    },
+    {
+      id: "tpl-rfc",
+      title: "Design Proposal (RFC)",
+      collectionId: "col-eng",
+      text: "## Context\n\n## Proposal\n\n## Trade-offs\n\n## Rollout Plan\n- [ ] ",
+      updatedAt: yesterday,
+    },
+  ];
+
+  const revisions: OutlineRevision[] = [
+    {
+      id: "rev-1",
+      documentId: "note-runbook",
+      title: "Deployment Runbook",
+      text: "Initial draft of release checklist.\n\n- [x] Verify CI\n- [ ] Tag release",
+      createdByName: "Alex Rivera",
+      createdByColor: "#d44d49",
+      createdAt: yesterday,
+    },
+    {
+      id: "rev-2",
+      documentId: "note-runbook",
+      title: "Deployment Runbook",
+      text: "Standard rollout steps for production services.\n\n- [x] Verify CI is green\n- [ ] Run migration dry-run",
+      createdByName: "Priya Nair",
+      createdByColor: "#4e7ab5",
+      createdAt: earlier,
+    },
+  ];
+
+  const shares: Record<string, OutlineShare | null> = {};
+  const collaborators: Record<string, OutlineCollaborator[]> = {
+    "note-runbook": [
+      {
+        membershipId: "mem-1",
+        targetId: "u-priya",
+        kind: "user",
+        name: "Priya Nair",
+        email: "priya@example.org",
+        color: "#4e7ab5",
+        permission: "read_write",
+      },
+      {
+        membershipId: "mem-2",
+        targetId: "g-eng",
+        kind: "group",
+        name: "Engineering",
+        email: null,
+        color: null,
+        permission: "read",
+      },
+    ],
+  };
+
+  const archivedDocs: ArchivedAndDeletedDocs = {
+    archived: [
+      {
+        remoteId: "remote-old-spec",
+        title: "Legacy Architecture Notes",
+        collectionRemoteId: "c-eng",
+        archivedAt: yesterday,
+        deletedAt: null,
+        updatedAt: yesterday,
+      },
+    ],
+    deleted: [],
+  };
+
+  return {
+    workspaces,
+    workspaceUsers,
+    workspaceGroups,
+    collections,
+    notes,
+    settings,
+    comments,
+    notifications,
+    templates,
+    revisions,
+    shares,
+    collaborators,
+    archivedDocs,
+  };
 }
 
 let demo = createDemoState();
@@ -1067,5 +1227,325 @@ export const api = {
       workspaceId: workspaceId ?? null,
       cookiesCaptured: true,
     };
+  },
+
+  // ── Outline Wave 2: Comments, Notifications, Templates, Revisions, Shares, Archive
+
+  async listComments(noteId: string): Promise<OutlineComment[]> {
+    if (isTauri) return tauriInvoke("list_comments", { noteId });
+    return demo.comments.filter((c) => c.documentId === noteId);
+  },
+
+  async createComment(
+    noteId: string,
+    text: string,
+    parentCommentId?: string | null,
+  ): Promise<OutlineComment> {
+    if (isTauri) {
+      return tauriInvoke("create_comment", {
+        noteId,
+        text,
+        parentCommentId: parentCommentId ?? null,
+      });
+    }
+    const now = new Date().toISOString();
+    const comment: OutlineComment = {
+      id: `cmt-${Date.now()}`,
+      documentId: noteId,
+      parentCommentId: parentCommentId ?? null,
+      text: text.trim(),
+      anchorText: null,
+      createdById: "u-alex",
+      createdByName: "Alex Rivera",
+      createdByColor: "#d44d49",
+      resolvedAt: null,
+      resolvedByName: null,
+      reactions: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    demo.comments.push(comment);
+    return { ...comment };
+  },
+
+  async resolveComment(
+    noteId: string,
+    commentId: string,
+    resolved: boolean,
+  ): Promise<OutlineComment> {
+    if (isTauri) {
+      return tauriInvoke("resolve_comment", { noteId, commentId, resolved });
+    }
+    const c = demo.comments.find((x) => x.id === commentId);
+    if (!c) throw new Error("Comment not found");
+    c.resolvedAt = resolved ? new Date().toISOString() : null;
+    c.resolvedByName = resolved ? "Alex Rivera" : null;
+    return { ...c };
+  },
+
+  async deleteComment(noteId: string, commentId: string): Promise<void> {
+    if (isTauri) return tauriInvoke("delete_comment", { noteId, commentId });
+    demo.comments = demo.comments.filter(
+      (c) => c.id !== commentId && c.parentCommentId !== commentId,
+    );
+  },
+
+  async toggleCommentReaction(
+    noteId: string,
+    commentId: string,
+    emoji: string,
+    add: boolean,
+  ): Promise<void> {
+    if (isTauri) {
+      return tauriInvoke("toggle_comment_reaction", { noteId, commentId, emoji, add });
+    }
+    const c = demo.comments.find((x) => x.id === commentId);
+    if (!c) return;
+    let entry = c.reactions.find((r) => r.emoji === emoji);
+    if (add) {
+      if (!entry) {
+        entry = { emoji, userIds: [] };
+        c.reactions.push(entry);
+      }
+      if (!entry.userIds.includes("u-alex")) entry.userIds.push("u-alex");
+    } else if (entry) {
+      entry.userIds = entry.userIds.filter((id) => id !== "u-alex");
+      c.reactions = c.reactions.filter((r) => r.userIds.length > 0);
+    }
+  },
+
+  async listNotifications(workspaceId: string): Promise<OutlineNotificationsPage> {
+    if (isTauri) return tauriInvoke("list_notifications", { workspaceId });
+    return {
+      unseen: demo.notifications.notifications.filter((n) => !n.viewedAt).length,
+      notifications: demo.notifications.notifications.map((n) => ({ ...n })),
+    };
+  },
+
+  async markNotificationViewed(
+    workspaceId: string,
+    notificationId: string,
+  ): Promise<void> {
+    if (isTauri) {
+      return tauriInvoke("mark_notification_viewed", { workspaceId, notificationId });
+    }
+    const n = demo.notifications.notifications.find((x) => x.id === notificationId);
+    if (n && !n.viewedAt) {
+      n.viewedAt = new Date().toISOString();
+      demo.notifications.unseen = demo.notifications.notifications.filter(
+        (x) => !x.viewedAt,
+      ).length;
+    }
+  },
+
+  async markAllNotificationsViewed(workspaceId: string): Promise<void> {
+    if (isTauri) {
+      return tauriInvoke("mark_all_notifications_viewed", { workspaceId });
+    }
+    const now = new Date().toISOString();
+    for (const n of demo.notifications.notifications) n.viewedAt = now;
+    demo.notifications.unseen = 0;
+  },
+
+  async listTemplates(workspaceId: string): Promise<OutlineTemplate[]> {
+    if (isTauri) return tauriInvoke("list_templates", { workspaceId });
+    return demo.templates.map((t) => ({ ...t }));
+  },
+
+  async createNoteFromTemplate(
+    workspaceId: string,
+    templateId: string,
+    collectionId?: string | null,
+  ): Promise<Note> {
+    if (isTauri) {
+      return tauriInvoke("create_note_from_template", {
+        workspaceId,
+        templateId,
+        collectionId: collectionId ?? null,
+      });
+    }
+    const tpl = demo.templates.find((t) => t.id === templateId);
+    if (!tpl) throw new Error("Template not found");
+    return api.createNote(
+      workspaceId,
+      collectionId ?? tpl.collectionId,
+      tpl.title,
+      tpl.text,
+      false,
+      null,
+    );
+  },
+
+  async templatizeNote(noteId: string): Promise<OutlineTemplate> {
+    if (isTauri) return tauriInvoke("templatize_note", { noteId });
+    const n = demo.notes.find((x) => x.id === noteId);
+    if (!n) throw new Error("Note not found");
+    const tpl: OutlineTemplate = {
+      id: `tpl-${Date.now()}`,
+      title: `${n.title} Template`,
+      collectionId: n.collectionId,
+      text: n.contentMd,
+      updatedAt: new Date().toISOString(),
+    };
+    demo.templates.unshift(tpl);
+    return { ...tpl };
+  },
+
+  async listRevisions(noteId: string): Promise<OutlineRevision[]> {
+    if (isTauri) return tauriInvoke("list_revisions", { noteId });
+    return demo.revisions.filter((r) => r.documentId === noteId);
+  },
+
+  async getRevision(noteId: string, revisionId: string): Promise<OutlineRevision> {
+    if (isTauri) return tauriInvoke("get_revision", { noteId, revisionId });
+    const rev = demo.revisions.find((r) => r.id === revisionId);
+    if (!rev) throw new Error("Revision not found");
+    return { ...rev };
+  },
+
+  async restoreRevision(noteId: string, revisionId: string): Promise<Note> {
+    if (isTauri) return tauriInvoke("restore_revision", { noteId, revisionId });
+    const rev = demo.revisions.find((r) => r.id === revisionId);
+    if (!rev) throw new Error("Revision not found");
+    return api.updateNote(noteId, rev.title, rev.text ?? "");
+  },
+
+  async getDocumentShare(noteId: string): Promise<OutlineShare | null> {
+    if (isTauri) return tauriInvoke("get_document_share", { noteId });
+    return demo.shares[noteId] ?? null;
+  },
+
+  async upsertDocumentShare(
+    noteId: string,
+    published: boolean,
+    includeChildDocuments: boolean,
+  ): Promise<OutlineShare> {
+    if (isTauri) {
+      return tauriInvoke("upsert_document_share", {
+        noteId,
+        published,
+        includeChildDocuments,
+      });
+    }
+    const existing = demo.shares[noteId];
+    const share: OutlineShare = {
+      id: existing?.id ?? `share-${Date.now()}`,
+      documentId: noteId,
+      published,
+      url: existing?.url ?? `https://wiki.example.org/s/${noteId.slice(-6)}`,
+      includeChildDocuments,
+      views: existing?.views ?? 0,
+    };
+    demo.shares[noteId] = share;
+    return { ...share };
+  },
+
+  async revokeDocumentShare(noteId: string, shareId: string): Promise<void> {
+    if (isTauri) return tauriInvoke("revoke_document_share", { noteId, shareId });
+    delete demo.shares[noteId];
+  },
+
+  async listDocumentCollaborators(noteId: string): Promise<OutlineCollaborator[]> {
+    if (isTauri) return tauriInvoke("list_document_collaborators", { noteId });
+    return (demo.collaborators[noteId] ?? []).map((c) => ({ ...c }));
+  },
+
+  async addDocumentCollaborator(
+    noteId: string,
+    kind: "user" | "group",
+    targetId: string,
+    permission: "read" | "read_write",
+  ): Promise<void> {
+    if (isTauri) {
+      return tauriInvoke("add_document_collaborator", {
+        noteId,
+        kind,
+        targetId,
+        permission,
+      });
+    }
+    const list = demo.collaborators[noteId] ?? [];
+    if (list.some((c) => c.targetId === targetId && c.kind === kind)) return;
+    if (kind === "group") {
+      const g = demo.workspaceGroups.find((x) => x.remoteId === targetId);
+      list.push({
+        membershipId: `mem-${Date.now()}`,
+        targetId,
+        kind: "group",
+        name: g?.name ?? "Group",
+        email: null,
+        color: null,
+        permission,
+      });
+    } else {
+      const u = demo.workspaceUsers.find((x) => x.remoteId === targetId);
+      list.push({
+        membershipId: `mem-${Date.now()}`,
+        targetId,
+        kind: "user",
+        name: u?.name ?? "Teammate",
+        email: u?.email ?? null,
+        color: u?.color ?? null,
+        permission,
+      });
+    }
+    demo.collaborators[noteId] = list;
+  },
+
+  async removeDocumentCollaborator(
+    noteId: string,
+    kind: "user" | "group",
+    targetId: string,
+  ): Promise<void> {
+    if (isTauri) {
+      return tauriInvoke("remove_document_collaborator", { noteId, kind, targetId });
+    }
+    demo.collaborators[noteId] = (demo.collaborators[noteId] ?? []).filter(
+      (c) => !(c.kind === kind && c.targetId === targetId),
+    );
+  },
+
+  async archiveNote(noteId: string): Promise<void> {
+    if (isTauri) return tauriInvoke("archive_note", { noteId });
+    const n = demo.notes.find((x) => x.id === noteId);
+    if (!n) return;
+    demo.archivedDocs.archived.unshift({
+      remoteId: n.remoteId ?? n.id,
+      title: n.title,
+      collectionRemoteId: n.collectionId,
+      archivedAt: new Date().toISOString(),
+      deletedAt: null,
+      updatedAt: n.updatedAt,
+    });
+    demo.notes = demo.notes.filter((x) => x.id !== noteId);
+  },
+
+  async listArchivedAndDeleted(workspaceId: string): Promise<ArchivedAndDeletedDocs> {
+    if (isTauri) return tauriInvoke("list_archived_and_deleted", { workspaceId });
+    return {
+      archived: demo.archivedDocs.archived.map((d) => ({ ...d })),
+      deleted: demo.archivedDocs.deleted.map((d) => ({ ...d })),
+    };
+  },
+
+  async restoreRemoteNote(workspaceId: string, remoteId: string): Promise<Note> {
+    if (isTauri) return tauriInvoke("restore_remote_note", { workspaceId, remoteId });
+    const arch = demo.archivedDocs.archived.find((d) => d.remoteId === remoteId);
+    const del = demo.archivedDocs.deleted.find((d) => d.remoteId === remoteId);
+    const target = arch ?? del;
+    demo.archivedDocs.archived = demo.archivedDocs.archived.filter(
+      (d) => d.remoteId !== remoteId,
+    );
+    demo.archivedDocs.deleted = demo.archivedDocs.deleted.filter(
+      (d) => d.remoteId !== remoteId,
+    );
+    return api.createNote(
+      workspaceId,
+      target?.collectionRemoteId ?? demo.collections.find((c) => c.workspaceId === workspaceId)?.id ?? null,
+      target?.title ?? "Restored Note",
+      "Restored from archive.",
+      false,
+      null,
+    );
   },
 };
