@@ -69,6 +69,7 @@ interface TaskSheetProps {
   notes?: NoteSummary[];
   onCreateNoteForTask?: (taskId: string) => Promise<void>;
   onLinkTaskToNote?: (taskId: string, noteId: string | null) => Promise<void>;
+  onTaskContextMenu?: (e: React.MouseEvent, task: TaskItem) => void;
 }
 
 function todayIso(): string {
@@ -132,6 +133,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   notes = [],
   onCreateNoteForTask,
   onLinkTaskToNote,
+  onTaskContextMenu,
 }) => {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
@@ -376,6 +378,12 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
         data-density={density}
         data-selected={isSelected ? "true" : undefined}
         onMouseEnter={() => setSelectedTaskId(t.id)}
+        onContextMenu={(e) => {
+          if (e.shiftKey || !onTaskContextMenu) return;
+          e.preventDefault();
+          setSelectedTaskId(t.id);
+          onTaskContextMenu(e, t);
+        }}
         className="transition-all"
         style={
           expanded

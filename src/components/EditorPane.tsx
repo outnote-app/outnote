@@ -18,8 +18,11 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Clipboard,
+  ClipboardCopy,
   Code,
   Columns,
+  Copy,
   FileText,
   Folder,
   Hash,
@@ -31,6 +34,9 @@ import {
   ListTree,
   Quote,
   Rows,
+  Scissors,
+  Search,
+  Send,
   SmilePlus,
   Strikethrough,
   Table2,
@@ -105,6 +111,7 @@ import type {
   WorkspaceGroup,
   WorkspaceUser,
 } from "../lib/types";
+import type { ContextMenuEntry, ContextMenuState } from "./ContextMenu";
 import { EmojiIconPicker } from "./EmojiIconPicker";
 import {
   TaskBridgePopover,
@@ -170,6 +177,8 @@ interface EditorPaneProps {
   iconPickerTriggerVersion?: number;
   allTags?: TagCount[];
   workspaces?: Workspace[];
+  onOpenFind?: () => void;
+  onOpenContextMenu?: (menu: ContextMenuState) => void;
 }
 
 interface CalcRow {
@@ -400,6 +409,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   iconPickerTriggerVersion = 0,
   allTags = [],
   workspaces = [],
+  onOpenFind,
+  onOpenContextMenu,
 }) => {
   const [title, setTitle] = useState(note?.title ?? "");
   const [wordCount, setWordCount] = useState(0);
@@ -1736,6 +1747,189 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           } as React.CSSProperties
         }
         onKeyDown={handleEditorKeyDown}
+        onContextMenu={(e) => {
+          if (e.shiftKey || e.defaultPrevented || !editor || !onOpenContextMenu) return;
+          const targetEl = e.target as HTMLElement | null;
+          if (targetEl?.tagName === "INPUT" || targetEl?.tagName === "TEXTAREA") return;
+          e.preventDefault();
+
+          const hasSelection = !editor.state.selection.empty;
+          const { from, to } = editor.state.selection;
+          const selectedText = hasSelection
+            ? editor.state.doc.textBetween(from, to, "\n")
+            : "";
+
+          const entries: ContextMenuEntry[] = [];
+          if (hasSelection) {
+            entries.push({
+              kind: "format-strip",
+              id: "fmt",
+              buttons: [
+                {
+                  id: "bold",
+                  label: "B",
+                  title: "Bold (Ctrl+B)",
+                  active: editor.isActive("bold"),
+                  onSelect: () => editor.chain().focus().toggleBold().run(),
+                },
+                {
+                  id: "italic",
+                  label: "I",
+                  title: "Italic (Ctrl+I)",
+                  active: editor.isActive("italic"),
+                  onSelect: () => editor.chain().focus().toggleItalic().run(),
+                },
+                {
+                  id: "highlight",
+                  label: "H",
+                  title: "Highlight (Ctrl+Shift+H)",
+                  active: editor.isActive("highlight"),
+                  onSelect: () => editor.chain().focus().toggleHighlight().run(),
+                },
+                {
+                  id: "code",
+                  label: "</>",
+                  title: "Inline Code",
+                  active: editor.isActive("code"),
+                  onSelect: () => editor.chain().focus().toggleCode().run(),
+                },
+                {
+                  id: "strike",
+                  label: "S",
+                  title: "Strikethrough",
+                  active: editor.isActive("strike"),
+                  onSelect: () => editor.chain().focus().toggleStrike().run(),
+                },
+              ],
+            });
+            entries.push({ kind: "divider", id: "div-fmt" });
+          }
+
+          entries.push(
+            {
+              kind: "item",
+              id: "cut",
+              label: "Cut",
+              icon: <Scissors size={13.5} />,
+              shortcut: "Ctrl+X",
+              disabled: !hasSelection,
+              onSelect: () => {
+                void navigator.clipboard?.writeText(selectedText);
+                editor.chain().focus().deleteSelection().run();
+              },
+            },
+            {
+              kind: "item",
+              id: "copy",
+              label: "Copy",
+              icon: <Copy size={13.5} />,
+              shortcut: "Ctrl+C",
+              disabled: !hasSelection,
+              onSelect: () => {
+                void navigator.clipboard?.writeText(selectedText);
+              },
+            },
+            {
+              kind: "item",
+              id: "copy-md",
+              label: "Copy as Markdown",
+              icon: <ClipboardCopy size={13.5} />,
+              onSelect: () => {
+                const md = editor.getMarkdown();
+                void navigator.clipboard?.writeText(hasSelection ? selectedText : md);
+                onNotify?.("Markdown copied");
+              },
+            },
+            {
+              kind: "item",
+              id: "paste",
+              label: "Paste",
+              icon: <Clipboard size={13.5} />,
+              shortcut: "Ctrl+V",
+              onSelect: () => {
+                void (async () => {
+                  try {
+                    const txt = await navigator.clipboard?.readText();
+                    if (txt) editor.chain().focus().insertContent(txt).run();
+                  } catch {
+                    document.execCommand?.("paste");
+                  }
+                })();
+              },
+            },
+            {
+              kind: "item",
+              id: "paste-plain",
+              label: "Paste Plain Text",
+              icon: <Clipboard size={13.5} />,
+              shortcut: "Ctrl+Shift+V",
+              onSelect: () => {
+                void (async () => {
+                  try {
+                    const txt = await navigator.clipboard?.readText();
+                    if (txt) editor.chain().focus().insertContent({ type: "text", text: txt }).run();
+                  } catch {
+                    document.execCommand?.("paste");
+                  }
+                })();
+              },
+            },
+            { kind: "divider", id: "div-actions" },
+          );
+
+          const taskLi = targetEl?.closest?.('li[data-type="taskItem"]');
+          if (taskLi && hasTaskAccount && onPromoteTaskLine && note) {
+            const activeTask = findActiveUnlinkedTaskLine(editor);
+            if (activeTask) {
+              entries.push({
+                kind: "item",
+                id: "send-todoist",
+                label: "Send to Todoist",
+                icon: <Send size={13.5} />,
+                shortcut: "Ctrl+Shift+L",
+                onSelect: () => {
+                  setBridgePopover({
+                    mode: "send",
+                    top: e.clientY,
+                    left: e.clientX,
+                    task: activeTask,
+                  });
+                },
+              });
+            }
+          }
+
+          entries.push({
+            kind: "item",
+            id: "toggle-check",
+            label: "Toggle Checklist",
+            icon: <CheckSquare size={13.5} />,
+            shortcut: "Ctrl+T",
+            onSelect: () => editor.chain().focus().toggleTaskList().run(),
+          });
+          if (onOpenFind) {
+            entries.push({
+              kind: "item",
+              id: "find",
+              label: "Find in Note",
+              icon: <Search size={13.5} />,
+              shortcut: "Ctrl+F",
+              onSelect: onOpenFind,
+            });
+          }
+          if (onToggleToc) {
+            entries.push({
+              kind: "item",
+              id: "toc",
+              label: "Table of Contents",
+              icon: <ListTree size={13.5} />,
+              shortcut: "Ctrl+Shift+O",
+              onSelect: onToggleToc,
+            });
+          }
+
+          onOpenContextMenu({ x: e.clientX, y: e.clientY, entries });
+        }}
       >
         <div ref={calcOuterRef} className="relative flex min-h-full w-full items-stretch">
           <div className="min-w-0 flex-1 px-10 pt-8 pb-28">

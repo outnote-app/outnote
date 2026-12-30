@@ -1,8 +1,26 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Calendar,
+  CalendarDays,
+  Check,
+  Clipboard,
+  ClipboardCopy,
+  Copy,
+  ExternalLink,
+  FilePlus2,
+  Maximize2,
+  Pin,
+  RefreshCw,
+  Scissors,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { AddWorkspaceModal } from "./components/AddWorkspaceModal";
 import { ArchiveTrashModal } from "./components/ArchiveTrashModal";
 import { CommandPalette } from "./components/CommandPalette";
 import { CommentsDrawer } from "./components/CommentsDrawer";
+import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { EditorPane } from "./components/EditorPane";
 import { HeaderBar } from "./components/HeaderBar";
 import { HistoryDrawer } from "./components/HistoryDrawer";
@@ -53,6 +71,7 @@ import type {
   PromoteTaskOptions,
   TagCount,
   TaskAccount,
+  TaskItem,
   TaskScope,
   TaskWorkspaceData,
   UpdateTaskPatch,
@@ -171,6 +190,7 @@ export default function App() {
   const [quickTaskOpen, setQuickTaskOpen] = useState(false);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [promoteTaskTriggerVersion, setPromoteTaskTriggerVersion] = useState(0);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 
   const [scope, setScope] = useState<ActiveScope>({ kind: "all" });
   const [tagWorkspaceFilter, setTagWorkspaceFilter] = useState<string | null>(null);
@@ -2251,6 +2271,317 @@ export default function App() {
     });
   }, [appMode, persistSettings]);
 
+  const handleNoteContextMenu = useCallback(
+    (e: React.MouseEvent, targetNote: NoteSummary) => {
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        entries: [
+          {
+            kind: "item",
+            id: "note-pin",
+            label: targetNote.pinned ? "Unpin Note" : "Pin Note",
+            icon: <Pin size={13.5} />,
+            shortcut: "Ctrl+Shift+P",
+            onSelect: () => {
+              void (async () => {
+                const updated = await api.setNotePinned(targetNote.id, !targetNote.pinned);
+                setActiveNote((curr) => (curr?.id === targetNote.id ? updated : curr));
+                await refreshData(scope, filterQuery, sortBy);
+              })();
+            },
+          },
+          {
+            kind: "item",
+            id: "note-duplicate",
+            label: "Duplicate Note",
+            icon: <Copy size={13.5} />,
+            shortcut: "Ctrl+Shift+D",
+            onSelect: () => {
+              void (async () => {
+                const orig = await api.getNote(targetNote.id);
+                const copy = await api.createNote(
+                  orig.workspaceId,
+                  orig.collectionId,
+                  `${orig.title || "Untitled"} (copy)`,
+                  orig.contentMd,
+                  false,
+                  orig.parentNoteId,
+                );
+                await refreshData(scope, filterQuery, sortBy);
+                setActiveNote(copy);
+                setExternalReloadVersion((v) => v + 1);
+                showToast("Note duplicated");
+              })();
+            },
+          },
+          {
+            kind: "item",
+            id: "note-subnote",
+            label: "New Sub-note",
+            icon: <FilePlus2 size={13.5} />,
+            shortcut: "Ctrl+Shift+N",
+            onSelect: () => {
+              void handleCreateNote(targetNote.id);
+            },
+          },
+          {
+            kind: "item",
+            id: "note-copy-md",
+            label: "Copy as Markdown",
+            icon: <ClipboardCopy size={13.5} />,
+            onSelect: () => {
+              void (async () => {
+                const full = await api.getNote(targetNote.id);
+                const md = full.contentMd.trimStart().startsWith("# ")
+                  ? full.contentMd
+                  : `# ${full.title}\n\n${full.contentMd}`;
+                void navigator.clipboard?.writeText(md);
+                showToast("Markdown copied");
+              })();
+            },
+          },
+          { kind: "divider", id: "div-note-danger" },
+          {
+            kind: "item",
+            id: "note-delete",
+            label: "Delete Note",
+            icon: <Trash2 size={13.5} />,
+            danger: true,
+            onSelect: () => {
+              void (async () => {
+                if (!window.confirm(`Delete “${targetNote.title || "Untitled"}”?`)) return;
+                await api.deleteNote(targetNote.id);
+                const { scoped } = await refreshData(scope, filterQuery, sortBy);
+                if (activeNote?.id === targetNote.id) {
+                  if (scoped.length > 0) {
+                    const next = await api.getNote(scoped[0].id);
+                    setActiveNote(next);
+                    setExternalReloadVersion((v) => v + 1);
+                    persistSettings({
+                      ...settingsRef.current,
+                      lastNoteId: next.id,
+                      lastWorkspaceId: next.workspaceId,
+                    });
+                  } else {
+                    setActiveNote(null);
+                    persistSettings({
+                      ...settingsRef.current,
+                      lastNoteId: null,
+                    });
+                  }
+                }
+                showToast("Note deleted");
+              })();
+            },
+          },
+        ],
+      });
+    },
+    [refreshData, scope, filterQuery, sortBy, handleCreateNote, activeNote?.id, persistSettings, showToast],
+  );
+
+  const handleTaskContextMenu = useCallback(
+    (e: React.MouseEvent, task: TaskItem) => {
+      const tomorrow = new Date(Date.now() + 86_400_000);
+      const tomorrowIso = `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, "0")}-${String(tomorrow.getDate()).padStart(2, "0")}`;
+      const entries: ContextMenuState["entries"] = [
+        {
+          kind: "item",
+          id: "task-complete",
+          label: task.completed ? "Reopen Task" : "Complete Task",
+          icon: <Check size={13.5} />,
+          shortcut: "Space",
+          onSelect: () => void handleToggleTaskComplete(task.id, !task.completed),
+        },
+        {
+          kind: "item",
+          id: "task-today",
+          label: "Schedule Today",
+          icon: <Calendar size={13.5} />,
+          onSelect: () => void handleUpdateTask(task.id, { dueString: "today", dueDate: isoToday() }),
+        },
+        {
+          kind: "item",
+          id: "task-tomorrow",
+          label: "Schedule Tomorrow",
+          icon: <CalendarDays size={13.5} />,
+          onSelect: () => void handleUpdateTask(task.id, { dueString: "tomorrow", dueDate: tomorrowIso }),
+        },
+        {
+          kind: "item",
+          id: "task-copy",
+          label: "Copy Title",
+          icon: <Copy size={13.5} />,
+          onSelect: () => {
+            void navigator.clipboard?.writeText(task.title);
+            showToast("Task title copied");
+          },
+        },
+      ];
+      if (task.remoteUrl) {
+        entries.push({
+          kind: "item",
+          id: "task-open-ext",
+          label: "Open in Todoist",
+          icon: <ExternalLink size={13.5} />,
+          onSelect: () => void openExternalUrl(task.remoteUrl!),
+        });
+      }
+      entries.push(
+        { kind: "divider", id: "div-task-danger" },
+        {
+          kind: "item",
+          id: "task-delete",
+          label: "Delete Task",
+          icon: <Trash2 size={13.5} />,
+          danger: true,
+          onSelect: () => void handleDeleteTask(task.id),
+        },
+      );
+      setContextMenu({ x: e.clientX, y: e.clientY, entries });
+    },
+    [handleToggleTaskComplete, handleUpdateTask, handleDeleteTask, showToast],
+  );
+
+  // Replace raw borderless WebView2 browser context menu with Bear-designed menu.
+  // Hold Shift + Right-Click to keep the native browser/spellcheck menu available.
+  useEffect(() => {
+    const onGlobalContextMenu = (e: MouseEvent) => {
+      if (e.defaultPrevented || e.shiftKey) return;
+      e.preventDefault();
+      const target = e.target as HTMLElement | null;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+        const start = target.selectionStart ?? 0;
+        const end = target.selectionEnd ?? 0;
+        const hasSel = end > start;
+        const selText = hasSel ? target.value.slice(start, end) : "";
+        setContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          entries: [
+            {
+              kind: "item",
+              id: "in-cut",
+              label: "Cut",
+              icon: <Scissors size={13.5} />,
+              shortcut: "Ctrl+X",
+              disabled: !hasSel || target.readOnly || target.disabled,
+              onSelect: () => {
+                void navigator.clipboard?.writeText(selText);
+                target.focus();
+                target.setRangeText("", start, end, "end");
+                target.dispatchEvent(new Event("input", { bubbles: true }));
+              },
+            },
+            {
+              kind: "item",
+              id: "in-copy",
+              label: "Copy",
+              icon: <Copy size={13.5} />,
+              shortcut: "Ctrl+C",
+              disabled: !hasSel,
+              onSelect: () => void navigator.clipboard?.writeText(selText),
+            },
+            {
+              kind: "item",
+              id: "in-paste",
+              label: "Paste",
+              icon: <Clipboard size={13.5} />,
+              shortcut: "Ctrl+V",
+              disabled: target.readOnly || target.disabled,
+              onSelect: () => {
+                void (async () => {
+                  try {
+                    const txt = await navigator.clipboard?.readText();
+                    if (txt) {
+                      target.focus();
+                      target.setRangeText(txt, start, end, "end");
+                      target.dispatchEvent(new Event("input", { bubbles: true }));
+                    }
+                  } catch {
+                    target.focus();
+                    document.execCommand?.("paste");
+                  }
+                })();
+              },
+            },
+            { kind: "divider", id: "div-in" },
+            {
+              kind: "item",
+              id: "in-all",
+              label: "Select All",
+              shortcut: "Ctrl+A",
+              onSelect: () => {
+                target.focus();
+                target.select();
+              },
+            },
+          ],
+        });
+        return;
+      }
+
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        entries: [
+          {
+            kind: "item",
+            id: "app-new-note",
+            label: "New Note",
+            icon: <FilePlus2 size={13.5} />,
+            shortcut: "Ctrl+N",
+            onSelect: () => void handleCreateNote(null),
+          },
+          {
+            kind: "item",
+            id: "app-daily",
+            label: "Today's Daily Note",
+            icon: <CalendarDays size={13.5} />,
+            shortcut: "Ctrl+Shift+T",
+            onSelect: () => void handleOpenDailyNote(),
+          },
+          {
+            kind: "item",
+            id: "app-capture",
+            label: "Quick Capture",
+            icon: <Sparkles size={13.5} />,
+            shortcut: "Ctrl+Alt+Space",
+            onSelect: () => setQuickCaptureOpen(true),
+          },
+          {
+            kind: "item",
+            id: "app-search",
+            label: "Search Everywhere",
+            icon: <Search size={13.5} />,
+            shortcut: "Ctrl+K",
+            onSelect: () => setPaletteOpen(true),
+          },
+          { kind: "divider", id: "div-app" },
+          {
+            kind: "item",
+            id: "app-sync",
+            label: "Sync Now",
+            icon: <RefreshCw size={13.5} />,
+            shortcut: "Ctrl+Shift+S",
+            onSelect: () => void handleSync(undefined, false),
+          },
+          {
+            kind: "item",
+            id: "app-focus",
+            label: "Toggle Focus Mode",
+            icon: <Maximize2 size={13.5} />,
+            shortcut: "Ctrl+\\",
+            onSelect: () => toggleFocusMode(),
+          },
+        ],
+      });
+    };
+    window.addEventListener("contextmenu", onGlobalContextMenu);
+    return () => window.removeEventListener("contextmenu", onGlobalContextMenu);
+  }, [handleCreateNote, handleOpenDailyNote, handleSync, toggleFocusMode]);
+
   // Global keyboard shortcuts & Ctrl+Wheel smooth zoom
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2572,6 +2903,7 @@ export default function App() {
               notes={allNotesMeta}
               onCreateNoteForTask={handleCreateNoteForTask}
               onLinkTaskToNote={handleLinkTaskToNote}
+              onTaskContextMenu={handleTaskContextMenu}
             />
           </>
         ) : (
@@ -2610,6 +2942,7 @@ export default function App() {
               tagWorkspaceOptions={tagWorkspaceOptions}
               selectedTagWorkspaceId={tagWorkspaceFilter}
               onSelectTagWorkspaceId={setTagWorkspaceFilter}
+              onNoteContextMenu={handleNoteContextMenu}
             />
             <EditorPane
               workspace={activeWorkspace}
@@ -2662,6 +2995,8 @@ export default function App() {
               iconPickerTriggerVersion={iconPickerTriggerVersion}
               allTags={tags}
               workspaces={workspaces}
+              onOpenFind={() => setFindOpen(true)}
+              onOpenContextMenu={setContextMenu}
             />
             <TodayDrawer
               open={todayDrawerOpen && hasTaskAccount && !commentsOpen && !historyOpen}
@@ -2859,6 +3194,8 @@ export default function App() {
         onDeleteTaskAccount={(id) => void handleDeleteTaskAccount(id)}
         onSyncTaskAccount={(id) => void handleSyncTasks(id)}
       />
+
+      <ContextMenu menu={contextMenu} onClose={() => setContextMenu(null)} />
 
       {toast && (
         <div

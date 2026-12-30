@@ -28,6 +28,7 @@ interface NoteListProps {
   tagWorkspaceOptions?: TagWorkspaceOption[];
   selectedTagWorkspaceId?: string | null;
   onSelectTagWorkspaceId?: (workspaceId: string | null) => void;
+  onNoteContextMenu?: (e: React.MouseEvent, note: NoteSummary) => void;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -62,6 +63,7 @@ export const NoteList: React.FC<NoteListProps> = ({
   tagWorkspaceOptions = [],
   selectedTagWorkspaceId = null,
   onSelectTagWorkspaceId,
+  onNoteContextMenu,
 }) => {
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
@@ -116,6 +118,11 @@ export const NoteList: React.FC<NoteListProps> = ({
           if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
         }}
         onClick={() => onSelectNote(n.id)}
+        onContextMenu={(e) => {
+          if (e.shiftKey || !onNoteContextMenu) return;
+          e.preventDefault();
+          onNoteContextMenu(e, n);
+        }}
         className={`group relative w-full rounded-xl px-3 py-2.5 text-left transition-all ${
           active ? "" : "hover:bg-[var(--bg-hover)]"
         }`}
