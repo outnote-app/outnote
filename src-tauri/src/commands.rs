@@ -239,13 +239,9 @@ pub async fn sync_workspace(
                 .local_path
                 .ok_or_else(|| "Missing local folder path".to_string())?;
             let provider = LocalFolderProvider::new(path).map_err(err_str)?;
-            let res = SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
+            SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
                 .await
-                .map_err(err_str)?;
-            if !res.auth_expired {
-                SyncEngine::sync_outline_metadata(&sync_db, &ws.id, &provider).await;
-            }
-            Ok(res)
+                .map_err(err_str)
         }
         WorkspaceKind::Outline => {
             let base_url = ws
