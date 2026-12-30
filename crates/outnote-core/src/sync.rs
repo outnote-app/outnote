@@ -3,6 +3,7 @@ use chrono::Utc;
 use crate::db::Database;
 use crate::error::{OutNoteError, Result};
 use crate::models::{ConflictResolution, Note, SyncResult};
+use crate::providers::outline::OutlineProvider;
 use crate::providers::WorkspaceProvider;
 
 #[derive(Debug, Clone)]
@@ -355,6 +356,39 @@ impl SyncEngine {
                     latest.updated_at.as_deref(),
                 )
             }
+        }
+    }
+
+    /// Best-effort sync of Outline workspace directory (users/groups), current user identity,
+    /// and document stars. Never fails the primary note sync if a role restricts directory endpoints.
+    pub async fn sync_outline_metadata(
+        db: &Database,
+        workspace_id: &str,
+        provider: &OutlineProvider,
+    ) {
+        if let Ok(info) = provider.auth_info().await {
+            let _ = db.update_workspace_identity(workspace_id, &info.user_id, &info.user_name);
+        }
+        if let Ok(users) = provider.list_users().await {
+            let rows: Vec<_> = users
+                .into_iter()
+                .map(|u| (u.id, u.name, u.email, u.avatar_url, u.color))
+                .collect();
+            let _ = db.replace_workspace_users(workspace_id, &rows);
+        }
+        if let Ok(groups) = provider.list_groups().await {
+            let rows: Vec<_> = groups
+                .into_iter()
+                .map(|g| (g.id, g.name, g.member_count))
+                .collect();
+            let _ = db.replace_workspace_groups(workspace_id, &rows);
+        }
+        if let Ok(stars) = provider.list_stars().await {
+            let doc_stars: Vec<(String, String)> = stars
+                .into_iter()
+                .filter_map(|s| s.document_id.map(|doc_id| (doc_id, s.id)))
+                .collect();
+            let _ = db.sync_remote_stars(workspace_id, &doc_stars);
         }
     }
 }

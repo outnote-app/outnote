@@ -9,7 +9,8 @@ use crate::error::{OutNoteError, Result};
 use crate::markdown::{extract_tags, generate_excerpt_for_title};
 use crate::models::{
     AppSettings, AuthMode, CachedAttachment, Collection, ConflictInfo, ConflictResolution, Note,
-    NoteFilter, NoteSummary, SearchHit, TagCount, Workspace, WorkspaceKind,
+    NoteFilter, NoteSummary, SearchHit, TagCount, Workspace, WorkspaceGroup, WorkspaceKind,
+    WorkspaceUser,
 };
 
 pub struct Database {
@@ -59,8 +60,32 @@ impl Database {
                 local_path TEXT,
                 auth_mode TEXT NOT NULL DEFAULT 'none',
                 last_synced_at TEXT,
+                remote_user_id TEXT,
+                remote_user_name TEXT,
                 created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS workspace_users (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                email TEXT,
+                avatar_url TEXT,
+                color TEXT,
+                UNIQUE(workspace_id, remote_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ws_users_ws ON workspace_users(workspace_id);
+
+            CREATE TABLE IF NOT EXISTS workspace_groups (
+                id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                member_count INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(workspace_id, remote_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_ws_groups_ws ON workspace_groups(workspace_id);
 
             CREATE TABLE IF NOT EXISTS collections (
                 id TEXT PRIMARY KEY,
@@ -85,6 +110,7 @@ impl Database {
                 content_md TEXT NOT NULL,
                 excerpt TEXT NOT NULL DEFAULT '',
                 pinned INTEGER NOT NULL DEFAULT 0,
+                remote_star_id TEXT,
                 is_draft INTEGER NOT NULL DEFAULT 0,
                 remote_revision INTEGER NOT NULL DEFAULT 0,
                 remote_updated_at TEXT,
@@ -130,6 +156,25 @@ impl Database {
             );
             "#,
         )?;
+        let conn = self.conn()?;
+        ensure_column(
+            &conn,
+            "notes",
+            "remote_star_id",
+            "ALTER TABLE notes ADD COLUMN remote_star_id TEXT",
+        )?;
+        ensure_column(
+            &conn,
+            "workspaces",
+            "remote_user_id",
+            "ALTER TABLE workspaces ADD COLUMN remote_user_id TEXT",
+        )?;
+        ensure_column(
+            &conn,
+            "workspaces",
+            "remote_user_name",
+            "ALTER TABLE workspaces ADD COLUMN remote_user_name TEXT",
+        )?;
         Ok(())
     }
 
@@ -152,11 +197,13 @@ impl Database {
             local_path: local_path.map(|s| s.to_string()),
             auth_mode,
             last_synced_at: None,
+            remote_user_id: None,
+            remote_user_name: None,
             created_at: now,
         };
         self.conn()?.execute(
-            "INSERT INTO workspaces (id, name, kind, base_url, local_path, auth_mode, last_synced_at, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO workspaces (id, name, kind, base_url, local_path, auth_mode, last_synced_at, remote_user_id, remote_user_name, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 ws.id,
                 ws.name,
@@ -165,6 +212,8 @@ impl Database {
                 ws.local_path,
                 ws.auth_mode.as_str(),
                 ws.last_synced_at,
+                ws.remote_user_id,
+                ws.remote_user_name,
                 ws.created_at
             ],
         )?;
@@ -174,7 +223,7 @@ impl Database {
     pub fn list_workspaces(&self) -> Result<Vec<Workspace>> {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, name, kind, base_url, local_path, auth_mode, last_synced_at, created_at
+            "SELECT id, name, kind, base_url, local_path, auth_mode, last_synced_at, remote_user_id, remote_user_name, created_at
              FROM workspaces ORDER BY created_at ASC",
         )?;
         let rows = stmt.query_map([], row_to_workspace)?;
@@ -184,13 +233,133 @@ impl Database {
     pub fn get_workspace(&self, id: &str) -> Result<Workspace> {
         self.conn()?
             .query_row(
-                "SELECT id, name, kind, base_url, local_path, auth_mode, last_synced_at, created_at
+                "SELECT id, name, kind, base_url, local_path, auth_mode, last_synced_at, remote_user_id, remote_user_name, created_at
                  FROM workspaces WHERE id = ?1",
                 params![id],
                 row_to_workspace,
             )
             .optional()?
             .ok_or_else(|| OutNoteError::NotFound(format!("workspace {id}")))
+    }
+
+    pub fn update_workspace_identity(
+        &self,
+        workspace_id: &str,
+        user_id: &str,
+        user_name: &str,
+    ) -> Result<()> {
+        self.conn()?.execute(
+            "UPDATE workspaces SET remote_user_id = ?1, remote_user_name = ?2 WHERE id = ?3",
+            params![user_id, user_name, workspace_id],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::type_complexity)]
+    pub fn replace_workspace_users(
+        &self,
+        workspace_id: &str,
+        users: &[(
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        )],
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM workspace_users WHERE workspace_id = ?1",
+            params![workspace_id],
+        )?;
+        for (remote_id, name, email, avatar_url, color) in users {
+            tx.execute(
+                "INSERT INTO workspace_users (id, workspace_id, remote_id, name, email, avatar_url, color)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    workspace_id,
+                    remote_id,
+                    name,
+                    email,
+                    avatar_url,
+                    color
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_workspace_users(&self, workspace_id: &str) -> Result<Vec<WorkspaceUser>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, remote_id, name, email, avatar_url, color
+             FROM workspace_users
+             WHERE workspace_id = ?1
+             ORDER BY LOWER(name) ASC",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok(WorkspaceUser {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                remote_id: r.get(2)?,
+                name: r.get(3)?,
+                email: r.get(4)?,
+                avatar_url: r.get(5)?,
+                color: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn replace_workspace_groups(
+        &self,
+        workspace_id: &str,
+        groups: &[(String, String, i64)],
+    ) -> Result<()> {
+        let conn = self.conn()?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM workspace_groups WHERE workspace_id = ?1",
+            params![workspace_id],
+        )?;
+        for (remote_id, name, member_count) in groups {
+            tx.execute(
+                "INSERT INTO workspace_groups (id, workspace_id, remote_id, name, member_count)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    Uuid::new_v4().to_string(),
+                    workspace_id,
+                    remote_id,
+                    name,
+                    member_count
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_workspace_groups(&self, workspace_id: &str) -> Result<Vec<WorkspaceGroup>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, remote_id, name, member_count
+             FROM workspace_groups
+             WHERE workspace_id = ?1
+             ORDER BY LOWER(name) ASC",
+        )?;
+        let rows = stmt.query_map(params![workspace_id], |r| {
+            Ok(WorkspaceGroup {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                remote_id: r.get(2)?,
+                name: r.get(3)?,
+                member_count: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
     pub fn update_workspace_sync_time(&self, id: &str, synced_at: &str) -> Result<()> {
@@ -626,6 +795,209 @@ impl Database {
         self.get_note(id)
     }
 
+    pub fn get_note_remote_star_id(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT remote_star_id FROM notes WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    pub fn set_note_pinned_with_star(
+        &self,
+        id: &str,
+        pinned: bool,
+        remote_star_id: Option<&str>,
+    ) -> Result<Note> {
+        self.conn()?.execute(
+            "UPDATE notes SET pinned = ?1, remote_star_id = ?2 WHERE id = ?3",
+            params![pinned as i32, remote_star_id, id],
+        )?;
+        self.get_note(id)
+    }
+
+    pub fn sync_remote_stars(&self, workspace_id: &str, stars: &[(String, String)]) -> Result<()> {
+        let conn = self.conn()?;
+        let tx = conn.unchecked_transaction()?;
+        for (doc_remote_id, star_id) in stars {
+            tx.execute(
+                "UPDATE notes SET pinned = 1, remote_star_id = ?1
+                 WHERE workspace_id = ?2 AND remote_id = ?3",
+                params![star_id, workspace_id, doc_remote_id],
+            )?;
+        }
+        if stars.is_empty() {
+            tx.execute(
+                "UPDATE notes SET pinned = 0, remote_star_id = NULL
+                 WHERE workspace_id = ?1 AND remote_id IS NOT NULL",
+                params![workspace_id],
+            )?;
+        } else {
+            let placeholders = std::iter::repeat_n("?", stars.len())
+                .collect::<Vec<_>>()
+                .join(", ");
+            let sql = format!(
+                "UPDATE notes SET pinned = 0, remote_star_id = NULL
+                 WHERE workspace_id = ? AND remote_id IS NOT NULL AND remote_id NOT IN ({placeholders})"
+            );
+            let mut vals: Vec<Box<dyn rusqlite::ToSql>> = Vec::with_capacity(stars.len() + 1);
+            vals.push(Box::new(workspace_id.to_string()));
+            for (doc_remote_id, _) in stars {
+                vals.push(Box::new(doc_remote_id.clone()));
+            }
+            let refs: Vec<&dyn rusqlite::ToSql> = vals.iter().map(|b| b.as_ref()).collect();
+            tx.execute(&sql, refs.as_slice())?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_note_draft_state(
+        &self,
+        id: &str,
+        is_draft: bool,
+        collection_id: Option<&str>,
+        remote_id: Option<&str>,
+        remote_url_id: Option<&str>,
+        remote_revision: Option<i64>,
+        remote_updated_at: Option<&str>,
+        mark_clean: bool,
+    ) -> Result<Note> {
+        let conn = self.conn()?;
+        if mark_clean {
+            conn.execute(
+                "UPDATE notes SET
+                    is_draft = ?1,
+                    collection_id = COALESCE(?2, collection_id),
+                    remote_id = COALESCE(?3, remote_id),
+                    remote_url_id = COALESCE(?4, remote_url_id),
+                    remote_revision = COALESCE(?5, remote_revision),
+                    remote_updated_at = COALESCE(?6, remote_updated_at),
+                    local_dirty = 0,
+                    conflict_remote_md = NULL,
+                    conflict_remote_title = NULL
+                 WHERE id = ?7",
+                params![
+                    is_draft as i32,
+                    collection_id,
+                    remote_id,
+                    remote_url_id,
+                    remote_revision,
+                    remote_updated_at,
+                    id
+                ],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE notes SET
+                    is_draft = ?1,
+                    collection_id = COALESCE(?2, collection_id),
+                    remote_id = COALESCE(?3, remote_id),
+                    remote_url_id = COALESCE(?4, remote_url_id),
+                    remote_revision = COALESCE(?5, remote_revision),
+                    remote_updated_at = COALESCE(?6, remote_updated_at)
+                 WHERE id = ?7",
+                params![
+                    is_draft as i32,
+                    collection_id,
+                    remote_id,
+                    remote_url_id,
+                    remote_revision,
+                    remote_updated_at,
+                    id
+                ],
+            )?;
+        }
+        drop(conn);
+        self.get_note(id)
+    }
+
+    pub fn list_backlinks(
+        &self,
+        note_id: &str,
+        extra_remote_doc_ids: &[String],
+    ) -> Result<Vec<NoteSummary>> {
+        let target = self.get_note(note_id)?;
+        let extra_set: std::collections::HashSet<&str> =
+            extra_remote_doc_ids.iter().map(String::as_str).collect();
+        let mut needles: Vec<String> = Vec::new();
+        needles.push(format!("/doc/{}", target.id).to_lowercase());
+        if let Some(rid) = target.remote_id.as_deref().filter(|s| !s.is_empty()) {
+            needles.push(format!("/doc/{rid}").to_lowercase());
+        }
+        if let Some(uid) = target.remote_url_id.as_deref().filter(|s| !s.is_empty()) {
+            needles.push(format!("/doc/{uid}").to_lowercase());
+        }
+        let wiki_needle = {
+            let trimmed = target.title.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(format!("[[{}]]", trimmed.to_lowercase()))
+            }
+        };
+
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
+                    title, excerpt, pinned, is_draft, remote_revision, local_dirty,
+                    (conflict_remote_md IS NOT NULL) AS has_conflict,
+                    created_at, updated_at, content_md
+             FROM notes
+             WHERE workspace_id = ?1 AND id != ?2
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map(params![target.workspace_id, target.id], |r| {
+            Ok((
+                NoteSummary {
+                    id: r.get(0)?,
+                    workspace_id: r.get(1)?,
+                    collection_id: r.get(2)?,
+                    parent_note_id: r.get(3)?,
+                    remote_id: r.get(4)?,
+                    remote_url_id: r.get(5)?,
+                    title: r.get(6)?,
+                    excerpt: r.get(7)?,
+                    pinned: r.get::<_, i32>(8)? != 0,
+                    is_draft: r.get::<_, i32>(9)? != 0,
+                    remote_revision: r.get(10)?,
+                    local_dirty: r.get::<_, i32>(11)? != 0,
+                    has_conflict: r.get::<_, i32>(12)? != 0,
+                    tags: Vec::new(),
+                    created_at: r.get(13)?,
+                    updated_at: r.get(14)?,
+                },
+                r.get::<_, String>(15)?,
+            ))
+        })?;
+
+        let mut matched = Vec::new();
+        for item in rows {
+            let (mut summary, content_md) = item?;
+            let remote_hit = summary
+                .remote_id
+                .as_deref()
+                .map(|rid| extra_set.contains(rid))
+                .unwrap_or(false);
+            let content_lower = content_md.to_lowercase();
+            let doc_link_hit = needles.iter().any(|n| content_lower.contains(n));
+            let wiki_hit = wiki_needle
+                .as_deref()
+                .map(|w| content_lower.contains(w))
+                .unwrap_or(false);
+            if remote_hit || doc_link_hit || wiki_hit {
+                summary.tags = get_note_tags_with(&conn, &summary.id)?;
+                matched.push(summary);
+            }
+        }
+        Ok(matched)
+    }
+
     pub fn move_note_local(
         &self,
         note_id: &str,
@@ -1024,6 +1396,20 @@ pub fn sanitize_fts_query(raw: &str) -> Option<String> {
     }
 }
 
+fn ensure_column(conn: &Connection, table: &str, column: &str, alter_sql: &str) -> Result<()> {
+    let pragma = format!("PRAGMA table_info({table})");
+    let mut stmt = conn.prepare(&pragma)?;
+    let exists = stmt
+        .query_map([], |r| r.get::<_, String>(1))?
+        .filter_map(|r| r.ok())
+        .any(|name| name == column);
+    drop(stmt);
+    if !exists {
+        conn.execute(alter_sql, [])?;
+    }
+    Ok(())
+}
+
 fn row_to_workspace(r: &Row<'_>) -> rusqlite::Result<Workspace> {
     let kind_s: String = r.get(2)?;
     let auth_s: String = r.get(5)?;
@@ -1035,7 +1421,9 @@ fn row_to_workspace(r: &Row<'_>) -> rusqlite::Result<Workspace> {
         local_path: r.get(4)?,
         auth_mode: AuthMode::parse(&auth_s),
         last_synced_at: r.get(6)?,
-        created_at: r.get(7)?,
+        remote_user_id: r.get(7)?,
+        remote_user_name: r.get(8)?,
+        created_at: r.get(9)?,
     })
 }
 
@@ -1306,5 +1694,254 @@ mod tests {
         assert!(!s.show_calculator);
         assert!(s.last_scope.is_none());
         assert_eq!(s.sort_by, "updated");
+    }
+
+    #[test]
+    fn legacy_db_schema_migrates_new_columns_safely() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("legacy.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE workspaces (
+                    id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    base_url TEXT,
+                    local_path TEXT,
+                    auth_mode TEXT NOT NULL DEFAULT 'none',
+                    last_synced_at TEXT,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE notes (
+                    id TEXT PRIMARY KEY,
+                    workspace_id TEXT NOT NULL,
+                    collection_id TEXT,
+                    parent_note_id TEXT,
+                    remote_id TEXT,
+                    remote_url_id TEXT,
+                    title TEXT NOT NULL,
+                    content_md TEXT NOT NULL,
+                    excerpt TEXT NOT NULL DEFAULT '',
+                    pinned INTEGER NOT NULL DEFAULT 0,
+                    is_draft INTEGER NOT NULL DEFAULT 0,
+                    remote_revision INTEGER NOT NULL DEFAULT 0,
+                    remote_updated_at TEXT,
+                    local_dirty INTEGER NOT NULL DEFAULT 0,
+                    conflict_remote_md TEXT,
+                    conflict_remote_title TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                "#,
+            )
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let ws = db
+            .create_workspace(
+                "Migrated",
+                WorkspaceKind::Outline,
+                Some("https://wiki.example"),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+        db.update_workspace_identity(&ws.id, "u-1", "Alex").unwrap();
+        let reloaded = db.get_workspace(&ws.id).unwrap();
+        assert_eq!(reloaded.remote_user_id.as_deref(), Some("u-1"));
+        assert_eq!(reloaded.remote_user_name.as_deref(), Some("Alex"));
+    }
+
+    #[test]
+    fn workspace_users_and_groups_round_trip() {
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Wiki",
+                WorkspaceKind::Outline,
+                Some("https://wiki.example"),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+        db.replace_workspace_users(
+            &ws.id,
+            &[
+                (
+                    "u-2".into(),
+                    "Priya Nair".into(),
+                    Some("priya@example.org".into()),
+                    None,
+                    Some("#4e7ab5".into()),
+                ),
+                (
+                    "u-1".into(),
+                    "Alex Rivera".into(),
+                    None,
+                    None,
+                    Some("#d44d49".into()),
+                ),
+            ],
+        )
+        .unwrap();
+        db.replace_workspace_groups(&ws.id, &[("g-1".into(), "Engineering".into(), 6)])
+            .unwrap();
+
+        let users = db.list_workspace_users(&ws.id).unwrap();
+        assert_eq!(users.len(), 2);
+        assert_eq!(users[0].name, "Alex Rivera");
+        assert_eq!(users[1].name, "Priya Nair");
+        assert_eq!(users[1].color.as_deref(), Some("#4e7ab5"));
+
+        let groups = db.list_workspace_groups(&ws.id).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "Engineering");
+        assert_eq!(groups[0].member_count, 6);
+    }
+
+    #[test]
+    fn sync_remote_stars_updates_pins_and_clears_unstarred() {
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Wiki",
+                WorkspaceKind::Outline,
+                Some("https://wiki.example"),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+        let n1 = db
+            .upsert_remote_note(
+                &ws.id,
+                None,
+                None,
+                "doc-1",
+                Some("d1"),
+                "One",
+                "Body",
+                false,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let n2 = db
+            .upsert_remote_note(
+                &ws.id,
+                None,
+                None,
+                "doc-2",
+                Some("d2"),
+                "Two",
+                "Body",
+                false,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let local_only = db
+            .create_note(&ws.id, None, None, "Local Draft", "Keep my pin", true)
+            .unwrap();
+        db.set_note_pinned(&local_only.id, true).unwrap();
+        db.set_note_pinned_with_star(&n2.id, true, Some("star-old"))
+            .unwrap();
+
+        db.sync_remote_stars(&ws.id, &[("doc-1".into(), "star-1".into())])
+            .unwrap();
+
+        assert!(db.get_note(&n1.id).unwrap().pinned);
+        assert_eq!(
+            db.get_note_remote_star_id(&n1.id).unwrap().as_deref(),
+            Some("star-1")
+        );
+        assert!(!db.get_note(&n2.id).unwrap().pinned);
+        assert!(db.get_note_remote_star_id(&n2.id).unwrap().is_none());
+        // Local-only note without remote_id preserves its local pin
+        assert!(db.get_note(&local_only.id).unwrap().pinned);
+    }
+
+    #[test]
+    fn list_backlinks_finds_doc_links_and_wikilinks() {
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Wiki",
+                WorkspaceKind::Outline,
+                Some("https://wiki.example"),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+        let target = db
+            .upsert_remote_note(
+                &ws.id,
+                None,
+                None,
+                "doc-runbook",
+                Some("runbook-abc"),
+                "Deployment Runbook",
+                "Main doc",
+                false,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let by_doc_link = db
+            .upsert_remote_note(
+                &ws.id,
+                None,
+                None,
+                "doc-rollback",
+                None,
+                "Rollback",
+                "See [Runbook](/doc/doc-runbook) for details.",
+                false,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let by_wiki = db
+            .create_note(
+                &ws.id,
+                None,
+                None,
+                "Checklist",
+                "Follow [[deployment runbook]] before release.",
+                false,
+            )
+            .unwrap();
+        let by_remote_extra = db
+            .upsert_remote_note(
+                &ws.id,
+                None,
+                None,
+                "doc-remote-ref",
+                None,
+                "Remote Ref",
+                "No literal path locally",
+                false,
+                1,
+                None,
+                None,
+            )
+            .unwrap();
+        let _unrelated = db
+            .create_note(&ws.id, None, None, "Unrelated", "Nothing here", false)
+            .unwrap();
+
+        let links = db
+            .list_backlinks(&target.id, &["doc-remote-ref".to_string()])
+            .unwrap();
+        let ids: Vec<String> = links.into_iter().map(|n| n.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.contains(&by_doc_link.id));
+        assert!(ids.contains(&by_wiki.id));
+        assert!(ids.contains(&by_remote_extra.id));
     }
 }

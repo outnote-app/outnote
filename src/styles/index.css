@@ -54,6 +54,13 @@
   --bg-calc-gutter: #faf9f6;
   --calc-result: #2d7a56;
   --calc-result-hover: rgba(45, 122, 86, 0.09);
+  --mention-user-bg: rgba(212, 77, 73, 0.1);
+  --mention-user-text: #a53430;
+  --mention-group-bg: rgba(78, 122, 181, 0.12);
+  --mention-group-text: #355f98;
+  --mention-date-bg: rgba(34, 30, 26, 0.065);
+  --mention-date-text: #5c544b;
+  --mention-link-bg: rgba(34, 30, 26, 0.045);
   color-scheme: light;
 }
 
@@ -106,6 +113,13 @@
   --bg-calc-gutter: #f7f2e8;
   --calc-result: #3b7350;
   --calc-result-hover: rgba(59, 115, 80, 0.1);
+  --mention-user-bg: rgba(185, 74, 56, 0.12);
+  --mention-user-text: #8c3123;
+  --mention-group-bg: rgba(78, 108, 148, 0.13);
+  --mention-group-text: #3c597e;
+  --mention-date-bg: rgba(74, 58, 40, 0.08);
+  --mention-date-text: #62503e;
+  --mention-link-bg: rgba(74, 58, 40, 0.055);
   color-scheme: light;
 }
 
@@ -158,6 +172,13 @@
   --bg-calc-gutter: #1e1e20;
   --calc-result: #74c69d;
   --calc-result-hover: rgba(116, 198, 157, 0.12);
+  --mention-user-bg: rgba(232, 110, 104, 0.16);
+  --mention-user-text: #f3a19d;
+  --mention-group-bg: rgba(124, 166, 224, 0.16);
+  --mention-group-text: #9ec0f0;
+  --mention-date-bg: rgba(255, 255, 255, 0.08);
+  --mention-date-text: #c9c3ba;
+  --mention-link-bg: rgba(255, 255, 255, 0.06);
   color-scheme: dark;
 }
 
@@ -787,6 +808,166 @@ body,
 }
 .outnote-calc-chip:hover {
   background: var(--calc-result-hover);
+}
+
+/* Outline-compatible inline @mentions (People, Groups, Dates, Docs, Collections) */
+.outnote-mention {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2em;
+  padding: 0.03em 0.36em;
+  margin: 0 0.06em;
+  border-radius: 5px;
+  font-size: 0.93em;
+  font-weight: 500;
+  line-height: 1.45;
+  vertical-align: baseline;
+  user-select: none;
+  transition: opacity 120ms ease, background 120ms ease;
+}
+.outnote-mention[data-mention-type="user"] {
+  background: var(--mention-user-bg);
+  color: var(--mention-user-text);
+}
+.outnote-mention[data-mention-type="group"] {
+  background: var(--mention-group-bg);
+  color: var(--mention-group-text);
+}
+.outnote-mention[data-mention-type="date"] {
+  background: var(--mention-date-bg);
+  color: var(--mention-date-text);
+  font-variant-numeric: tabular-nums;
+}
+.outnote-mention[data-mention-type="document"],
+.outnote-mention[data-mention-type="collection"] {
+  background: var(--mention-link-bg);
+  color: var(--text-primary);
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+.outnote-mention[data-mention-type="document"]:hover,
+.outnote-mention[data-mention-type="collection"]:hover {
+  background: var(--bg-hover);
+  color: var(--accent);
+  text-decoration-color: var(--accent);
+}
+
+/* Quiet LaTeX math (KaTeX) */
+.outnote-math-inline {
+  display: inline-block;
+  padding: 0.02em 0.22em;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+.outnote-math-inline:hover {
+  background: var(--bg-hover);
+}
+.outnote-math-inline .katex {
+  font-size: 1em;
+}
+.outnote-math-input {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--bg-code);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  padding: 0 4px;
+  outline: none;
+}
+.outnote-math-block {
+  margin: 0.9em 0;
+  padding: 0.75em 1em;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  text-align: center;
+  overflow-x: auto;
+}
+.outnote-math-block-editing {
+  text-align: left;
+}
+.outnote-math-textarea {
+  width: 100%;
+  font-family: var(--font-mono);
+  font-size: 0.84em;
+  line-height: 1.5;
+  background: var(--bg-editor);
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  padding: 0.5em 0.7em;
+  outline: none;
+  resize: vertical;
+}
+
+/* Quiet Mermaid diagram cards with hover-only Code toggle */
+.outnote-mermaid-card {
+  position: relative;
+  margin: 0.9em 0;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  overflow: hidden;
+}
+.outnote-mermaid-toolbar {
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.outnote-mermaid-card:hover .outnote-mermaid-toolbar,
+.outnote-mermaid-card:focus-within .outnote-mermaid-toolbar {
+  opacity: 1;
+}
+.outnote-mermaid-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+.outnote-mermaid-toggle {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+.outnote-mermaid-toggle:hover {
+  color: var(--text-primary);
+}
+.outnote-mermaid-svg {
+  padding: 1.15em 1em;
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+}
+.outnote-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+}
+.outnote-editor .outnote-mermaid-card pre.outnote-mermaid-pre {
+  margin: 0;
+  border: none;
+  border-radius: 0;
+}
+
+/* Whisper-quiet collapsible backlinks footer */
+.outnote-backlinks {
+  margin-top: 2rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--border-subtle);
 }
 
 /* Preview zoom fallback in browser mode */

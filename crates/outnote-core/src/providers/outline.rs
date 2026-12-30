@@ -48,10 +48,40 @@ pub struct OutlineProvider {
     csrf_override: RwLock<Option<(String, String)>>,
 }
 
+#[derive(Debug, Clone)]
+pub struct OutlineUser {
+    pub id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub avatar_url: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutlineGroup {
+    pub id: String,
+    pub name: String,
+    pub member_count: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct OutlineStar {
+    pub id: String,
+    pub document_id: Option<String>,
+    pub collection_id: Option<String>,
+}
+
 fn is_mutating_method(method: &str) -> bool {
     !matches!(
         method,
-        "auth.info" | "collections.list" | "documents.list" | "documents.drafts" | "documents.info"
+        "auth.info"
+            | "collections.list"
+            | "documents.list"
+            | "documents.drafts"
+            | "documents.info"
+            | "users.list"
+            | "groups.list"
+            | "stars.list"
     )
 }
 
@@ -134,7 +164,7 @@ impl OutlineProvider {
         let client = Client::builder()
             .redirect(Policy::none())
             .timeout(Duration::from_secs(30))
-            .user_agent("OutNote/1.0.5")
+            .user_agent("OutNote/1.1.0")
             .build()?;
         Ok(Self {
             base_url: parsed,
@@ -407,6 +437,248 @@ impl OutlineProvider {
 
     /// Download an Outline attachment URL, forwarding auth credentials ONLY on same-origin hops.
     /// This prevents leaking Outline cookies or API tokens to presigned S3/GCS URLs.
+    pub async fn list_users(&self) -> Result<Vec<OutlineUser>> {
+        let mut all = Vec::new();
+        let mut offset = 0usize;
+        let limit = 100usize;
+        loop {
+            let resp = self
+                .rpc("users.list", json!({ "offset": offset, "limit": limit }))
+                .await?;
+            let items = resp
+                .get("data")
+                .and_then(|d| d.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let count = items.len();
+            for item in &items {
+                if item
+                    .get("isSuspended")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let (Some(id), Some(name)) = (
+                    item.get("id").and_then(|v| v.as_str()),
+                    item.get("name").and_then(|v| v.as_str()),
+                ) else {
+                    continue;
+                };
+                all.push(OutlineUser {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    email: item
+                        .get("email")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    avatar_url: item
+                        .get("avatarUrl")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    color: item
+                        .get("color")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                });
+            }
+            let total = resp
+                .get("pagination")
+                .and_then(|p| p.get("total"))
+                .and_then(|t| t.as_u64())
+                .map(|t| t as usize);
+            offset += count;
+            if count < limit || total.map(|t| offset >= t).unwrap_or(false) {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    pub async fn list_groups(&self) -> Result<Vec<OutlineGroup>> {
+        let mut all = Vec::new();
+        let mut offset = 0usize;
+        let limit = 100usize;
+        loop {
+            let resp = self
+                .rpc("groups.list", json!({ "offset": offset, "limit": limit }))
+                .await?;
+            let items = resp
+                .get("data")
+                .and_then(|d| {
+                    d.get("groups")
+                        .and_then(|g| g.as_array())
+                        .or_else(|| d.as_array())
+                })
+                .cloned()
+                .unwrap_or_default();
+            let count = items.len();
+            for item in &items {
+                if item
+                    .get("disableMentions")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+                {
+                    continue;
+                }
+                let (Some(id), Some(name)) = (
+                    item.get("id").and_then(|v| v.as_str()),
+                    item.get("name").and_then(|v| v.as_str()),
+                ) else {
+                    continue;
+                };
+                all.push(OutlineGroup {
+                    id: id.to_string(),
+                    name: name.to_string(),
+                    member_count: item
+                        .get("memberCount")
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0),
+                });
+            }
+            let total = resp
+                .get("pagination")
+                .and_then(|p| p.get("total"))
+                .and_then(|t| t.as_u64())
+                .map(|t| t as usize);
+            offset += count;
+            if count < limit || total.map(|t| offset >= t).unwrap_or(false) {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    pub async fn list_stars(&self) -> Result<Vec<OutlineStar>> {
+        let mut all = Vec::new();
+        let mut offset = 0usize;
+        let limit = 100usize;
+        loop {
+            let resp = self
+                .rpc("stars.list", json!({ "offset": offset, "limit": limit }))
+                .await?;
+            let items = resp
+                .get("data")
+                .and_then(|d| {
+                    d.get("stars")
+                        .and_then(|s| s.as_array())
+                        .or_else(|| d.as_array())
+                })
+                .cloned()
+                .unwrap_or_default();
+            let count = items.len();
+            for item in &items {
+                let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                all.push(OutlineStar {
+                    id: id.to_string(),
+                    document_id: item
+                        .get("documentId")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                    collection_id: item
+                        .get("collectionId")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string()),
+                });
+            }
+            let total = resp
+                .get("pagination")
+                .and_then(|p| p.get("total"))
+                .and_then(|t| t.as_u64())
+                .map(|t| t as usize);
+            offset += count;
+            if count < limit || total.map(|t| offset >= t).unwrap_or(false) {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    pub async fn create_star(&self, document_id: &str) -> Result<OutlineStar> {
+        let resp = self
+            .rpc("stars.create", json!({ "documentId": document_id }))
+            .await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in stars.create".into()))?;
+        let id = data
+            .get("id")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| OutNoteError::Provider("Missing id in stars.create".into()))?;
+        Ok(OutlineStar {
+            id: id.to_string(),
+            document_id: data
+                .get("documentId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            collection_id: data
+                .get("collectionId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+        })
+    }
+
+    pub async fn delete_star(&self, star_id: &str) -> Result<()> {
+        self.rpc("stars.delete", json!({ "id": star_id })).await?;
+        Ok(())
+    }
+
+    pub async fn publish_note(
+        &self,
+        remote_id: &str,
+        collection_remote_id: Option<&str>,
+        title: &str,
+        content_md: &str,
+    ) -> Result<RemoteNote> {
+        let mut payload = json!({
+            "id": remote_id,
+            "title": title,
+            "text": content_md,
+            "publish": true,
+        });
+        if let Some(cid) = collection_remote_id {
+            payload["collectionId"] = json!(cid);
+        }
+        let resp = self.rpc("documents.update", payload).await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in documents.update".into()))?;
+        parse_document(data)
+            .ok_or_else(|| OutNoteError::Provider("Invalid document payload".into()))
+    }
+
+    pub async fn unpublish_note(&self, remote_id: &str) -> Result<RemoteNote> {
+        let resp = self
+            .rpc("documents.unpublish", json!({ "id": remote_id }))
+            .await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in documents.unpublish".into()))?;
+        parse_document(data)
+            .ok_or_else(|| OutNoteError::Provider("Invalid document payload".into()))
+    }
+
+    pub async fn list_backlink_document_ids(&self, remote_id: &str) -> Result<Vec<String>> {
+        let resp = self
+            .rpc(
+                "documents.list",
+                json!({ "backlinkDocumentId": remote_id, "limit": 100 }),
+            )
+            .await?;
+        let ids = resp
+            .get("data")
+            .and_then(|d| d.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|item| item.get("id").and_then(|v| v.as_str()).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(ids)
+    }
+
     pub async fn download_attachment(&self, url_or_path: &str) -> Result<DownloadedAttachment> {
         let mut current =
             if url_or_path.starts_with("http://") || url_or_path.starts_with("https://") {
@@ -1130,5 +1402,123 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, OutNoteError::Provider(_)));
+    }
+
+    #[tokio::test]
+    async fn lists_users_groups_and_stars_with_upstream_response_shapes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (_m, path, _headers, _body) = read_http_request(&mut s).await;
+                let body = match path.as_str() {
+                    "/api/users.list" => json!({
+                        "data": [
+                            { "id": "u-1", "name": "Alex Rivera", "email": "alex@example.org", "color": "#d44d49", "isSuspended": false },
+                            { "id": "u-2", "name": "Former User", "isSuspended": true }
+                        ],
+                        "pagination": { "offset": 0, "limit": 100, "total": 2 }
+                    }),
+                    "/api/groups.list" => json!({
+                        "data": {
+                            "groups": [
+                                { "id": "g-1", "name": "Engineering", "memberCount": 5, "disableMentions": false },
+                                { "id": "g-2", "name": "Muted", "memberCount": 2, "disableMentions": true }
+                            ]
+                        },
+                        "pagination": { "offset": 0, "limit": 100, "total": 2 }
+                    }),
+                    "/api/stars.list" => json!({
+                        "data": {
+                            "stars": [
+                                { "id": "s-1", "documentId": "doc-1", "collectionId": null }
+                            ]
+                        },
+                        "pagination": { "offset": 0, "limit": 100 }
+                    }),
+                    _ => json!({ "data": [] }),
+                };
+                write_http_response(
+                    &mut s,
+                    "200 OK",
+                    "application/json",
+                    &[],
+                    body.to_string().as_bytes(),
+                )
+                .await;
+            }
+        });
+
+        let provider = OutlineProvider::with_api_token(&format!("http://{addr}"), "tok-1").unwrap();
+        let users = provider.list_users().await.unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].name, "Alex Rivera");
+
+        let groups = provider.list_groups().await.unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].name, "Engineering");
+        assert_eq!(groups[0].member_count, 5);
+
+        let stars = provider.list_stars().await.unwrap();
+        assert_eq!(stars.len(), 1);
+        assert_eq!(stars[0].document_id.as_deref(), Some("doc-1"));
+    }
+
+    #[tokio::test]
+    async fn creates_and_deletes_stars_and_publishes_unpublishes_docs() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (_m, path, _headers, req_body) = read_http_request(&mut s).await;
+                let parsed: Value = serde_json::from_str(&req_body).unwrap_or(Value::Null);
+                let body = match path.as_str() {
+                    "/api/stars.create" => {
+                        assert_eq!(parsed["documentId"], "doc-1");
+                        json!({ "data": { "id": "star-9", "documentId": "doc-1" } })
+                    }
+                    "/api/stars.delete" => {
+                        assert_eq!(parsed["id"], "star-9");
+                        json!({ "success": true })
+                    }
+                    "/api/documents.update" => {
+                        assert_eq!(parsed["publish"], true);
+                        assert_eq!(parsed["collectionId"], "col-1");
+                        json!({ "data": { "id": "doc-1", "urlId": "d1", "title": "Draft", "text": "Ready", "revision": 3, "publishedAt": "2026-12-29T00:00:00Z" } })
+                    }
+                    "/api/documents.unpublish" => {
+                        assert_eq!(parsed["id"], "doc-1");
+                        json!({ "data": { "id": "doc-1", "urlId": "d1", "title": "Draft", "text": "Ready", "revision": 3, "publishedAt": null } })
+                    }
+                    _ => json!({}),
+                };
+                write_http_response(
+                    &mut s,
+                    "200 OK",
+                    "application/json",
+                    &[],
+                    body.to_string().as_bytes(),
+                )
+                .await;
+            }
+        });
+
+        let provider = OutlineProvider::with_api_token(&format!("http://{addr}"), "tok-1").unwrap();
+        let star = provider.create_star("doc-1").await.unwrap();
+        assert_eq!(star.id, "star-9");
+        provider.delete_star(&star.id).await.unwrap();
+
+        let published = provider
+            .publish_note("doc-1", Some("col-1"), "Draft", "Ready")
+            .await
+            .unwrap();
+        assert!(!published.is_draft);
+
+        let unpublished = provider.unpublish_note("doc-1").await.unwrap();
+        assert!(unpublished.is_draft);
     }
 }

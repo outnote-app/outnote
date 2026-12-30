@@ -9,6 +9,8 @@ pub use db::Database;
 pub use error::{OutNoteError, Result};
 pub use models::*;
 pub use providers::local::LocalFolderProvider;
-pub use providers::outline::{OutlineAuth, OutlineAuthInfo, OutlineProvider};
+pub use providers::outline::{
+    OutlineAuth, OutlineAuthInfo, OutlineGroup, OutlineProvider, OutlineStar, OutlineUser,
+};
 pub use providers::{RemoteCollection, RemoteNote, UploadedAttachment, WorkspaceProvider};
 pub use sync::{SyncEngine, SyncOutcome};

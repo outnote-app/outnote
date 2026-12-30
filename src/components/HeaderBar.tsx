@@ -63,6 +63,7 @@ interface HeaderBarProps {
   onCreateSubNote: () => void;
   onSync: () => void;
   onTogglePin: () => void;
+  onTogglePublished: () => void;
   onMoveNote: (collectionId: string) => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
@@ -110,6 +111,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onCreateSubNote,
   onSync,
   onTogglePin,
+  onTogglePublished,
   onMoveNote,
   onCopyMarkdown,
   onExportMarkdown,
@@ -405,6 +407,22 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           )}
         </button>
 
+        {activeNote?.isDraft && (
+          <button
+            type="button"
+            onClick={onTogglePublished}
+            title={
+              activeWorkspace?.kind === "outline"
+                ? "Publish draft to Outline"
+                : "Publish draft"
+            }
+            className="mr-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition-opacity hover:opacity-85"
+            style={{ background: "var(--bg-active)", color: "var(--accent)" }}
+          >
+            Publish
+          </button>
+        )}
+
         <span
           className="mx-1.5 h-3.5 w-[1px]"
           style={{ background: "var(--border-strong)" }}
@@ -425,7 +443,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             className="icon-btn"
             data-accent={activeNote.pinned}
             onClick={onTogglePin}
-            title={activeNote.pinned ? "Unpin note (Ctrl+Shift+P)" : "Pin note (Ctrl+Shift+P)"}
+            title={
+              activeWorkspace?.kind === "outline"
+                ? activeNote.pinned
+                  ? "Unstar in Outline (Ctrl+Shift+P)"
+                  : "Star in Outline (Ctrl+Shift+P)"
+                : activeNote.pinned
+                  ? "Unpin note (Ctrl+Shift+P)"
+                  : "Pin note (Ctrl+Shift+P)"
+            }
             aria-label={activeNote.pinned ? "Unpin note" : "Pin note"}
           >
             <Pin size={14} strokeWidth={1.75} />
@@ -705,7 +731,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.0.5</span>
+                  <span>OutNote v1.1.0</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"
@@ -776,6 +802,18 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     >
                       <FilePlus2 size={14} style={{ color: "var(--text-muted)" }} />
                       New sub-note
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onTogglePublished();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <ArrowUpCircle size={14} style={{ color: "var(--text-muted)" }} />
+                      {activeNote.isDraft ? "Publish draft" : "Unpublish to draft"}
                     </button>
 
                     {wsCollections.length > 1 && (

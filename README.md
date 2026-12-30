@@ -2,7 +2,7 @@
 
 A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
 
-> **OutNote v1.0.5** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **signed automatic updates**!
+> **OutNote v1.1.0** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **Outline `@` mentions**, rich Markdown parity (`+++` toggles, LaTeX math, Mermaid), **synced Stars**, **draft publishing**, and **backlinks**!
 
 <p align="center">
   <picture>
@@ -35,13 +35,14 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 - **Native Outline Browser SSO (with automatic CSRF handling):** Connect Outline deployments behind Google Cloud IAP, Cloudflare Access, Authentik, Okta, or any OIDC reverse proxy using a native WebView sign-in window — zero server changes required.
 - **Local-first speed:** Cached in **SQLite + FTS5** for instant startup, offline editing, sub-10ms cross-workspace search (`Ctrl+K`), and in-note find (`Ctrl+F`).
 - **Conflict-safe sync:** Revision checks protect teammates' edits before pushing, offering clean *Keep both*, *Use remote*, or *Keep mine* choices with inline remote comparison.
-- **Full advanced Markdown:** Instant `[] ` / `- [ ] ` / `[x] ` checkboxes (including inside bullet lists), `==highlight==`, underline, strikethrough, `^super^` / `~sub~`, `:::info|tip|warning|success` callouts, `>>> ` collapsible toggles, tables with row/column controls, syntax-highlighted code blocks, clipboard image paste, smart Markdown paste, clickable `[[wiki links]]`, and a cursor-anchored `/` block menu.
+- **Native Outline features (auto-enabled per workspace):** Type `@` to mention **People**, **Documents**, **Groups**, **Collections**, and **Dates** (cached offline in SQLite; triggers real Outline notifications on sync). Pin syncs seamlessly with **Outline Stars**, drafts get a clean **Publish** pill, and linked notes surface in a quiet collapsible **Backlinks** footer.
+- **Full advanced Markdown:** Instant `[] ` / `- [ ] ` / `[x] ` checkboxes (including inside bullet lists), `==highlight==`, underline, strikethrough, `^super^` / `~sub~`, `:::info|tip|warning|success` callouts, Outline-native `+++ ` / `>>> ` collapsible toggles, inline & block LaTeX equations (`$...$` / `$$`), live ` ```mermaid ` diagrams, `:emoji:` shortcodes, tables with row/column controls, syntax-highlighted code blocks, clipboard image paste, smart Markdown paste, clickable `[[wiki links]]`, and a cursor-anchored `/` block menu.
 
 ---
 
 ## Quick Start (Windows)
 
-1. Download the latest `OutNote` installer (`OutNote_1.0.5_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
+1. Download the latest `OutNote` installer (`OutNote_1.1.0_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
 2. Launch **OutNote**. *(Community builds are currently unsigned by Authenticode, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned. OutNote's in-app updater independently verifies every update with an embedded Ed25519 signing key.)*
 3. Click the **Workspaces** icon in the top-right header (or follow the first-run prompt):
    - **Outline SSO (recommended for SSO/IAP-protected instances):** Enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in with Browser**, and complete your normal sign-in/MFA flow. Session cookies are stored securely in Windows Credential Manager.

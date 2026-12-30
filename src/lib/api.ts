@@ -11,6 +11,8 @@ import type {
   SyncResult,
   TagCount,
   Workspace,
+  WorkspaceGroup,
+  WorkspaceUser,
 } from "./types";
 
 export const isTauri =
@@ -116,8 +118,10 @@ export function buildExcerpt(md: string, title: string, maxLen = 135): string {
         : line,
     )
     .replace(/```[\s\S]*?```/g, " ")
+    .replace(/^\+{3,}[ \t]*$/gm, " ")
     .replace(/^:::(?:info|tip|warning|success)\s*$/gm, " ")
     .replace(/^:::\s*$/gm, " ")
+    .replace(/@\[([^\]]+)\]\(mention:\/\/[^)]+\)/g, "@$1")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/\[\[([^\]]+)\]\]/g, "$1")
@@ -241,7 +245,56 @@ function createDemoState() {
       localPath: null,
       authMode: "session_cookies",
       lastSyncedAt: earlier,
+      remoteUserId: "u-alex",
+      remoteUserName: "Alex Rivera",
       createdAt: yesterday,
+    },
+  ];
+
+  const workspaceUsers: WorkspaceUser[] = [
+    {
+      id: "wu-alex",
+      workspaceId: "ws-wiki",
+      remoteId: "u-alex",
+      name: "Alex Rivera",
+      email: "alex@example.org",
+      avatarUrl: null,
+      color: "#d44d49",
+    },
+    {
+      id: "wu-priya",
+      workspaceId: "ws-wiki",
+      remoteId: "u-priya",
+      name: "Priya Nair",
+      email: "priya@example.org",
+      avatarUrl: null,
+      color: "#4e7ab5",
+    },
+    {
+      id: "wu-sam",
+      workspaceId: "ws-wiki",
+      remoteId: "u-sam",
+      name: "Sam Chen",
+      email: "sam@example.org",
+      avatarUrl: null,
+      color: "#4d9170",
+    },
+  ];
+
+  const workspaceGroups: WorkspaceGroup[] = [
+    {
+      id: "wg-eng",
+      workspaceId: "ws-wiki",
+      remoteId: "g-eng",
+      name: "Engineering",
+      memberCount: 8,
+    },
+    {
+      id: "wg-design",
+      workspaceId: "ws-wiki",
+      remoteId: "g-design",
+      name: "Design",
+      memberCount: 4,
     },
   ];
 
@@ -403,10 +456,10 @@ Tagged #ops/releases #eng/docs.`,
       remoteId: "remote-runbook-2",
       remoteUrlId: "rb-2",
       title: "Rollback Procedure",
-      contentMd: `Quick steps if a release needs to be reverted.
+      contentMd: `Quick steps if a release needs to be reverted. Coordinate with @[Priya Nair](mention://11111111-1111-4111-8111-111111111111/user/u-priya) before reverting.
 
 1. Pause traffic promotion
-2. Restore the previous verified artifact
+2. Restore the previous verified artifact from [Deployment Runbook](/doc/remote-runbook-1)
 3. Confirm error rates return to baseline
 
 #ops/releases`,
@@ -473,7 +526,7 @@ Tagged #ops/releases #eng/docs.`,
     sortBy: "updated",
   };
 
-  return { workspaces, collections, notes, settings };
+  return { workspaces, workspaceUsers, workspaceGroups, collections, notes, settings };
 }
 
 let demo = createDemoState();
@@ -770,6 +823,57 @@ export const api = {
     if (!n) throw new Error(`Note not found: ${noteId}`);
     n.pinned = pinned;
     return { ...n };
+  },
+
+  async setNotePublished(
+    noteId: string,
+    published: boolean,
+    collectionId?: string | null,
+  ): Promise<Note> {
+    if (isTauri) {
+      return tauriInvoke("set_note_published", {
+        noteId,
+        published,
+        collectionId: collectionId ?? null,
+      });
+    }
+    const n = demo.notes.find((x) => x.id === noteId);
+    if (!n) throw new Error(`Note not found: ${noteId}`);
+    n.isDraft = !published;
+    if (collectionId) n.collectionId = collectionId;
+    n.localDirty = false;
+    n.updatedAt = new Date().toISOString();
+    return { ...n };
+  },
+
+  async listWorkspaceUsers(workspaceId: string): Promise<WorkspaceUser[]> {
+    if (isTauri) return tauriInvoke("list_workspace_users", { workspaceId });
+    return demo.workspaceUsers.filter((u) => u.workspaceId === workspaceId);
+  },
+
+  async listWorkspaceGroups(workspaceId: string): Promise<WorkspaceGroup[]> {
+    if (isTauri) return tauriInvoke("list_workspace_groups", { workspaceId });
+    return demo.workspaceGroups.filter((g) => g.workspaceId === workspaceId);
+  },
+
+  async listBacklinks(noteId: string): Promise<NoteSummary[]> {
+    if (isTauri) return tauriInvoke("list_backlinks", { noteId });
+    const target = demo.notes.find((x) => x.id === noteId);
+    if (!target) return [];
+    const needles = [`/doc/${target.id}`.toLowerCase()];
+    if (target.remoteId) needles.push(`/doc/${target.remoteId}`.toLowerCase());
+    if (target.remoteUrlId) needles.push(`/doc/${target.remoteUrlId}`.toLowerCase());
+    const wikiNeedle = target.title.trim() ? `[[${target.title.trim().toLowerCase()}]]` : null;
+    return demo.notes
+      .filter((n) => n.workspaceId === target.workspaceId && n.id !== target.id)
+      .filter((n) => {
+        const lower = n.contentMd.toLowerCase();
+        return (
+          needles.some((nd) => lower.includes(nd)) ||
+          (wikiNeedle !== null && lower.includes(wikiNeedle))
+        );
+      })
+      .map(toSummary);
   },
 
   async deleteNote(noteId: string): Promise<void> {

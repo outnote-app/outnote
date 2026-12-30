@@ -4,7 +4,8 @@ use chrono::Utc;
 use outnote_core::{
     AppSettings, AuthMode, CachedAttachment, Collection, ConflictInfo, ConflictResolution,
     LocalFolderProvider, Note, NoteFilter, NoteSummary, OutlineProvider, SearchHit, SyncEngine,
-    SyncResult, TagCount, Workspace, WorkspaceKind, WorkspaceProvider,
+    SyncResult, TagCount, Workspace, WorkspaceGroup, WorkspaceKind, WorkspaceProvider,
+    WorkspaceUser,
 };
 use tauri::{AppHandle, State};
 use uuid::Uuid;
@@ -106,7 +107,9 @@ pub async fn add_outline_api_workspace(
                 ws.id, res.message
             );
         }
-        Ok(_) => {}
+        Ok(_) => {
+            SyncEngine::sync_outline_metadata(&sync_db, &ws.id, &provider).await;
+        }
         Err(err) => {
             eprintln!("Initial Outline API sync failed for {}: {err}", ws.id);
         }
@@ -174,7 +177,9 @@ pub async fn add_outline_sso_workspace(
                 ws.id, res.message
             );
         }
-        Ok(_) => {}
+        Ok(_) => {
+            SyncEngine::sync_outline_metadata(&sync_db, &ws.id, &provider).await;
+        }
         Err(err) => {
             eprintln!("Initial Outline SSO sync failed for {}: {err}", ws.id);
         }
@@ -234,9 +239,13 @@ pub async fn sync_workspace(
                 .local_path
                 .ok_or_else(|| "Missing local folder path".to_string())?;
             let provider = LocalFolderProvider::new(path).map_err(err_str)?;
-            SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
+            let res = SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
                 .await
-                .map_err(err_str)
+                .map_err(err_str)?;
+            if !res.auth_expired {
+                SyncEngine::sync_outline_metadata(&sync_db, &ws.id, &provider).await;
+            }
+            Ok(res)
         }
         WorkspaceKind::Outline => {
             let base_url = ws
@@ -244,9 +253,13 @@ pub async fn sync_workspace(
                 .ok_or_else(|| "Missing Outline server URL".to_string())?;
             let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
             let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
-            SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
+            let res = SyncEngine::sync_workspace(&sync_db, &ws.id, &provider)
                 .await
-                .map_err(err_str)
+                .map_err(err_str)?;
+            if !res.auth_expired {
+                SyncEngine::sync_outline_metadata(&sync_db, &ws.id, &provider).await;
+            }
+            Ok(res)
         }
     }
 }
@@ -315,8 +328,235 @@ pub async fn set_note_pinned(
     note_id: String,
     pinned: bool,
 ) -> Result<Note, String> {
+    let (ws, note, existing_star_id) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        let ws = db.get_workspace(&note.workspace_id).map_err(err_str)?;
+        let star_id = db.get_note_remote_star_id(&note_id).map_err(err_str)?;
+        let updated = db
+            .set_note_pinned_with_star(
+                &note_id,
+                pinned,
+                if pinned { star_id.as_deref() } else { None },
+            )
+            .map_err(err_str)?;
+        (ws, updated, star_id)
+    };
+
+    if ws.kind == WorkspaceKind::Outline {
+        if let (Some(base_url), Some(rid), Ok(auth)) = (
+            ws.base_url,
+            note.remote_id.clone(),
+            state.secrets.get_outline_auth(&ws.id, ws.auth_mode),
+        ) {
+            if let Ok(provider) = OutlineProvider::new(&base_url, auth) {
+                if pinned {
+                    if let Ok(star) = provider.create_star(&rid).await {
+                        let db = state.db.lock().map_err(err_str)?;
+                        return db
+                            .set_note_pinned_with_star(&note_id, true, Some(&star.id))
+                            .map_err(err_str);
+                    }
+                } else {
+                    let star_id = match existing_star_id {
+                        Some(id) => Some(id),
+                        None => provider.list_stars().await.ok().and_then(|stars| {
+                            stars
+                                .into_iter()
+                                .find(|s| s.document_id.as_deref() == Some(rid.as_str()))
+                                .map(|s| s.id)
+                        }),
+                    };
+                    if let Some(sid) = star_id {
+                        let _ = provider.delete_star(&sid).await;
+                    }
+                }
+            }
+        }
+    }
+
     let db = state.db.lock().map_err(err_str)?;
-    db.set_note_pinned(&note_id, pinned).map_err(err_str)
+    db.get_note(&note_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_workspace_users(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<WorkspaceUser>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_workspace_users(&workspace_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_workspace_groups(
+    state: State<'_, AppState>,
+    workspace_id: String,
+) -> Result<Vec<WorkspaceGroup>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_workspace_groups(&workspace_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_backlinks(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<Vec<NoteSummary>, String> {
+    let (ws, note) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        let ws = db.get_workspace(&note.workspace_id).map_err(err_str)?;
+        (ws, note)
+    };
+
+    let mut extra_remote_doc_ids = Vec::new();
+    if ws.kind == WorkspaceKind::Outline {
+        if let (Some(base_url), Some(rid), Ok(auth)) = (
+            ws.base_url,
+            note.remote_id.clone(),
+            state.secrets.get_outline_auth(&ws.id, ws.auth_mode),
+        ) {
+            if let Ok(provider) = OutlineProvider::new(&base_url, auth) {
+                if let Ok(Ok(ids)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(4),
+                    provider.list_backlink_document_ids(&rid),
+                )
+                .await
+                {
+                    extra_remote_doc_ids = ids;
+                }
+            }
+        }
+    }
+
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_backlinks(&note_id, &extra_remote_doc_ids)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn set_note_published(
+    state: State<'_, AppState>,
+    note_id: String,
+    published: bool,
+    collection_id: Option<String>,
+) -> Result<Note, String> {
+    let (ws, note, target_col_id, target_col_remote_id, parent_remote_id) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        let ws = db.get_workspace(&note.workspace_id).map_err(err_str)?;
+        let cols = db.list_collections(&ws.id).map_err(err_str)?;
+        let chosen_col = collection_id
+            .as_deref()
+            .and_then(|cid| cols.iter().find(|c| c.id == cid))
+            .or_else(|| {
+                note.collection_id
+                    .as_deref()
+                    .and_then(|cid| cols.iter().find(|c| c.id == cid))
+            })
+            .or_else(|| if published { cols.first() } else { None });
+        let parent_rid = note
+            .parent_note_id
+            .as_deref()
+            .and_then(|pid| db.get_note(pid).ok())
+            .and_then(|p| p.remote_id);
+        (
+            ws,
+            note,
+            chosen_col.map(|c| c.id.clone()),
+            chosen_col.and_then(|c| c.remote_id.clone()),
+            parent_rid,
+        )
+    };
+
+    if ws.kind == WorkspaceKind::Outline {
+        let base_url = ws
+            .base_url
+            .ok_or_else(|| "Missing Outline server URL".to_string())?;
+        let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+        let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
+
+        if published {
+            let remote = if let Some(rid) = note.remote_id.as_deref() {
+                provider
+                    .publish_note(
+                        rid,
+                        target_col_remote_id.as_deref(),
+                        &note.title,
+                        &note.content_md,
+                    )
+                    .await
+                    .map_err(err_str)?
+            } else {
+                provider
+                    .create_note(
+                        target_col_remote_id.as_deref(),
+                        parent_remote_id.as_deref(),
+                        &note.title,
+                        &note.content_md,
+                        false,
+                    )
+                    .await
+                    .map_err(err_str)?
+            };
+            let db = state.db.lock().map_err(err_str)?;
+            return db
+                .set_note_draft_state(
+                    &note_id,
+                    false,
+                    target_col_id.as_deref(),
+                    Some(&remote.remote_id),
+                    remote.remote_url_id.as_deref(),
+                    Some(remote.revision),
+                    remote.updated_at.as_deref(),
+                    true,
+                )
+                .map_err(err_str);
+        } else {
+            if let Some(rid) = note.remote_id.as_deref() {
+                let remote = provider.unpublish_note(rid).await.map_err(err_str)?;
+                let db = state.db.lock().map_err(err_str)?;
+                return db
+                    .set_note_draft_state(
+                        &note_id,
+                        true,
+                        target_col_id.as_deref(),
+                        Some(&remote.remote_id),
+                        remote.remote_url_id.as_deref(),
+                        Some(remote.revision),
+                        remote.updated_at.as_deref(),
+                        false,
+                    )
+                    .map_err(err_str);
+            }
+            let db = state.db.lock().map_err(err_str)?;
+            return db
+                .set_note_draft_state(
+                    &note_id,
+                    true,
+                    target_col_id.as_deref(),
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                )
+                .map_err(err_str);
+        }
+    }
+
+    let db = state.db.lock().map_err(err_str)?;
+    db.set_note_draft_state(
+        &note_id,
+        !published,
+        target_col_id.as_deref(),
+        None,
+        None,
+        None,
+        None,
+        false,
+    )
+    .map_err(err_str)
 }
 
 #[tauri::command]

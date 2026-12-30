@@ -29,6 +29,8 @@ import type {
   NoteSummary,
   TagCount,
   Workspace,
+  WorkspaceGroup,
+  WorkspaceUser,
 } from "./lib/types";
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -73,6 +75,9 @@ export default function App() {
   const [allNotesMeta, setAllNotesMeta] = useState<NoteSummary[]>([]);
   const [visibleNotes, setVisibleNotes] = useState<NoteSummary[]>([]);
   const [tags, setTags] = useState<TagCount[]>([]);
+  const [workspaceUsers, setWorkspaceUsers] = useState<WorkspaceUser[]>([]);
+  const [workspaceGroups, setWorkspaceGroups] = useState<WorkspaceGroup[]>([]);
+  const [backlinks, setBacklinks] = useState<NoteSummary[]>([]);
 
   const [scope, setScope] = useState<ActiveScope>({ kind: "all" });
   const [filterQuery, setFilterQuery] = useState("");
@@ -621,6 +626,78 @@ export default function App() {
     await refreshData(scope, filterQuery, sortBy);
   }, [activeNote, refreshData, scope, filterQuery, sortBy]);
 
+  // Load cached Outline directory (users/groups) when switching workspaces or after sync
+  useEffect(() => {
+    const wsId = activeWorkspace?.id;
+    if (!wsId || activeWorkspace.kind !== "outline") {
+      setWorkspaceUsers([]);
+      setWorkspaceGroups([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      api.listWorkspaceUsers(wsId).catch(() => [] as WorkspaceUser[]),
+      api.listWorkspaceGroups(wsId).catch(() => [] as WorkspaceGroup[]),
+    ]).then(([users, groups]) => {
+      if (cancelled) return;
+      setWorkspaceUsers(users);
+      setWorkspaceGroups(groups);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeWorkspace?.id, activeWorkspace?.kind, activeWorkspace?.lastSyncedAt]);
+
+  // Load backlinks for the active note
+  useEffect(() => {
+    const noteId = activeNote?.id;
+    if (!noteId) {
+      setBacklinks([]);
+      return;
+    }
+    let cancelled = false;
+    void api
+      .listBacklinks(noteId)
+      .then((list) => {
+        if (!cancelled) setBacklinks(list);
+      })
+      .catch(() => {
+        if (!cancelled) setBacklinks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeNote?.id, allNotesMeta]);
+
+  const handleTogglePublished = useCallback(async () => {
+    if (!activeNote) return;
+    const nextPublished = activeNote.isDraft;
+    try {
+      const targetColId =
+        activeNote.collectionId ??
+        allCollections.find((c) => c.workspaceId === activeNote.workspaceId)?.id ??
+        null;
+      const updated = await api.setNotePublished(
+        activeNote.id,
+        nextPublished,
+        nextPublished ? targetColId : null,
+      );
+      setActiveNote(updated);
+      setSaveStatus(updated.localDirty ? "dirty" : "synced");
+      await refreshData(scope, filterQuery, sortBy);
+      const colName = allCollections.find((c) => c.id === updated.collectionId)?.name;
+      showToast(
+        nextPublished
+          ? colName
+            ? `Published to ${colName}`
+            : "Draft published"
+          : "Moved to Drafts",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not update publish status");
+    }
+  }, [activeNote, allCollections, refreshData, scope, filterQuery, sortBy, showToast]);
+
   const handleMoveNote = useCallback(
     async (collectionId: string) => {
       if (!activeNote) return;
@@ -717,9 +794,15 @@ export default function App() {
 
   const handleNavigateInternalLink = useCallback(
     (target: string) => {
-      const clean = target.replace(/^\[\[|\]\]$/g, "").replace(/^\/doc\//, "").toLowerCase();
+      const clean = target
+        .replace(/^\[\[|\]\]$/g, "")
+        .replace(/^\/doc\//, "")
+        .split("#")[0]
+        .toLowerCase();
       const match = allNotesMeta.find(
         (n) =>
+          n.id.toLowerCase() === clean ||
+          (n.remoteId && n.remoteId.toLowerCase() === clean) ||
           n.title.toLowerCase() === clean ||
           (n.remoteUrlId && clean.endsWith(n.remoteUrlId.toLowerCase())),
       );
@@ -730,6 +813,26 @@ export default function App() {
       }
     },
     [allNotesMeta, handleSelectNote, showToast],
+  );
+
+  const handleSelectCollection = useCallback(
+    (workspaceId: string, collectionIdOrRemote: string) => {
+      const match = allCollections.find(
+        (c) =>
+          c.workspaceId === workspaceId &&
+          (c.id === collectionIdOrRemote || c.remoteId === collectionIdOrRemote),
+      );
+      if (match) {
+        handleSelectScope({
+          kind: "collection",
+          workspaceId,
+          collectionId: match.id,
+        });
+      } else {
+        showToast(`Collection not found: ${collectionIdOrRemote}`);
+      }
+    },
+    [allCollections, handleSelectScope, showToast],
   );
 
   const handleWorkspaceAdded = useCallback(
@@ -964,6 +1067,7 @@ export default function App() {
         onCreateSubNote={() => void handleCreateNote(activeNote?.id ?? null)}
         onSync={() => void handleSync(undefined, false)}
         onTogglePin={() => void handleTogglePin()}
+        onTogglePublished={() => void handleTogglePublished()}
         onMoveNote={(cid) => void handleMoveNote(cid)}
         onCopyMarkdown={handleCopyMarkdown}
         onExportMarkdown={() => void handleExportMarkdown()}
@@ -1027,7 +1131,13 @@ export default function App() {
           onReauthSso={() => void handleReauthSso()}
           authExpired={authExpired}
           onNavigateInternalLink={handleNavigateInternalLink}
+          onSelectCollection={handleSelectCollection}
           onSelectTag={(tag) => handleSelectScope({ kind: "tag", tag })}
+          workspaceUsers={workspaceUsers}
+          workspaceGroups={workspaceGroups}
+          workspaceNotes={allNotesMeta}
+          workspaceCollections={allCollections}
+          backlinks={backlinks}
           onNotify={showToast}
         />
       </div>

@@ -17,15 +17,18 @@ Community feedback and ideas are welcome anytime in [GitHub Discussions](https:/
 - [x] Optional Bear-style live calculator gutter (`Ctrl+Shift+M`) — math, currency, percentages, variables, section `sum`/`avg`, and unit conversions
 - [x] Automated 2× Retina README screenshots on every release
 
+- [x] **Outline Native Wave 1 (v1.1.0):** `@` mentions (People, Groups, Docs, Collections, Dates with offline SQLite directory cache & live Outline notifications), lossless `+++` toggle blocks, inline & block LaTeX math (KaTeX), live Mermaid diagrams, `:emoji:` shortcodes, synced Pin ↔ Outline Stars, draft Publish/Unpublish, and quiet collapsible backlinks
+
 ---
 
-## Phase 1 — Daily-Driver Craft & Desktop Distribution (v1.1)
+## Phase 1 — Outline Waves 2–3 & Desktop Distribution
 
-Focus: make OutNote effortless to install and genuinely joyful to write in every day on Windows, macOS, and Linux.
+Focus: complete Outline parity quietly without adding clutter, and make OutNote effortless to install on Windows, macOS, and Linux.
 
+- [ ] **Outline Wave 2 (v1.2.0):** On-demand Comments drawer (threaded replies, `@mentions`, reactions, resolve), Notifications inbox bell, Templates (*New from Template* / *Save as Template*), Revision History viewer & restore, Public Share links & Collaborators
+- [ ] **Outline Wave 3 (v1.3.0):** Cross-note **Tasks** smart view (filterable by *Assigned to me* / *All* / *Others* with 1-click check-off), Archive & Trash browser, document emoji icons, and PDF/file attachment cards
 - [ ] Drag-and-drop note moving across collections and sub-note reparenting
 - [ ] Image drag-and-drop, paste preview polish, and inline image width controls
-- [ ] Quiet `[[wiki link]]` backlinks drawer (see every note linking to the current note)
 - [ ] Global quick-capture hotkey (`Ctrl+Alt+N`) and optional system tray
 - [ ] PDF and clean styled HTML export (alongside Markdown export)
 - [ ] macOS Universal binary (Apple Silicon + Intel)

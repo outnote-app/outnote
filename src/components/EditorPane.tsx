@@ -8,17 +8,20 @@ import { TableKit } from "@tiptap/extension-table";
 import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
 import Typography from "@tiptap/extension-typography";
-import CodeBlockLowlight from "@tiptap/extension-code-block-lowlight";
-import { Details, DetailsContent, DetailsSummary } from "@tiptap/extension-details";
+import { DetailsContent, DetailsSummary } from "@tiptap/extension-details";
 import { all, createLowlight } from "lowlight";
 import {
   AlertTriangle,
   Bold,
+  Calendar,
   CheckSquare,
   ChevronDown,
+  ChevronRight,
   ChevronUp,
   Code,
   Columns,
+  FileText,
+  Folder,
   Heading2,
   Highlighter,
   Italic,
@@ -30,6 +33,7 @@ import {
   Table2,
   Trash2,
   Underline as UnderlineIcon,
+  Users,
   X,
 } from "lucide-react";
 import { api, openExternalUrl } from "../lib/api";
@@ -38,6 +42,7 @@ import { evaluateNoteLines, type CalcLineInput } from "../lib/calculator";
 import { Callout } from "../lib/calloutExtension";
 import {
   looksLikeMarkdown,
+  OutNoteDetails,
   OutNoteHighlight,
   OutNoteItalic,
   OutNoteMarkdownShortcuts,
@@ -45,9 +50,26 @@ import {
   OutNoteSuperscript,
   OutNoteTaskItem,
 } from "../lib/markdownExtensions";
+import { OutNoteMathBlock, OutNoteMathInline } from "../lib/mathExtension";
+import { OutlineMention } from "../lib/mentionExtension";
+import {
+  buildMentionGroups,
+  detectMentionTrigger,
+  type MentionOption,
+} from "../lib/mentionItems";
+import { OutNoteCodeBlock } from "../lib/mermaidCodeBlock";
 import { InNoteSearch, inNoteSearchKey } from "../lib/searchHighlight";
 import { InlineTagHighlight } from "../lib/tagDecoration";
-import type { AppSettings, ConflictResolution, Note, Workspace } from "../lib/types";
+import type {
+  AppSettings,
+  Collection,
+  ConflictResolution,
+  Note,
+  NoteSummary,
+  Workspace,
+  WorkspaceGroup,
+  WorkspaceUser,
+} from "../lib/types";
 
 const lowlight = createLowlight(all);
 
@@ -64,7 +86,13 @@ interface EditorPaneProps {
   onReauthSso: () => void;
   authExpired: boolean;
   onNavigateInternalLink: (target: string) => void;
+  onSelectCollection: (workspaceId: string, collectionId: string) => void;
   onSelectTag: (tag: string) => void;
+  workspaceUsers: WorkspaceUser[];
+  workspaceGroups: WorkspaceGroup[];
+  workspaceNotes: NoteSummary[];
+  workspaceCollections: Collection[];
+  backlinks: NoteSummary[];
   onNotify?: (msg: string) => void;
 }
 
@@ -125,8 +153,70 @@ const SLASH_ITEMS: SlashItem[] = [
   {
     id: "toggle",
     label: "Toggle section",
-    desc: ">>> collapsible",
+    desc: "+++ or >>>",
     run: (e) => e.chain().focus().setDetails().run(),
+  },
+  {
+    id: "date",
+    label: "Date",
+    desc: "Insert today",
+    run: (e) => {
+      const today = new Date();
+      const label = today.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+      e.chain().focus().insertContent(`${label} `).run();
+    },
+  },
+  {
+    id: "time",
+    label: "Time",
+    desc: "Current time",
+    run: (e) => {
+      const label = new Date().toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      e.chain().focus().insertContent(`${label} `).run();
+    },
+  },
+  {
+    id: "datetime",
+    label: "Date & Time",
+    desc: "Timestamp",
+    run: (e) => {
+      const now = new Date();
+      const dateStr = now.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+      });
+      const timeStr = now.toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      e.chain().focus().insertContent(`${dateStr} ${timeStr} `).run();
+    },
+  },
+  {
+    id: "math",
+    label: "Math block",
+    desc: "$$ LaTeX $$",
+    run: (e) => e.chain().focus().insertMathBlock("").run(),
+  },
+  {
+    id: "mermaid",
+    label: "Mermaid diagram",
+    desc: "Flowchart / sequence",
+    run: (e) =>
+      e
+        .chain()
+        .focus()
+        .setCodeBlock({ language: "mermaid" })
+        .insertContent("flowchart LR\n  A[Start] --> B[Done]")
+        .run(),
   },
   {
     id: "highlight",
@@ -197,7 +287,13 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onReauthSso,
   authExpired,
   onNavigateInternalLink,
+  onSelectCollection,
   onSelectTag,
+  workspaceUsers,
+  workspaceGroups,
+  workspaceNotes,
+  workspaceCollections,
+  backlinks,
   onNotify,
 }) => {
   const [title, setTitle] = useState(note?.title ?? "");
@@ -211,6 +307,14 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     left: number;
   }>({ open: false, filter: "", top: 0, left: 0 });
   const [slashIndex, setSlashIndex] = useState(0);
+  const [mentionState, setMentionState] = useState<{
+    open: boolean;
+    query: string;
+    top: number;
+    left: number;
+  }>({ open: false, query: "", top: 0, left: 0 });
+  const [mentionIndex, setMentionIndex] = useState(0);
+  const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [showConflictDiff, setShowConflictDiff] = useState(false);
 
   const [findTerm, setFindTerm] = useState("");
@@ -286,6 +390,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       OutNoteItalic,
       Markdown,
       Callout,
+      OutlineMention,
+      OutNoteMathInline,
+      OutNoteMathBlock,
       OutNoteHighlight,
       OutNoteSubscript,
       OutNoteSuperscript,
@@ -293,7 +400,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       InNoteSearch,
       TaskList,
       OutNoteTaskItem.configure({ nested: true }),
-      Details.configure({
+      OutNoteDetails.configure({
         persist: true,
         HTMLAttributes: { class: "outnote-details" },
       }),
@@ -303,9 +410,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       Image.configure({ inline: false, allowBase64: true }),
       Typography,
       Placeholder.configure({
-        placeholder: "Start writing… (type [] for a checklist or / for blocks)",
+        placeholder: "Start writing… (type [] for a task, @ to mention, or / for blocks)",
       }),
-      CodeBlockLowlight.configure({ lowlight }),
+      OutNoteCodeBlock.configure({ lowlight }),
       OutNoteMarkdownShortcuts.configure({
         onRequestLink: () => handleSetLinkRef.current(),
       }),
@@ -319,6 +426,21 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       },
       handleClick(_view, _pos, event) {
         const target = event.target as HTMLElement | null;
+        const mentionEl = target?.closest(".outnote-mention[data-mention-type]") as HTMLElement | null;
+        if (mentionEl) {
+          const mType = mentionEl.getAttribute("data-mention-type");
+          const modelId = mentionEl.getAttribute("data-model-id") || "";
+          if (mType === "document" && modelId) {
+            event.preventDefault();
+            onNavigateInternalLink(`/doc/${modelId}`);
+            return true;
+          }
+          if (mType === "collection" && modelId && workspaceRef.current) {
+            event.preventDefault();
+            onSelectCollection(workspaceRef.current.id, modelId);
+            return true;
+          }
+        }
         const wikiEl = target?.closest("[data-outnote-wikilink]") as HTMLElement | null;
         if (wikiEl) {
           const dest = wikiEl.getAttribute("data-outnote-wikilink");
@@ -437,8 +559,38 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           left,
         });
         setSlashIndex(0);
+        setMentionState((m) => (m.open ? { ...m, open: false } : m));
       } else {
         setSlashState((s) => (s.open ? { ...s, open: false } : s));
+
+        // Anchor @mention menu (People/Groups on Outline; Docs/Collections/Dates everywhere)
+        const allowMention =
+          $from.parent.type.name === "paragraph" ||
+          $from.parent.type.name === "heading" ||
+          $from.parent.type.name === "detailsSummary";
+        const textBefore = allowMention
+          ? $from.parent.textBetween(0, $from.parentOffset, "", "\ufffc")
+          : "";
+        const trigger = allowMention ? detectMentionTrigger(textBefore) : null;
+        if (trigger) {
+          const coords = ed.view.coordsAtPos($from.pos);
+          const menuWidth = 276;
+          const menuHeight = 320;
+          const left = Math.max(16, Math.min(coords.left, window.innerWidth - menuWidth - 16));
+          const top =
+            coords.bottom + 8 + menuHeight > window.innerHeight
+              ? Math.max(52, coords.top - menuHeight - 6)
+              : coords.bottom + 8;
+          setMentionState({
+            open: true,
+            query: trigger.query,
+            top,
+            left,
+          });
+          setMentionIndex(0);
+        } else {
+          setMentionState((m) => (m.open ? { ...m, open: false } : m));
+        }
       }
 
       void hydrateImages(ed.view.dom);
@@ -607,6 +759,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     setTitle(note.title);
     setShowConflictDiff(false);
     setSlashState((s) => ({ ...s, open: false }));
+    setMentionState((m) => ({ ...m, open: false }));
+    setBacklinksOpen(false);
 
     suppressUpdateRef.current = true;
     editor.commands.setContent(note.contentMd, { contentType: "markdown" });
@@ -674,7 +828,72 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       item.desc.toLowerCase().includes(slashState.filter),
   );
 
+  const mentionGroups = mentionState.open
+    ? buildMentionGroups({
+        query: mentionState.query,
+        workspace,
+        users: workspaceUsers,
+        groups: workspaceGroups,
+        notes: workspaceNotes,
+        collections: workspaceCollections,
+      })
+    : [];
+  const flatMentionItems: MentionOption[] = mentionGroups.flatMap((g) => g.items);
+
+  const applyMentionOption = (item: MentionOption) => {
+    if (!editor) return;
+    const { $from } = editor.state.selection;
+    const textBefore = $from.parent.textBetween(0, $from.parentOffset, "", "\ufffc");
+    const trigger = detectMentionTrigger(textBefore);
+    const deleteLen = trigger ? trigger.charCount : mentionState.query.length + 1;
+    const from = Math.max($from.start(), $from.pos - deleteLen);
+    const to = $from.pos;
+    editor
+      .chain()
+      .focus()
+      .deleteRange({ from, to })
+      .insertOutlineMention({
+        id:
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? crypto.randomUUID()
+            : `m-${Date.now()}`,
+        mentionType: item.mentionType,
+        modelId: item.modelId,
+        label: item.label,
+        color: item.color ?? null,
+      })
+      .run();
+    setMentionState((m) => ({ ...m, open: false }));
+  };
+
   const handleEditorKeyDown = (e: React.KeyboardEvent) => {
+    if (mentionState.open && flatMentionItems.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionIndex((i) => (i + 1) % flatMentionItems.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionIndex((i) => (i - 1 + flatMentionItems.length) % flatMentionItems.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        applyMentionOption(flatMentionItems[mentionIndex] ?? flatMentionItems[0]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMentionState((m) => ({ ...m, open: false }));
+        return;
+      }
+    } else if (mentionState.open && e.key === "Escape") {
+      e.preventDefault();
+      setMentionState((m) => ({ ...m, open: false }));
+      return;
+    }
+
     if (!slashState.open || filteredSlash.length === 0) return;
     if (e.key === "ArrowDown") {
       e.preventDefault();
@@ -1090,6 +1309,132 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
               )}
 
               <EditorContent editor={editor} />
+
+              {/* Whisper-quiet collapsible Backlinks footer (only when links exist) */}
+              {backlinks.length > 0 && (
+                <section className="outnote-backlinks" aria-label="Backlinks">
+                  <button
+                    type="button"
+                    onClick={() => setBacklinksOpen((v) => !v)}
+                    className="flex items-center gap-1.5 rounded-md px-1 py-1 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    {backlinksOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <span>
+                      Linked by {backlinks.length} note{backlinks.length === 1 ? "" : "s"}
+                    </span>
+                  </button>
+                  {backlinksOpen && (
+                    <div className="mt-1.5 space-y-1">
+                      {backlinks.map((b) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() => onNavigateInternalLink(`/doc/${b.remoteId ?? b.id}`)}
+                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                        >
+                          <FileText size={13} className="shrink-0 opacity-55" style={{ color: "var(--text-muted)" }} />
+                          <span className="truncate text-[12.5px] font-medium" style={{ color: "var(--text-primary)" }}>
+                            {b.title || "Untitled"}
+                          </span>
+                          {b.excerpt && (
+                            <span className="flex-1 truncate text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                              {b.excerpt}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Cursor-anchored @Mention Popover (Outline People/Groups + Docs/Collections/Dates) */}
+              {mentionState.open && flatMentionItems.length > 0 && (
+                <div
+                  role="listbox"
+                  aria-label="Mentions"
+                  className="fixed z-40 w-[276px] max-h-[320px] overflow-y-auto rounded-xl p-1.5"
+                  style={{
+                    top: mentionState.top,
+                    left: mentionState.left,
+                    background: "var(--bg-elevated)",
+                    boxShadow: "var(--shadow-pop)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  {mentionGroups.map((group) => (
+                    <div key={group.id} className="mb-1.5 last:mb-0">
+                      <div
+                        className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.06em]"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {group.title}
+                      </div>
+                      {group.items.map((item) => {
+                        const globalIdx = flatMentionItems.indexOf(item);
+                        const active = globalIdx === mentionIndex;
+                        const initials = item.label
+                          .split(/\s+/)
+                          .filter(Boolean)
+                          .slice(0, 2)
+                          .map((p) => p[0]?.toUpperCase() ?? "")
+                          .join("");
+                        return (
+                          <button
+                            key={item.key}
+                            type="button"
+                            role="option"
+                            aria-selected={active}
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              applyMentionOption(item);
+                            }}
+                            onMouseEnter={() => setMentionIndex(globalIdx)}
+                            className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+                            style={{
+                              background: active ? "var(--bg-active)" : "transparent",
+                            }}
+                          >
+                            {item.mentionType === "user" ? (
+                              <span
+                                className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9.5px] font-semibold text-white"
+                                style={{ background: item.color || "var(--accent)" }}
+                              >
+                                {initials || "@"}
+                              </span>
+                            ) : item.mentionType === "group" ? (
+                              <Users size={13} className="shrink-0 opacity-65" style={{ color: "var(--text-muted)" }} />
+                            ) : item.mentionType === "date" ? (
+                              <Calendar size={13} className="shrink-0 opacity-65" style={{ color: "var(--text-muted)" }} />
+                            ) : item.mentionType === "collection" ? (
+                              <Folder size={13} className="shrink-0 opacity-65" style={{ color: item.color || "var(--text-muted)" }} />
+                            ) : (
+                              <FileText size={13} className="shrink-0 opacity-65" style={{ color: "var(--text-muted)" }} />
+                            )}
+                            <span
+                              className="flex-1 truncate text-[12.6px] font-medium"
+                              style={{
+                                color: active ? "var(--accent)" : "var(--text-primary)",
+                              }}
+                            >
+                              {item.label}
+                            </span>
+                            {item.subtitle && (
+                              <span
+                                className="max-w-[96px] shrink-0 truncate text-[10.8px]"
+                                style={{ color: "var(--text-muted)" }}
+                              >
+                                {item.subtitle}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {/* Cursor-anchored Slash Menu */}
               {slashState.open && filteredSlash.length > 0 && (

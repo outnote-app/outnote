@@ -14,8 +14,30 @@ export interface Workspace {
   localPath: string | null;
   authMode: AuthMode;
   lastSyncedAt: string | null;
+  remoteUserId?: string | null;
+  remoteUserName?: string | null;
   createdAt: string;
 }
+
+export interface WorkspaceUser {
+  id: string;
+  workspaceId: string;
+  remoteId: string;
+  name: string;
+  email: string | null;
+  avatarUrl: string | null;
+  color: string | null;
+}
+
+export interface WorkspaceGroup {
+  id: string;
+  workspaceId: string;
+  remoteId: string;
+  name: string;
+  memberCount: number;
+}
+
+export type MentionType = "user" | "group" | "date" | "document" | "collection";
 
 export interface Collection {
   id: string;

@@ -59,7 +59,33 @@ pub struct Workspace {
     pub local_path: Option<String>,
     pub auth_mode: AuthMode,
     pub last_synced_at: Option<String>,
+    #[serde(default)]
+    pub remote_user_id: Option<String>,
+    #[serde(default)]
+    pub remote_user_name: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceUser {
+    pub id: String,
+    pub workspace_id: String,
+    pub remote_id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub avatar_url: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceGroup {
+    pub id: String,
+    pub workspace_id: String,
+    pub remote_id: String,
+    pub name: String,
+    pub member_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

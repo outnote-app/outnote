@@ -1,7 +1,7 @@
 {
   "name": "outnote",
   "private": true,
-  "version": "1.0.5",
+  "version": "1.1.0",
   "type": "module",
   "description": "A sleek, Bear-inspired, local-first desktop client for Outline and Markdown notes built with Rust & Tauri.",
   "license": "MIT",
@@ -38,9 +38,11 @@
     "@tiptap/react": "^3.35.3",
     "@tiptap/starter-kit": "^3.35.3",
     "highlight.js": "^11.13.0",
+    "katex": "^0.19.4",
     "lowlight": "^3.3.0",
     "lucide-react": "^1.96.0",
     "mathjs": "^15.3.0",
+    "mermaid": "^13.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -48,6 +50,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@tauri-apps/cli": "^2.13.1",
     "@testing-library/react": "^16.3.3",
+    "@types/katex": "^0.16.8",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",

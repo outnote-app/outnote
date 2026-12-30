@@ -147,9 +147,24 @@ pub fn generate_excerpt(md: &str, max_chars: usize) -> String {
 }
 
 pub fn generate_excerpt_for_title(md: &str, title: Option<&str>, max_chars: usize) -> String {
+    let cleaned_md: String = md
+        .lines()
+        .filter(|line| {
+            let t = line.trim();
+            // Skip Outline native toggle fences (`+++`, `++++`, ...) and callout fences (`:::tip`, `:::`)
+            if t.len() >= 3 && t.bytes().all(|b| b == b'+') {
+                return false;
+            }
+            if t == ":::" || matches!(t, ":::info" | ":::tip" | ":::warning" | ":::success") {
+                return false;
+            }
+            true
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let options =
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-    let parser = Parser::new_ext(md, options);
+    let parser = Parser::new_ext(&cleaned_md, options);
 
     let mut plain = String::new();
     let mut in_heading_level = None;
@@ -340,6 +355,16 @@ List item (#q4/launch) and #12345 numeric skip plus #café trailing/slash/ #ops/
         let md = "# Management\n- Meetings | **Strategy**\n# Mark\n- 5 Hours";
         let excerpt = generate_excerpt_for_title(md, Some("Strategy Doc"), 120);
         assert_eq!(excerpt, "Management Meetings | Strategy Mark 5 Hours");
+    }
+
+    #[test]
+    fn generate_excerpt_cleans_outline_mentions_and_toggle_fences() {
+        let md = "+++\nLaunch Plan\n\nFollow up with @[Alex Rivera](mention://11111111-1111-4111-8111-111111111111/user/u1) today.\n+++\n:::tip\nStay concise.\n:::";
+        let excerpt = generate_excerpt_for_title(md, Some("Other"), 160);
+        assert_eq!(
+            excerpt,
+            "Launch Plan Follow up with @Alex Rivera today. Stay concise."
+        );
     }
 
     #[test]

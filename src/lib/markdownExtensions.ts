@@ -1,4 +1,5 @@
 import { Extension, InputRule, markInputRule, type MarkdownToken } from "@tiptap/core";
+import { Details } from "@tiptap/extension-details";
 import Highlight from "@tiptap/extension-highlight";
 import Italic from "@tiptap/extension-italic";
 import Subscript from "@tiptap/extension-subscript";
@@ -119,10 +120,134 @@ export const OutNoteTaskItem = TaskItem.extend({
   },
 });
 
+/**
+ * Collapsible toggle block with lossless Outline Markdown parity (`+++`)
+ * and automatic parsing of legacy HTML `<details><summary>...</summary>...</details>`.
+ */
+export const OutNoteDetails = Details.extend({
+  markdownTokenName: "details",
+
+  markdownTokenizer: {
+    name: "details",
+    level: "block" as const,
+    start(src: string) {
+      const idxPlus = src.indexOf("+++");
+      const idxHtml = src.indexOf("<details");
+      if (idxPlus === -1) return idxHtml;
+      if (idxHtml === -1) return idxPlus;
+      return Math.min(idxPlus, idxHtml);
+    },
+    tokenize(src, _tokens, lexer) {
+      const outlineMatch = /^(\+{3,})[ \t]*\r?\n([\s\S]*?)\r?\n\1[ \t]*(?:\r?\n|$)/.exec(
+        src,
+      );
+      if (outlineMatch) {
+        const inner = outlineMatch[2];
+        const lines = inner.split(/\r?\n/);
+        const firstIdx = lines.findIndex((l) => l.trim().length > 0);
+        const summary = firstIdx >= 0 ? lines[firstIdx].trim() : "";
+        const bodyRaw =
+          firstIdx >= 0 ? lines.slice(firstIdx + 1).join("\n").trim() : "";
+        return {
+          type: "details",
+          raw: outlineMatch[0],
+          summary,
+          tokens: bodyRaw ? (lexer.blockTokens(bodyRaw) as MarkdownToken[]) : [],
+        };
+      }
+
+      const htmlMatch =
+        /^<details[^>]*>\s*<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>[ \t]*(?:\r?\n|$)/i.exec(
+          src,
+        );
+      if (htmlMatch) {
+        const summary = htmlMatch[1].trim();
+        const bodyRaw = htmlMatch[2].trim();
+        return {
+          type: "details",
+          raw: htmlMatch[0],
+          summary,
+          tokens: bodyRaw ? (lexer.blockTokens(bodyRaw) as MarkdownToken[]) : [],
+        };
+      }
+
+      return undefined;
+    },
+  },
+
+  parseMarkdown(token, helpers) {
+    const summaryText = String((token as { summary?: string }).summary ?? "");
+    const bodyNodes = helpers.parseChildren(token.tokens || []);
+    return helpers.createNode("details", {}, [
+      helpers.createNode(
+        "detailsSummary",
+        {},
+        summaryText ? [{ type: "text", text: summaryText }] : [],
+      ),
+      helpers.createNode(
+        "detailsContent",
+        {},
+        bodyNodes.length > 0 ? bodyNodes : [helpers.createNode("paragraph")],
+      ),
+    ]);
+  },
+
+  renderMarkdown(node, h) {
+    const children = Array.isArray(node.content) ? node.content : [];
+    const summaryNode = children.find((c) => c?.type === "detailsSummary");
+    const contentNode = children.find((c) => c?.type === "detailsContent");
+    const summaryText = summaryNode
+      ? h.renderChildren(summaryNode.content || []).trim()
+      : "";
+    const bodyText = contentNode
+      ? h.renderChildren(contentNode.content || []).trim()
+      : "";
+    if (!summaryText && !bodyText) {
+      return "+++\n\n+++";
+    }
+    if (!bodyText) {
+      return `+++\n${summaryText}\n+++`;
+    }
+    return `+++\n${summaryText}\n\n${bodyText}\n+++`;
+  },
+});
+
+const EMOJI_SHORTCODES: Record<string, string> = {
+  rocket: "🚀",
+  check: "✅",
+  white_check_mark: "✅",
+  fire: "🔥",
+  sparkles: "✨",
+  warning: "⚠️",
+  tada: "🎉",
+  star: "⭐",
+  heart: "❤️",
+  thumbsup: "👍",
+  "+1": "👍",
+  bulb: "💡",
+  memo: "📝",
+  calendar: "📅",
+  pin: "📌",
+  pushpin: "📌",
+  link: "🔗",
+  lock: "🔒",
+  key: "🔑",
+  bug: "🐛",
+  wrench: "🔧",
+  eyes: "👀",
+  wave: "👋",
+  clap: "👏",
+  "100": "💯",
+  x: "❌",
+  info: "ℹ️",
+  clock: "🕒",
+};
+
 const CHECKBOX_INPUT_RE = /^(?:[-*+]\s+)?\[([ xX]?)\]\s$/;
 const CALLOUT_INPUT_RE = /^:::(info|tip|warning|success)\s$/;
-const TOGGLE_INPUT_RE = /^>>>\s$/;
+const TOGGLE_INPUT_RE = /^(?:>>>|\+\+\+)\s$/;
 const LINK_INPUT_RE = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+|\/doc\/[^\s)]+)\)\s$/;
+const EMOJI_SHORTCODE_RE = /:([a-z0-9_+]+):$/;
 
 export interface MarkdownShortcutsOptions {
   onRequestLink?: () => void;
@@ -187,13 +312,24 @@ export const OutNoteMarkdownShortcuts = Extension.create<MarkdownShortcutsOption
         },
       }),
 
-      // Live collapsible toggle block (`>>> `)
+      // Live collapsible toggle block (`>>> ` or Outline native `+++ `)
       new InputRule({
         find: TOGGLE_INPUT_RE,
         handler: ({ state, range, chain }) => {
           const { $from } = state.selection;
           if ($from.parent.type.name !== "paragraph") return;
           chain().deleteRange(range).setDetails().run();
+        },
+      }),
+
+      // Common `:emoji:` shortcodes
+      new InputRule({
+        find: EMOJI_SHORTCODE_RE,
+        handler: ({ state, range, match }) => {
+          const key = (match[1] || "").toLowerCase();
+          const emoji = EMOJI_SHORTCODES[key];
+          if (!emoji) return;
+          state.tr.replaceWith(range.from, range.to, state.schema.text(emoji));
         },
       }),
 
@@ -307,6 +443,8 @@ export function looksLikeMarkdown(text: string): boolean {
     /^[-*+]\s+\[[ xX]?\]\s/m,
     /^\[[ xX]?\]\s+\S/m,
     /^:::(?:info|tip|warning|success)\s*$/m,
+    /^(\+{3,})\r?\n/m,
+    /^\$\$\r?\n/m,
     /^```[\s\S]*```$/m,
     /^\|.+\|\r?\n\|[-: |]+\|/m,
     /\*\*[^*\n]+\*\*/,
