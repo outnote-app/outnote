@@ -1,7 +1,8 @@
-import React, { useMemo, useState } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import { ArrowUpDown, CalendarDays, Check, ChevronDown, ChevronRight, Pin, Search, X } from "lucide-react";
 import { buildNoteTree } from "../lib/api";
 import { extractDisplayEmoji } from "../lib/emojiIcons";
+import { useOutsideDismiss } from "../lib/useOutsideDismiss";
 import type { NoteSummary, Workspace } from "../lib/types";
 
 export interface TagWorkspaceOption {
@@ -68,6 +69,9 @@ export const NoteList: React.FC<NoteListProps> = ({
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
+  const sortRef = useRef<HTMLDivElement | null>(null);
+
+  useOutsideDismiss(sortRef, sortOpen, () => setSortOpen(false));
 
   const wsNameById = useMemo(
     () => new Map(workspaces.map((w) => [w.id, w.name])),
@@ -121,6 +125,7 @@ export const NoteList: React.FC<NoteListProps> = ({
         onContextMenu={(e) => {
           if (e.shiftKey || !onNoteContextMenu) return;
           e.preventDefault();
+          e.stopPropagation();
           onNoteContextMenu(e, n);
         }}
         className={`group relative w-full rounded-xl px-3 py-2.5 text-left transition-all ${
@@ -280,7 +285,7 @@ export const NoteList: React.FC<NoteListProps> = ({
             >
               <Search size={13} strokeWidth={1.75} />
             </button>
-            <div className="relative">
+            <div ref={sortRef} className="relative">
               <button
                 className="icon-btn"
                 style={{ width: 24, height: 24 }}
@@ -292,41 +297,38 @@ export const NoteList: React.FC<NoteListProps> = ({
                 <ArrowUpDown size={13} strokeWidth={1.75} />
               </button>
               {sortOpen && (
-                <>
-                  <div className="fixed inset-0 z-20" onClick={() => setSortOpen(false)} />
-                  <div
-                    className="absolute right-0 top-[28px] z-30 w-[136px] rounded-xl p-1"
-                    style={{
-                      background: "var(--bg-elevated)",
-                      boxShadow: "var(--shadow-pop)",
-                      border: "1px solid var(--border-subtle)",
-                    }}
-                  >
-                    {(
-                      [
-                        ["updated", "Last updated"],
-                        ["created", "Date created"],
-                        ["title", "Title (A–Z)"],
-                      ] as const
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        onClick={() => {
-                          onSortByChange(id);
-                          setSortOpen(false);
-                        }}
-                        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--bg-hover)]"
-                        style={{
-                          color: sortBy === id ? "var(--accent)" : "var(--text-primary)",
-                          fontWeight: sortBy === id ? 600 : 450,
-                        }}
-                      >
-                        <span>{label}</span>
-                        {sortBy === id && <Check size={12} />}
-                      </button>
-                    ))}
-                  </div>
-                </>
+                <div
+                  className="absolute right-0 top-[28px] z-30 w-[136px] rounded-xl p-1"
+                  style={{
+                    background: "var(--bg-elevated)",
+                    boxShadow: "var(--shadow-menu)",
+                    border: "1px solid var(--border-strong)",
+                  }}
+                >
+                  {(
+                    [
+                      ["updated", "Last updated"],
+                      ["created", "Date created"],
+                      ["title", "Title (A–Z)"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      onClick={() => {
+                        onSortByChange(id);
+                        setSortOpen(false);
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12px] hover:bg-[var(--bg-hover)]"
+                      style={{
+                        color: sortBy === id ? "var(--accent)" : "var(--text-primary)",
+                        fontWeight: sortBy === id ? 600 : 450,
+                      }}
+                    >
+                      <span>{label}</span>
+                      {sortBy === id && <Check size={12} />}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
           </div>

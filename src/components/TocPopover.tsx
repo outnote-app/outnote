@@ -1,5 +1,6 @@
-import React, { useEffect } from "react";
+import React, { useRef } from "react";
 import { X } from "lucide-react";
+import { useOutsideDismiss } from "../lib/useOutsideDismiss";
 import type { EditorHeadingItem } from "../lib/headingFoldExtension";
 
 interface TocPopoverProps {
@@ -21,36 +22,28 @@ export const TocPopover: React.FC<TocPopoverProps> = ({
   wordCount,
   onJumpToHeading,
 }) => {
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  const popoverRef = useRef<HTMLElement | null>(null);
+  useOutsideDismiss(popoverRef, open, onClose, {
+    ignoreSelector: "[data-toc-trigger]",
+  });
 
   if (!open) return null;
 
   const pct = tasksTotal > 0 ? Math.round((tasksCompleted / tasksTotal) * 100) : 0;
 
   return (
-    <>
-      <div className="fixed inset-0 z-30" onClick={onClose} />
-      <aside
-        role="dialog"
-        aria-label="Table of Contents"
-        className="fixed bottom-14 right-5 z-40 w-[252px] overflow-hidden rounded-2xl"
-        style={{
-          background: "var(--bg-elevated)",
-          boxShadow: "var(--shadow-pop)",
-          border: "1px solid var(--border-subtle)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <aside
+      ref={popoverRef}
+      role="dialog"
+      aria-label="Table of Contents"
+      className="fixed bottom-14 right-5 z-40 w-[252px] overflow-hidden rounded-2xl"
+      style={{
+        background: "var(--bg-elevated)",
+        boxShadow: "var(--shadow-menu)",
+        border: "1px solid var(--border-strong)",
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
         <div
           className="flex items-center justify-between px-3.5 py-2.5"
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
@@ -135,6 +128,5 @@ export const TocPopover: React.FC<TocPopoverProps> = ({
           </div>
         </div>
       </aside>
-    </>
   );
 };

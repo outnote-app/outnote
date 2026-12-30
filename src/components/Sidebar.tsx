@@ -263,6 +263,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onRenameTag
                 ? (e) => {
                     e.preventDefault();
+                    e.stopPropagation();
                     setRenamingTag(node.fullTag);
                     setRenameTagValue(node.fullTag);
                   }

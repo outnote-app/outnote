@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Archive,
   ArrowUpCircle,
@@ -33,6 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { isTauri } from "../lib/api";
+import { useOutsideDismiss } from "../lib/useOutsideDismiss";
 import type { UpdateState } from "../lib/updater";
 import type {
   AppMode,
@@ -72,6 +73,7 @@ interface HeaderBarProps {
   onOpenSearch: () => void;
   onCreateNote: () => void;
   onCreateSubNote: () => void;
+  onDuplicateNote?: () => void;
   onSync: () => void;
   onTogglePin: () => void;
   onTogglePublished: () => void;
@@ -143,6 +145,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onOpenSearch,
   onCreateNote,
   onCreateSubNote,
+  onDuplicateNote,
   onSync,
   onTogglePin,
   onTogglePublished,
@@ -180,6 +183,18 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [openMenu, setOpenMenu] = useState<"appearance" | "more" | "notifications" | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const notificationsRef = useRef<HTMLDivElement | null>(null);
+  const appearanceRef = useRef<HTMLDivElement | null>(null);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+
+  const closeMenus = () => {
+    setOpenMenu(null);
+    setMoveOpen(false);
+  };
+
+  useOutsideDismiss(notificationsRef, openMenu === "notifications", closeMenus);
+  useOutsideDismiss(appearanceRef, openMenu === "appearance", closeMenus);
+  useOutsideDismiss(moreRef, openMenu === "more", closeMenus);
 
   useEffect(() => {
     if (!isTauri) return;
@@ -210,11 +225,6 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
     if (action === "min") await win.minimize();
     else if (action === "max") await win.toggleMaximize();
     else await win.close();
-  };
-
-  const closeMenus = () => {
-    setOpenMenu(null);
-    setMoveOpen(false);
   };
 
   const setSetting = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
@@ -595,7 +605,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         )}
 
         {appMode === "notes" && isOutlineWorkspace && (
-          <div className="relative">
+          <div ref={notificationsRef} className="relative">
             <button
               className="icon-btn relative"
               data-active={openMenu === "notifications"}
@@ -651,7 +661,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         )}
 
         {/* Appearance & Preferences Popover */}
-        <div className="relative">
+        <div ref={appearanceRef} className="relative">
           <button
             className="icon-btn"
             data-active={openMenu === "appearance"}
@@ -666,16 +676,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </button>
 
           {openMenu === "appearance" && (
-            <>
-              <div className="fixed inset-0 z-30" onClick={closeMenus} />
-              <div
-                className="absolute right-0 top-[36px] z-40 w-[284px] rounded-2xl p-3.5"
-                style={{
-                  background: "var(--bg-elevated)",
-                  boxShadow: "var(--shadow-pop)",
-                  border: "1px solid var(--border-subtle)",
-                }}
-              >
+            <div
+              className="absolute right-0 top-[36px] z-40 w-[284px] rounded-2xl p-3.5"
+              style={{
+                background: "var(--bg-elevated)",
+                boxShadow: "var(--shadow-menu)",
+                border: "1px solid var(--border-strong)",
+              }}
+            >
                 <div
                   className="mb-2 text-[10.5px] font-semibold uppercase tracking-wider"
                   style={{ color: "var(--text-muted)" }}
@@ -1015,7 +1023,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.7.4</span>
+                  <span>OutNote v1.7.5</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"
@@ -1031,13 +1039,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   </button>
                 </div>
               </div>
-            </>
           )}
         </div>
 
         {/* Note Info & Actions Popover */}
         {appMode === "notes" && activeNote && (
-          <div className="relative">
+          <div ref={moreRef} className="relative">
             <button
               className="icon-btn"
               data-active={openMenu === "more"}
@@ -1052,42 +1059,56 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             </button>
 
             {openMenu === "more" && (
-              <>
-                <div className="fixed inset-0 z-30" onClick={closeMenus} />
+              <div
+                className="absolute right-0 top-[36px] z-40 w-[236px] rounded-2xl p-1.5"
+                style={{
+                  background: "var(--bg-elevated)",
+                  boxShadow: "var(--shadow-menu)",
+                  border: "1px solid var(--border-strong)",
+                }}
+              >
                 <div
-                  className="absolute right-0 top-[36px] z-40 w-[236px] rounded-2xl p-1.5"
+                  className="px-2.5 py-2 text-[11px] flex items-center justify-between tabular-nums"
                   style={{
-                    background: "var(--bg-elevated)",
-                    boxShadow: "var(--shadow-pop)",
-                    border: "1px solid var(--border-subtle)",
+                    color: "var(--text-muted)",
+                    borderBottom: "1px solid var(--border-subtle)",
                   }}
                 >
-                  <div
-                    className="px-2.5 py-2 text-[11px] flex items-center justify-between tabular-nums"
-                    style={{
-                      color: "var(--text-muted)",
-                      borderBottom: "1px solid var(--border-subtle)",
-                    }}
-                  >
-                    <span>
-                      {wordCount}w · {charCount}c · {Math.max(1, Math.round(wordCount / 220))}m
-                    </span>
-                    {activeNote.remoteRevision > 0 && <span>rev {activeNote.remoteRevision}</span>}
-                  </div>
+                  <span>
+                    {wordCount}w · {charCount}c · {Math.max(1, Math.round(wordCount / 220))}m
+                  </span>
+                  {activeNote.remoteRevision > 0 && <span>rev {activeNote.remoteRevision}</span>}
+                </div>
 
-                  <div className="py-1 space-y-0.5 text-[12.5px]">
+                {/* Group 1: Organize */}
+                <div className="py-1 space-y-0.5 text-[12.5px]">
+                  <button
+                    onClick={() => {
+                      closeMenus();
+                      onCreateSubNote();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <FilePlus2 size={14} style={{ color: "var(--text-muted)" }} />
+                    New sub-note
+                  </button>
+
+                  {onDuplicateNote && (
                     <button
                       onClick={() => {
                         closeMenus();
-                        onCreateSubNote();
+                        onDuplicateNote();
                       }}
                       className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
                       style={{ color: "var(--text-primary)" }}
                     >
-                      <FilePlus2 size={14} style={{ color: "var(--text-muted)" }} />
-                      New sub-note
+                      <Copy size={14} style={{ color: "var(--text-muted)" }} />
+                      Duplicate note
                     </button>
+                  )}
 
+                  {(isOutlineWorkspace || activeNote.isDraft) && (
                     <button
                       onClick={() => {
                         closeMenus();
@@ -1099,152 +1120,165 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                       <ArrowUpCircle size={14} style={{ color: "var(--text-muted)" }} />
                       {activeNote.isDraft ? "Publish draft" : "Unpublish to draft"}
                     </button>
+                  )}
 
-                    {wsCollections.length > 1 && (
-                      <div>
-                        <button
-                          onClick={() => setMoveOpen((v) => !v)}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <FolderInput size={14} style={{ color: "var(--text-muted)" }} />
-                          <span className="flex-1">Move to…</span>
-                          <ChevronRight
-                            size={12}
-                            className={`opacity-60 transition-transform ${moveOpen ? "rotate-90" : ""}`}
-                          />
-                        </button>
-                        {moveOpen && (
-                          <div className="ml-6 my-0.5 space-y-0.5">
-                            {wsCollections.map((col) => (
-                              <button
-                                key={col.id}
-                                disabled={col.id === activeNote.collectionId}
-                                onClick={() => {
-                                  closeMenus();
-                                  onMoveNote(col.id);
-                                }}
-                                className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12px] hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                                style={{ color: "var(--text-secondary)" }}
-                              >
-                                <span
-                                  className="h-2 w-2 rounded-[2px]"
-                                  style={{ background: col.color || "var(--text-faint)" }}
-                                />
-                                <span className="truncate">{col.name}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {isOutlineWorkspace && (
-                      <>
-                        <button
-                          onClick={() => {
-                            closeMenus();
-                            onOpenShare();
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <Share2 size={14} style={{ color: "var(--text-muted)" }} />
-                          Share…
-                        </button>
-                        <button
-                          onClick={() => {
-                            closeMenus();
-                            onOpenHistory();
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <History size={14} style={{ color: "var(--text-muted)" }} />
-                          Version History
-                        </button>
-                        <button
-                          onClick={() => {
-                            closeMenus();
-                            onSaveAsTemplate();
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <FilePlus2 size={14} style={{ color: "var(--text-muted)" }} />
-                          Save as Template
-                        </button>
-                        <button
-                          onClick={() => {
-                            closeMenus();
-                            onArchiveNote();
-                          }}
-                          className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                          style={{ color: "var(--text-primary)" }}
-                        >
-                          <Archive size={14} style={{ color: "var(--text-muted)" }} />
-                          Archive note
-                        </button>
-                      </>
-                    )}
-
-                    <button
-                      onClick={() => {
-                        closeMenus();
-                        onCopyMarkdown();
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                      style={{ color: "var(--text-primary)" }}
-                    >
-                      <Copy size={14} style={{ color: "var(--text-muted)" }} />
-                      Copy Markdown
-                    </button>
-
-                    <button
-                      onClick={() => {
-                        closeMenus();
-                        onExportMarkdown();
-                      }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                      style={{ color: "var(--text-primary)" }}
-                    >
-                      <Download size={14} style={{ color: "var(--text-muted)" }} />
-                      Export .md…
-                    </button>
-
-                    {onOpenInBrowser && (
+                  {wsCollections.length > 1 && (
+                    <div>
                       <button
-                        onClick={() => {
-                          closeMenus();
-                          onOpenInBrowser();
-                        }}
+                        onClick={() => setMoveOpen((v) => !v)}
                         className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
                         style={{ color: "var(--text-primary)" }}
                       >
-                        <ExternalLink size={14} style={{ color: "var(--text-muted)" }} />
-                        Open in browser
+                        <FolderInput size={14} style={{ color: "var(--text-muted)" }} />
+                        <span className="flex-1">Move to…</span>
+                        <ChevronRight
+                          size={12}
+                          className={`opacity-60 transition-transform ${moveOpen ? "rotate-90" : ""}`}
+                        />
                       </button>
-                    )}
-                  </div>
+                      {moveOpen && (
+                        <div className="ml-6 my-0.5 space-y-0.5">
+                          {wsCollections.map((col) => (
+                            <button
+                              key={col.id}
+                              disabled={col.id === activeNote.collectionId}
+                              onClick={() => {
+                                closeMenus();
+                                onMoveNote(col.id);
+                              }}
+                              className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12px] hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                              style={{ color: "var(--text-secondary)" }}
+                            >
+                              <span
+                                className="h-2 w-2 rounded-[2px]"
+                                style={{ background: col.color || "var(--text-faint)" }}
+                              />
+                              <span className="truncate">{col.name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
 
+                {/* Group 2: Outline Collab */}
+                {isOutlineWorkspace && (
                   <div
-                    className="pt-1"
+                    className="py-1 space-y-0.5 text-[12.5px]"
                     style={{ borderTop: "1px solid var(--border-subtle)" }}
                   >
                     <button
                       onClick={() => {
                         closeMenus();
-                        onDeleteNote();
+                        onOpenShare();
                       }}
-                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] hover:bg-[var(--danger-bg)]"
-                      style={{ color: "var(--danger-text)" }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
                     >
-                      <Trash2 size={14} />
-                      Delete note
+                      <Share2 size={14} style={{ color: "var(--text-muted)" }} />
+                      Share…
+                    </button>
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onOpenHistory();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <History size={14} style={{ color: "var(--text-muted)" }} />
+                      Version History
+                    </button>
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onSaveAsTemplate();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <FilePlus2 size={14} style={{ color: "var(--text-muted)" }} />
+                      Save as Template
                     </button>
                   </div>
+                )}
+
+                {/* Group 3: Export & Open */}
+                <div
+                  className="py-1 space-y-0.5 text-[12.5px]"
+                  style={{ borderTop: "1px solid var(--border-subtle)" }}
+                >
+                  <button
+                    onClick={() => {
+                      closeMenus();
+                      onCopyMarkdown();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <Copy size={14} style={{ color: "var(--text-muted)" }} />
+                    Copy Markdown
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      closeMenus();
+                      onExportMarkdown();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                    style={{ color: "var(--text-primary)" }}
+                  >
+                    <Download size={14} style={{ color: "var(--text-muted)" }} />
+                    Export .md…
+                  </button>
+
+                  {onOpenInBrowser && (
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onOpenInBrowser();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <ExternalLink size={14} style={{ color: "var(--text-muted)" }} />
+                      Open in browser
+                    </button>
+                  )}
                 </div>
-              </>
+
+                {/* Group 4: Lifecycle */}
+                <div
+                  className="pt-1 space-y-0.5 text-[12.5px]"
+                  style={{ borderTop: "1px solid var(--border-subtle)" }}
+                >
+                  {isOutlineWorkspace && (
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onArchiveNote();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <Archive size={14} style={{ color: "var(--text-muted)" }} />
+                      Archive note
+                    </button>
+                  )}
+                  <button
+                    onClick={() => {
+                      closeMenus();
+                      onDeleteNote();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] hover:bg-[var(--danger-bg)]"
+                    style={{ color: "var(--danger-text)" }}
+                  >
+                    <Trash2 size={14} />
+                    Delete note
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         )}

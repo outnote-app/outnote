@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Search, Trash2, X } from "lucide-react";
 import { extractDisplayEmoji, filterEmojiIconGroups } from "../lib/emojiIcons";
+import { useOutsideDismiss } from "../lib/useOutsideDismiss";
 
 interface EmojiIconPickerProps {
   open: boolean;
@@ -17,6 +18,11 @@ export const EmojiIconPicker: React.FC<EmojiIconPickerProps> = ({
 }) => {
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+
+  useOutsideDismiss(popoverRef, open, onClose, {
+    ignoreSelector: "[data-emoji-picker-trigger]",
+  });
 
   useEffect(() => {
     if (!open) {
@@ -33,24 +39,17 @@ export const EmojiIconPicker: React.FC<EmojiIconPickerProps> = ({
   const customEmoji = extractDisplayEmoji(query);
 
   return (
-    <>
-      <div className="fixed inset-0 z-30" onClick={onClose} />
-      <div
-        role="dialog"
-        aria-label="Note icon"
-        className="absolute left-0 top-full z-40 mt-1.5 w-[286px] overflow-hidden rounded-xl p-2"
-        style={{
-          background: "var(--bg-elevated)",
-          boxShadow: "var(--shadow-pop)",
-          border: "1px solid var(--border-subtle)",
-        }}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            onClose();
-          }
-        }}
-      >
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label="Note icon"
+      className="absolute left-0 top-full z-40 mt-1.5 w-[286px] overflow-hidden rounded-xl p-2"
+      style={{
+        background: "var(--bg-elevated)",
+        boxShadow: "var(--shadow-menu)",
+        border: "1px solid var(--border-strong)",
+      }}
+    >
         <div
           className="mb-2 flex items-center gap-1.5 rounded-lg px-2 py-1.5"
           style={{
@@ -168,6 +167,5 @@ export const EmojiIconPicker: React.FC<EmojiIconPickerProps> = ({
           </div>
         )}
       </div>
-    </>
   );
 };

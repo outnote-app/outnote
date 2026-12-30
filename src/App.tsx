@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Archive,
+  ArrowUpCircle,
   Calendar,
   CalendarDays,
   Check,
   Clipboard,
   ClipboardCopy,
   Copy,
+  Download,
   ExternalLink,
   FilePlus2,
+  FolderInput,
+  History,
   Maximize2,
   Pin,
   RefreshCw,
   Scissors,
   Search,
+  Share2,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -673,28 +679,39 @@ export default function App() {
     }
   }, []);
 
-  const handleDuplicateNote = useCallback(async () => {
-    if (!activeNote) return;
-    await flushPendingSave();
-    const copy = await api.createNote(
-      activeNote.workspaceId,
-      activeNote.collectionId,
-      `${activeNote.title || "Untitled"} Copy`,
-      activeNote.contentMd,
-      activeNote.isDraft,
-      activeNote.parentNoteId,
-    );
-    await refreshData(scope, filterQuery, sortBy);
-    setActiveNote(copy);
-    setExternalReloadVersion((v) => v + 1);
-    setSaveStatus("dirty");
-    persistSettings({
-      ...settingsRef.current,
-      lastNoteId: copy.id,
-      lastWorkspaceId: copy.workspaceId,
-    });
-    showToast("Note duplicated");
-  }, [activeNote, flushPendingSave, refreshData, scope, filterQuery, sortBy, persistSettings, showToast]);
+  const handleDuplicateNote = useCallback(
+    async (targetNoteId?: string) => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return;
+      try {
+        if (activeNote?.id === id) {
+          await flushPendingSave();
+        }
+        const orig = activeNote?.id === id ? activeNote : await api.getNote(id);
+        const copy = await api.createNote(
+          orig.workspaceId,
+          orig.collectionId,
+          `${orig.title || "Untitled"} Copy`,
+          orig.contentMd,
+          orig.isDraft,
+          orig.parentNoteId,
+        );
+        await refreshData(scope, filterQuery, sortBy);
+        setActiveNote(copy);
+        setExternalReloadVersion((v) => v + 1);
+        setSaveStatus("dirty");
+        persistSettings({
+          ...settingsRef.current,
+          lastNoteId: copy.id,
+          lastWorkspaceId: copy.workspaceId,
+        });
+        showToast("Note duplicated");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not duplicate note");
+      }
+    },
+    [activeNote, flushPendingSave, refreshData, scope, filterQuery, sortBy, persistSettings, showToast],
+  );
 
   const handleCheckForUpdates = useCallback(
     async (silent: boolean) => {
@@ -1043,27 +1060,52 @@ export default function App() {
     [activeWorkspace, allNotesMeta, handleSelectNote, showToast],
   );
 
-  const handleOpenHistory = useCallback(async () => {
-    if (!activeNote || !isOutlineWorkspace) return;
-    setCommentsOpen(false);
-    setTodayDrawerOpen(false);
-    setHistoryOpen(true);
-    setSelectedRevision(null);
-    setRevisionsLoading(true);
-    try {
-      const list = await api.listRevisions(activeNote.id);
-      setRevisions(list);
-      if (list[0]) {
-        const full = await api.getRevision(activeNote.id, list[0].id).catch(() => list[0]);
-        setSelectedRevision(full);
+  const handleOpenHistory = useCallback(
+    async (targetNoteId?: string) => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return;
+      const targetMeta =
+        activeNote?.id === id ? activeNote : allNotesMeta.find((n) => n.id === id);
+      const targetWs = targetMeta
+        ? workspaces.find((w) => w.id === targetMeta.workspaceId)
+        : activeWorkspace;
+      if (targetWs?.kind !== "outline") return;
+      if (activeNote?.id !== id) {
+        try {
+          const full = await api.getNote(id);
+          setActiveNote(full);
+          setExternalReloadVersion((v) => v + 1);
+          persistSettings({
+            ...settingsRef.current,
+            lastNoteId: full.id,
+            lastWorkspaceId: full.workspaceId,
+          });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Could not load note");
+          return;
+        }
       }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not load history");
-      setRevisions([]);
-    } finally {
-      setRevisionsLoading(false);
-    }
-  }, [activeNote, isOutlineWorkspace, showToast]);
+      setCommentsOpen(false);
+      setTodayDrawerOpen(false);
+      setHistoryOpen(true);
+      setSelectedRevision(null);
+      setRevisionsLoading(true);
+      try {
+        const list = await api.listRevisions(id);
+        setRevisions(list);
+        if (list[0]) {
+          const full = await api.getRevision(id, list[0].id).catch(() => list[0]);
+          setSelectedRevision(full);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not load history");
+        setRevisions([]);
+      } finally {
+        setRevisionsLoading(false);
+      }
+    },
+    [activeNote, activeWorkspace, allNotesMeta, workspaces, persistSettings, showToast],
+  );
 
   const handleSelectRevision = useCallback(
     async (rev: OutlineRevision) => {
@@ -1098,20 +1140,45 @@ export default function App() {
     [activeNote, refreshData, scope, filterQuery, sortBy, showToast],
   );
 
-  const handleOpenShare = useCallback(async () => {
-    if (!activeNote || !isOutlineWorkspace) return;
-    setShareOpen(true);
-    try {
-      const [share, collabs] = await Promise.all([
-        api.getDocumentShare(activeNote.id).catch(() => null),
-        api.listDocumentCollaborators(activeNote.id).catch(() => [] as OutlineCollaborator[]),
-      ]);
-      setDocShare(share);
-      setDocCollaborators(collabs);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not load sharing");
-    }
-  }, [activeNote, isOutlineWorkspace, showToast]);
+  const handleOpenShare = useCallback(
+    async (targetNoteId?: string) => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return;
+      const targetMeta =
+        activeNote?.id === id ? activeNote : allNotesMeta.find((n) => n.id === id);
+      const targetWs = targetMeta
+        ? workspaces.find((w) => w.id === targetMeta.workspaceId)
+        : activeWorkspace;
+      if (targetWs?.kind !== "outline") return;
+      if (activeNote?.id !== id) {
+        try {
+          const full = await api.getNote(id);
+          setActiveNote(full);
+          setExternalReloadVersion((v) => v + 1);
+          persistSettings({
+            ...settingsRef.current,
+            lastNoteId: full.id,
+            lastWorkspaceId: full.workspaceId,
+          });
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : "Could not load note");
+          return;
+        }
+      }
+      setShareOpen(true);
+      try {
+        const [share, collabs] = await Promise.all([
+          api.getDocumentShare(id).catch(() => null),
+          api.listDocumentCollaborators(id).catch(() => [] as OutlineCollaborator[]),
+        ]);
+        setDocShare(share);
+        setDocCollaborators(collabs);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not load sharing");
+      }
+    },
+    [activeNote, activeWorkspace, allNotesMeta, workspaces, persistSettings, showToast],
+  );
 
   const handleTogglePublicShare = useCallback(
     async (published: boolean, includeChildren: boolean) => {
@@ -1223,23 +1290,38 @@ export default function App() {
     }
   }, [activeNote, showToast]);
 
-  const handleArchiveNote = useCallback(async () => {
-    if (!activeNote) return;
-    try {
-      await api.archiveNote(activeNote.id);
-      const { scoped } = await refreshData(scope, filterQuery, sortBy);
-      if (scoped.length > 0) {
-        const next = await api.getNote(scoped[0].id);
-        setActiveNote(next);
-        setExternalReloadVersion((v) => v + 1);
-      } else {
-        setActiveNote(null);
+  const handleArchiveNote = useCallback(
+    async (targetNoteId?: string) => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return;
+      try {
+        await api.archiveNote(id);
+        const { scoped } = await refreshData(scope, filterQuery, sortBy);
+        if (activeNote?.id === id) {
+          if (scoped.length > 0) {
+            const next = await api.getNote(scoped[0].id);
+            setActiveNote(next);
+            setExternalReloadVersion((v) => v + 1);
+            persistSettings({
+              ...settingsRef.current,
+              lastNoteId: next.id,
+              lastWorkspaceId: next.workspaceId,
+            });
+          } else {
+            setActiveNote(null);
+            persistSettings({
+              ...settingsRef.current,
+              lastNoteId: null,
+            });
+          }
+        }
+        showToast("Note archived");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not archive note");
       }
-      showToast("Note archived");
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not archive note");
-    }
-  }, [activeNote, refreshData, scope, filterQuery, sortBy, showToast]);
+    },
+    [activeNote?.id, refreshData, scope, filterQuery, sortBy, persistSettings, showToast],
+  );
 
   const handleOpenArchive = useCallback(async () => {
     if (!activeWorkspace || activeWorkspace.kind !== "outline") return;
@@ -1279,41 +1361,52 @@ export default function App() {
     [comments],
   );
 
-  const handleTogglePublished = useCallback(async () => {
-    if (!activeNote) return;
-    const nextPublished = activeNote.isDraft;
-    try {
-      const targetColId =
-        activeNote.collectionId ??
-        allCollections.find((c) => c.workspaceId === activeNote.workspaceId)?.id ??
-        null;
-      const updated = await api.setNotePublished(
-        activeNote.id,
-        nextPublished,
-        nextPublished ? targetColId : null,
-      );
-      setActiveNote(updated);
-      setSaveStatus(updated.localDirty ? "dirty" : "synced");
-      await refreshData(scope, filterQuery, sortBy);
-      const colName = allCollections.find((c) => c.id === updated.collectionId)?.name;
-      showToast(
-        nextPublished
-          ? colName
-            ? `Published to ${colName}`
-            : "Draft published"
-          : "Moved to Drafts",
-      );
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : "Could not update publish status");
-    }
-  }, [activeNote, allCollections, refreshData, scope, filterQuery, sortBy, showToast]);
+  const handleTogglePublished = useCallback(
+    async (targetNoteId?: string) => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return;
+      try {
+        const target =
+          activeNote?.id === id ? activeNote : await api.getNote(id);
+        const nextPublished = target.isDraft;
+        const targetColId =
+          target.collectionId ??
+          allCollections.find((c) => c.workspaceId === target.workspaceId)?.id ??
+          null;
+        const updated = await api.setNotePublished(
+          target.id,
+          nextPublished,
+          nextPublished ? targetColId : null,
+        );
+        if (activeNote?.id === id) {
+          setActiveNote(updated);
+          setSaveStatus(updated.localDirty ? "dirty" : "synced");
+        }
+        await refreshData(scope, filterQuery, sortBy);
+        const colName = allCollections.find((c) => c.id === updated.collectionId)?.name;
+        showToast(
+          nextPublished
+            ? colName
+              ? `Published to ${colName}`
+              : "Draft published"
+            : "Moved to Drafts",
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not update publish status");
+      }
+    },
+    [activeNote, allCollections, refreshData, scope, filterQuery, sortBy, showToast],
+  );
 
   const handleMoveNote = useCallback(
-    async (collectionId: string) => {
-      if (!activeNote) return;
+    async (collectionId: string, targetNoteId?: string) => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return;
       try {
-        const moved = await api.moveNote(activeNote.id, collectionId, null);
-        setActiveNote(moved);
+        const moved = await api.moveNote(id, collectionId, null);
+        if (activeNote?.id === id) {
+          setActiveNote(moved);
+        }
         await refreshData(scope, filterQuery, sortBy);
         const colName = allCollections.find((c) => c.id === collectionId)?.name;
         showToast(colName ? `Moved to ${colName}` : "Note moved");
@@ -1321,7 +1414,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : "Could not move note");
       }
     },
-    [activeNote, refreshData, scope, filterQuery, sortBy, allCollections, showToast],
+    [activeNote?.id, refreshData, scope, filterQuery, sortBy, allCollections, showToast],
   );
 
   const handleCopyMarkdown = useCallback(() => {
@@ -1333,13 +1426,32 @@ export default function App() {
     showToast("Markdown copied");
   }, [activeNote, showToast]);
 
-  const handleExportMarkdown = useCallback(async () => {
-    if (!activeNote) return;
-    const suggested = slugifyFilename(activeNote.title);
-    const dest = await pickSaveMarkdownPath(suggested);
-    await api.exportNoteMarkdown(activeNote.id, dest ?? suggested);
-    showToast(`Exported ${suggested}`);
-  }, [activeNote, showToast]);
+  const handleExportMarkdown = useCallback(
+    async (targetNoteId?: string) => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return;
+      const title =
+        activeNote?.id === id
+          ? activeNote.title
+          : allNotesMeta.find((n) => n.id === id)?.title ?? (await api.getNote(id)).title;
+      const suggested = slugifyFilename(title);
+      const dest = await pickSaveMarkdownPath(suggested);
+      await api.exportNoteMarkdown(id, dest ?? suggested);
+      showToast(`Exported ${suggested}`);
+    },
+    [activeNote, allNotesMeta, showToast],
+  );
+
+  const openNoteInBrowser = useCallback(
+    (target: Note | NoteSummary) => {
+      const ws = workspaces.find((w) => w.id === target.workspaceId);
+      if (ws?.kind !== "outline" || !ws.baseUrl) return;
+      const base = ws.baseUrl.replace(/\/$/, "");
+      const url = target.remoteUrlId ? `${base}/doc/${target.remoteUrlId}` : base;
+      void openExternalUrl(url);
+    },
+    [workspaces],
+  );
 
   const handleDeleteNote = useCallback(async () => {
     if (!activeNote) return;
@@ -2297,112 +2409,200 @@ export default function App() {
 
   const handleNoteContextMenu = useCallback(
     (e: React.MouseEvent, targetNote: NoteSummary) => {
-      setContextMenu({
-        x: e.clientX,
-        y: e.clientY,
-        entries: [
+      const targetWs = workspaces.find((w) => w.id === targetNote.workspaceId) ?? null;
+      const isTargetOutline = targetWs?.kind === "outline";
+      const targetWsCollections = allCollections.filter(
+        (c) => c.workspaceId === targetNote.workspaceId,
+      );
+
+      const entries: ContextMenuState["entries"] = [
+        // Group 1: Organize & Create
+        {
+          kind: "item",
+          id: "note-pin",
+          label: targetNote.pinned ? "Unpin Note" : "Pin Note",
+          icon: <Pin size={13.5} />,
+          shortcut: "Ctrl+Shift+P",
+          onSelect: () => {
+            void (async () => {
+              const updated = await api.setNotePinned(targetNote.id, !targetNote.pinned);
+              setActiveNote((curr) => (curr?.id === targetNote.id ? updated : curr));
+              await refreshData(scope, filterQuery, sortBy);
+            })();
+          },
+        },
+        {
+          kind: "item",
+          id: "note-duplicate",
+          label: "Duplicate Note",
+          icon: <Copy size={13.5} />,
+          shortcut: "Ctrl+Shift+D",
+          onSelect: () => void handleDuplicateNote(targetNote.id),
+        },
+        {
+          kind: "item",
+          id: "note-subnote",
+          label: "New Sub-note",
+          icon: <FilePlus2 size={13.5} />,
+          shortcut: "Ctrl+Shift+N",
+          onSelect: () => void handleCreateNote(targetNote.id),
+        },
+      ];
+
+      if (targetWsCollections.length > 1) {
+        entries.push({
+          kind: "submenu",
+          id: "note-move",
+          label: "Move to…",
+          icon: <FolderInput size={13.5} />,
+          items: targetWsCollections.map((col) => ({
+            id: `move-${col.id}`,
+            label: col.name,
+            dotColor: col.color || "var(--text-faint)",
+            checked: col.id === targetNote.collectionId,
+            disabled: col.id === targetNote.collectionId,
+            onSelect: () => void handleMoveNote(col.id, targetNote.id),
+          })),
+        });
+      }
+
+      // Group 2: Workflow, Share & Export
+      entries.push({ kind: "divider", id: "div-note-actions" });
+
+      if (isTargetOutline || targetNote.isDraft) {
+        entries.push({
+          kind: "item",
+          id: "note-publish",
+          label: targetNote.isDraft ? "Publish Draft" : "Unpublish to Draft",
+          icon: <ArrowUpCircle size={13.5} />,
+          onSelect: () => void handleTogglePublished(targetNote.id),
+        });
+      }
+
+      if (isTargetOutline) {
+        entries.push(
           {
             kind: "item",
-            id: "note-pin",
-            label: targetNote.pinned ? "Unpin Note" : "Pin Note",
-            icon: <Pin size={13.5} />,
-            shortcut: "Ctrl+Shift+P",
-            onSelect: () => {
-              void (async () => {
-                const updated = await api.setNotePinned(targetNote.id, !targetNote.pinned);
-                setActiveNote((curr) => (curr?.id === targetNote.id ? updated : curr));
-                await refreshData(scope, filterQuery, sortBy);
-              })();
-            },
+            id: "note-share",
+            label: "Share…",
+            icon: <Share2 size={13.5} />,
+            onSelect: () => void handleOpenShare(targetNote.id),
           },
           {
             kind: "item",
-            id: "note-duplicate",
-            label: "Duplicate Note",
-            icon: <Copy size={13.5} />,
-            shortcut: "Ctrl+Shift+D",
-            onSelect: () => {
-              void (async () => {
-                const orig = await api.getNote(targetNote.id);
-                const copy = await api.createNote(
-                  orig.workspaceId,
-                  orig.collectionId,
-                  `${orig.title || "Untitled"} (copy)`,
-                  orig.contentMd,
-                  false,
-                  orig.parentNoteId,
-                );
-                await refreshData(scope, filterQuery, sortBy);
-                setActiveNote(copy);
+            id: "note-history",
+            label: "Version History",
+            icon: <History size={13.5} />,
+            onSelect: () => void handleOpenHistory(targetNote.id),
+          },
+        );
+      }
+
+      entries.push(
+        {
+          kind: "item",
+          id: "note-copy-md",
+          label: "Copy Markdown",
+          icon: <ClipboardCopy size={13.5} />,
+          onSelect: () => {
+            void (async () => {
+              const full = await api.getNote(targetNote.id);
+              const md = full.contentMd.trimStart().startsWith("# ")
+                ? full.contentMd
+                : `# ${full.title}\n\n${full.contentMd}`;
+              void navigator.clipboard?.writeText(md);
+              showToast("Markdown copied");
+            })();
+          },
+        },
+        {
+          kind: "item",
+          id: "note-export-md",
+          label: "Export .md…",
+          icon: <Download size={13.5} />,
+          onSelect: () => void handleExportMarkdown(targetNote.id),
+        },
+      );
+
+      if (isTargetOutline && targetWs?.baseUrl) {
+        entries.push({
+          kind: "item",
+          id: "note-open-browser",
+          label: "Open in Browser",
+          icon: <ExternalLink size={13.5} />,
+          onSelect: () => openNoteInBrowser(targetNote),
+        });
+      }
+
+      // Group 3: Lifecycle (Archive directly above Delete)
+      entries.push({ kind: "divider", id: "div-note-lifecycle" });
+
+      if (isTargetOutline) {
+        entries.push({
+          kind: "item",
+          id: "note-archive",
+          label: "Archive Note",
+          icon: <Archive size={13.5} />,
+          onSelect: () => void handleArchiveNote(targetNote.id),
+        });
+      }
+
+      entries.push({
+        kind: "item",
+        id: "note-delete",
+        label: "Delete Note",
+        icon: <Trash2 size={13.5} />,
+        danger: true,
+        onSelect: () => {
+          void (async () => {
+            if (!window.confirm(`Delete “${targetNote.title || "Untitled"}”?`)) return;
+            await api.deleteNote(targetNote.id);
+            const { scoped } = await refreshData(scope, filterQuery, sortBy);
+            if (activeNote?.id === targetNote.id) {
+              if (scoped.length > 0) {
+                const next = await api.getNote(scoped[0].id);
+                setActiveNote(next);
                 setExternalReloadVersion((v) => v + 1);
-                showToast("Note duplicated");
-              })();
-            },
-          },
-          {
-            kind: "item",
-            id: "note-subnote",
-            label: "New Sub-note",
-            icon: <FilePlus2 size={13.5} />,
-            shortcut: "Ctrl+Shift+N",
-            onSelect: () => {
-              void handleCreateNote(targetNote.id);
-            },
-          },
-          {
-            kind: "item",
-            id: "note-copy-md",
-            label: "Copy as Markdown",
-            icon: <ClipboardCopy size={13.5} />,
-            onSelect: () => {
-              void (async () => {
-                const full = await api.getNote(targetNote.id);
-                const md = full.contentMd.trimStart().startsWith("# ")
-                  ? full.contentMd
-                  : `# ${full.title}\n\n${full.contentMd}`;
-                void navigator.clipboard?.writeText(md);
-                showToast("Markdown copied");
-              })();
-            },
-          },
-          { kind: "divider", id: "div-note-danger" },
-          {
-            kind: "item",
-            id: "note-delete",
-            label: "Delete Note",
-            icon: <Trash2 size={13.5} />,
-            danger: true,
-            onSelect: () => {
-              void (async () => {
-                if (!window.confirm(`Delete “${targetNote.title || "Untitled"}”?`)) return;
-                await api.deleteNote(targetNote.id);
-                const { scoped } = await refreshData(scope, filterQuery, sortBy);
-                if (activeNote?.id === targetNote.id) {
-                  if (scoped.length > 0) {
-                    const next = await api.getNote(scoped[0].id);
-                    setActiveNote(next);
-                    setExternalReloadVersion((v) => v + 1);
-                    persistSettings({
-                      ...settingsRef.current,
-                      lastNoteId: next.id,
-                      lastWorkspaceId: next.workspaceId,
-                    });
-                  } else {
-                    setActiveNote(null);
-                    persistSettings({
-                      ...settingsRef.current,
-                      lastNoteId: null,
-                    });
-                  }
-                }
-                showToast("Note deleted");
-              })();
-            },
-          },
-        ],
+                persistSettings({
+                  ...settingsRef.current,
+                  lastNoteId: next.id,
+                  lastWorkspaceId: next.workspaceId,
+                });
+              } else {
+                setActiveNote(null);
+                persistSettings({
+                  ...settingsRef.current,
+                  lastNoteId: null,
+                });
+              }
+            }
+            showToast("Note deleted");
+          })();
+        },
       });
+
+      setContextMenu({ x: e.clientX, y: e.clientY, entries });
     },
-    [refreshData, scope, filterQuery, sortBy, handleCreateNote, activeNote?.id, persistSettings, showToast],
+    [
+      workspaces,
+      allCollections,
+      refreshData,
+      scope,
+      filterQuery,
+      sortBy,
+      handleDuplicateNote,
+      handleCreateNote,
+      handleMoveNote,
+      handleTogglePublished,
+      handleOpenShare,
+      handleOpenHistory,
+      handleExportMarkdown,
+      openNoteInBrowser,
+      handleArchiveNote,
+      activeNote?.id,
+      persistSettings,
+      showToast,
+    ],
   );
 
   const handleTaskContextMenu = useCallback(
@@ -2786,13 +2986,7 @@ export default function App() {
 
   const openInBrowser =
     activeWorkspace?.kind === "outline" && activeWorkspace.baseUrl && activeNote
-      ? () => {
-          const base = activeWorkspace.baseUrl!.replace(/\/$/, "");
-          const url = activeNote.remoteUrlId
-            ? `${base}/doc/${activeNote.remoteUrlId}`
-            : base;
-          void openExternalUrl(url);
-        }
+      ? () => openNoteInBrowser(activeNote)
       : null;
 
   return (
@@ -2824,6 +3018,7 @@ export default function App() {
         onOpenSearch={() => setPaletteOpen(true)}
         onCreateNote={() => void handleCreateNote(null)}
         onCreateSubNote={() => void handleCreateNote(activeNote?.id ?? null)}
+        onDuplicateNote={() => void handleDuplicateNote()}
         onSync={() => void handleSync(undefined, false)}
         onTogglePin={() => void handleTogglePin()}
         onTogglePublished={() => void handleTogglePublished()}

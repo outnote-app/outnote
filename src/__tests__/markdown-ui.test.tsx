@@ -229,7 +229,7 @@ describe("OutNote v1.5.0 frontend helpers, updater & advanced Markdown", () => {
     });
 
     fireEvent.click(getByLabelText("Appearance"));
-    expect(getByText("OutNote v1.7.4")).toBeTruthy();
+    expect(getByText("OutNote v1.7.5")).toBeTruthy();
     expect(getByText("Check for updates")).toBeTruthy();
     expect(getByText("15px")).toBeTruthy();
     expect(getByText("100%")).toBeTruthy();

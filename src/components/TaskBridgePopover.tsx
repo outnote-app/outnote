@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   Calendar,
@@ -13,6 +13,7 @@ import {
 import { openExternalUrl } from "../lib/api";
 import type { DetectedNoteTask } from "../lib/noteTaskBridgeExtension";
 import { parseTaskQuickAdd } from "../lib/taskQuickAdd";
+import { useOutsideDismiss } from "../lib/useOutsideDismiss";
 import type {
   PromoteTaskOptions,
   TaskCollaborator,
@@ -153,17 +154,8 @@ export const TaskBridgePopover: React.FC<TaskBridgePopoverProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state]);
 
-  useEffect(() => {
-    if (!state) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [state, onClose]);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  useOutsideDismiss(popoverRef, Boolean(state), onClose);
 
   if (!state) return null;
 
@@ -202,27 +194,26 @@ export const TaskBridgePopover: React.FC<TaskBridgePopoverProps> = ({
   };
 
   return (
-    <>
-      <div className="fixed inset-0 z-40" onClick={onClose} />
-      <div
-        role="dialog"
-        aria-label={
-          state.mode === "send"
-            ? "Send task to Todoist"
-            : state.mode === "batch"
-              ? "Send tasks to Todoist"
-              : "Linked Todoist task"
-        }
-        className="fixed z-50 w-[312px] rounded-2xl p-3.5"
-        style={{
-          top: pos.top,
-          left: pos.left,
-          background: "var(--bg-elevated)",
-          boxShadow: "var(--shadow-pop)",
-          border: "1px solid var(--border-subtle)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
+    <div
+      ref={popoverRef}
+      role="dialog"
+      aria-label={
+        state.mode === "send"
+          ? "Send task to Todoist"
+          : state.mode === "batch"
+            ? "Send tasks to Todoist"
+            : "Linked Todoist task"
+      }
+      className="fixed z-50 w-[312px] rounded-2xl p-3.5"
+      style={{
+        top: pos.top,
+        left: pos.left,
+        background: "var(--bg-elevated)",
+        boxShadow: "var(--shadow-menu)",
+        border: "1px solid var(--border-strong)",
+      }}
+      onClick={(e) => e.stopPropagation()}
+    >
         {state.mode === "send" && (
           <form onSubmit={(e) => void handleSendSingle(e)} className="space-y-2.5">
             <div className="flex items-center justify-between">
@@ -718,6 +709,5 @@ export const TaskBridgePopover: React.FC<TaskBridgePopoverProps> = ({
           </div>
         )}
       </div>
-    </>
   );
 };

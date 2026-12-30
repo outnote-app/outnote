@@ -44,18 +44,16 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
   if (!open) return null;
 
   return (
-    <>
-      <div className="fixed inset-0 z-30" onClick={onClose} />
-      <div
-        role="dialog"
-        aria-label="Notifications"
-        className="absolute right-0 top-[36px] z-40 w-[330px] overflow-hidden rounded-2xl"
-        style={{
-          background: "var(--bg-elevated)",
-          boxShadow: "var(--shadow-pop)",
-          border: "1px solid var(--border-subtle)",
-        }}
-      >
+    <div
+      role="dialog"
+      aria-label="Notifications"
+      className="absolute right-0 top-[36px] z-40 w-[330px] overflow-hidden rounded-2xl"
+      style={{
+        background: "var(--bg-elevated)",
+        boxShadow: "var(--shadow-menu)",
+        border: "1px solid var(--border-strong)",
+      }}
+    >
         <div
           className="flex items-center justify-between px-3.5 py-2.5"
           style={{ borderBottom: "1px solid var(--border-subtle)" }}
@@ -138,8 +136,7 @@ export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
               );
             })
           )}
-        </div>
       </div>
-    </>
+    </div>
   );
 };

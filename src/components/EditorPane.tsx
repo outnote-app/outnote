@@ -1752,6 +1752,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           const targetEl = e.target as HTMLElement | null;
           if (targetEl?.tagName === "INPUT" || targetEl?.tagName === "TEXTAREA") return;
           e.preventDefault();
+          e.stopPropagation();
 
           const hasSelection = !editor.state.selection.empty;
           const { from, to } = editor.state.selection;
@@ -1938,6 +1939,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                 {noteDisplayEmoji ? (
                   <button
                     type="button"
+                    data-emoji-picker-trigger
                     onClick={() => onSetNoteIcon && setIconPickerOpen((v) => !v)}
                     title="Change note icon"
                     aria-label="Change note icon"
@@ -1948,6 +1950,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                 ) : onSetNoteIcon ? (
                   <button
                     type="button"
+                    data-emoji-picker-trigger
                     onClick={() => setIconPickerOpen((v) => !v)}
                     title="Add note icon"
                     aria-label="Add note icon"
@@ -2482,6 +2485,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         {onToggleToc && (
           <button
             type="button"
+            data-toc-trigger
             onClick={onToggleToc}
             title="Table of Contents (Ctrl+Shift+O)"
             aria-label="Table of Contents"

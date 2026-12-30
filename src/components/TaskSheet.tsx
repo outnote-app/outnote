@@ -381,6 +381,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
         onContextMenu={(e) => {
           if (e.shiftKey || !onTaskContextMenu) return;
           e.preventDefault();
+          e.stopPropagation();
           setSelectedTaskId(t.id);
           onTaskContextMenu(e, t);
         }}
