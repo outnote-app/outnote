@@ -5,25 +5,70 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      ref:
+        description: "Git ref or tag to build (defaults to current branch)"
+        required: false
+        default: ""
+        type: string
+      platform:
+        description: "Which platform(s) to build"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos
+          - windows
+          - linux
+      macos_runner:
+        description: "macOS runner image"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-latest
 
 permissions:
   contents: write
 
 jobs:
+  setup:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+    steps:
+      - id: set-matrix
+        env:
+          PLATFORM: ${{ inputs.platform || 'all' }}
+          MACOS_RUNNER: ${{ inputs.macos_runner || 'macos-15' }}
+        run: |
+          node -e '
+            const platform = process.env.PLATFORM || "all";
+            const macRunner = process.env.MACOS_RUNNER || "macos-15";
+            const isIntelCross = macRunner === "macos-15-intel";
+            const all = [
+              { id: "windows", platform: "windows-latest", args: "--bundles msi,nsis", rust_target: "" },
+              { id: "macos", platform: macRunner, args: isIntelCross ? "--target aarch64-apple-darwin" : "", rust_target: isIntelCross ? "aarch64-apple-darwin" : "" },
+              { id: "linux", platform: "ubuntu-22.04", args: "", rust_target: "" },
+            ];
+            const filtered = platform === "all" ? all : all.filter(x => x.id === platform);
+            const fs = require("fs");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify({ include: filtered })}\n`);
+          '
+
   publish-tauri:
+    needs: setup
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - platform: windows-latest
-            args: --bundles msi,nsis
-          - platform: macos-latest
-            args: ""
-          - platform: ubuntu-22.04
-            args: ""
+      matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || '' }}
       - name: Install Linux Tauri dependencies
         if: matrix.platform == 'ubuntu-22.04'
         run: |
@@ -37,6 +82,9 @@ jobs:
           node-version: 24
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
+      - name: Add cross-compile Rust target
+        if: matrix.rust_target != ''
+        run: rustup target add ${{ matrix.rust_target }}
       - uses: Swatinem/rust-cache@v2
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
