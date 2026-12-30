@@ -105,6 +105,204 @@ fn is_tag_boundary_before(c: char) -> bool {
     c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | ',' | ';' | ':')
 }
 
+/// Normalize and validate a user-supplied tag name (without leading `#`).
+pub fn normalize_tag_name(raw: &str) -> Option<String> {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches('#')
+        .trim_matches('/')
+        .to_lowercase();
+    if cleaned.is_empty() || cleaned.contains("//") {
+        return None;
+    }
+    let mut chars = cleaned.chars();
+    let first = chars.next()?;
+    if !first.is_alphabetic() {
+        return None;
+    }
+    if !chars.all(is_tag_char) {
+        return None;
+    }
+    Some(cleaned)
+}
+
+/// Rename or merge a `#tag` (and any nested `#tag/sub` descendants) across Markdown prose.
+/// Preserves fenced/indented code blocks, ATX headings, inline code spans, and link URLs.
+pub fn rename_tag_in_markdown(md: &str, old_tag: &str, new_tag: &str) -> String {
+    let Some(old_norm) = normalize_tag_name(old_tag) else {
+        return md.to_string();
+    };
+    let Some(new_norm) = normalize_tag_name(new_tag) else {
+        return md.to_string();
+    };
+    if old_norm == new_norm {
+        return md.to_string();
+    }
+
+    let old_prefix = format!("{old_norm}/");
+    let mut out = String::with_capacity(md.len());
+    let mut fence_marker: Option<(char, usize)> = None;
+
+    for raw_seg in md.split_inclusive('\n') {
+        let (line_body, line_ending) = if let Some(stripped) = raw_seg.strip_suffix("\r\n") {
+            (stripped, "\r\n")
+        } else if let Some(stripped) = raw_seg.strip_suffix('\n') {
+            (stripped, "\n")
+        } else {
+            (raw_seg, "")
+        };
+
+        let trimmed_start = line_body.trim_start();
+        if let Some((marker, len)) = fence_marker {
+            let count = trimmed_start.chars().take_while(|&c| c == marker).count();
+            if count >= len && trimmed_start[count..].trim().is_empty() {
+                fence_marker = None;
+            }
+            out.push_str(raw_seg);
+            continue;
+        } else if let Some(ch @ ('`' | '~')) = trimmed_start.chars().next() {
+            let count = trimmed_start.chars().take_while(|&c| c == ch).count();
+            if count >= 3 {
+                fence_marker = Some((ch, count));
+                out.push_str(raw_seg);
+                continue;
+            }
+        }
+
+        if line_body.starts_with("    ") || line_body.starts_with('\t') {
+            out.push_str(raw_seg);
+            continue;
+        }
+
+        let hash_count = trimmed_start.chars().take_while(|&c| c == '#').count();
+        if (1..=6).contains(&hash_count)
+            && trimmed_start
+                .chars()
+                .nth(hash_count)
+                .map(|c| c.is_whitespace())
+                .unwrap_or(false)
+        {
+            out.push_str(raw_seg);
+            continue;
+        }
+
+        out.push_str(&rename_tags_in_line(
+            line_body,
+            &old_norm,
+            &old_prefix,
+            &new_norm,
+        ));
+        out.push_str(line_ending);
+    }
+
+    out
+}
+
+fn rename_tags_in_line(line: &str, old_norm: &str, old_prefix: &str, new_norm: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+
+    while i < chars.len() {
+        // Preserve inline code spans verbatim
+        if chars[i] == '`' {
+            let start = i;
+            while i < chars.len() && chars[i] == '`' {
+                i += 1;
+            }
+            let tick_len = i - start;
+            let mut found_close = None;
+            let mut j = i;
+            while j < chars.len() {
+                if chars[j] == '`' {
+                    let close_start = j;
+                    while j < chars.len() && chars[j] == '`' {
+                        j += 1;
+                    }
+                    if j - close_start == tick_len {
+                        found_close = Some(j);
+                        break;
+                    }
+                } else {
+                    j += 1;
+                }
+            }
+            if let Some(end) = found_close {
+                for &c in &chars[start..end] {
+                    out.push(c);
+                }
+                i = end;
+            } else {
+                for &c in &chars[start..i] {
+                    out.push(c);
+                }
+            }
+            continue;
+        }
+
+        // Preserve Markdown link destinations `](...)` verbatim so URL anchors stay untouched
+        if chars[i] == ']' && i + 1 < chars.len() && chars[i + 1] == '(' {
+            out.push(']');
+            out.push('(');
+            i += 2;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                let c = chars[i];
+                if c == '(' {
+                    depth += 1;
+                } else if c == ')' {
+                    depth -= 1;
+                }
+                out.push(c);
+                i += 1;
+            }
+            continue;
+        }
+
+        if chars[i] == '#' {
+            let prev_ok = i == 0 || is_tag_boundary_before(chars[i - 1]);
+            if prev_ok && i + 1 < chars.len() && chars[i + 1].is_alphabetic() {
+                let start = i + 1;
+                let mut end = start;
+                while end < chars.len() && is_tag_char(chars[end]) {
+                    end += 1;
+                }
+                let raw: String = chars[start..end].iter().collect();
+                let trimmed = raw.trim_end_matches('/');
+                let trailing_slashes = &raw[trimmed.len()..];
+                let lower = trimmed.to_lowercase();
+
+                if lower == old_norm {
+                    out.push('#');
+                    out.push_str(new_norm);
+                    out.push_str(trailing_slashes);
+                    i = end;
+                    continue;
+                } else if let Some(rest_lower) = lower.strip_prefix(old_prefix) {
+                    let suffix_char_len = rest_lower.chars().count();
+                    let total_chars = trimmed.chars().count();
+                    let orig_suffix: String = trimmed
+                        .chars()
+                        .skip(total_chars.saturating_sub(suffix_char_len))
+                        .collect();
+                    out.push('#');
+                    out.push_str(new_norm);
+                    out.push('/');
+                    out.push_str(&orig_suffix);
+                    out.push_str(trailing_slashes);
+                    i = end;
+                    continue;
+                }
+            }
+        }
+
+        out.push(chars[i]);
+        i += 1;
+    }
+
+    out
+}
+
 fn extract_tags_from_line(line: &str, out: &mut BTreeSet<String>) {
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
@@ -168,6 +366,7 @@ pub fn generate_excerpt_for_title(md: &str, title: Option<&str>, max_chars: usiz
 
     let mut plain = String::new();
     let mut in_heading_level = None;
+    let mut in_attachment_link = false;
     let mut heading_buf = String::new();
     let mut saw_first_block = false;
     let normalized_title = title.map(|t| t.trim().to_lowercase());
@@ -196,11 +395,22 @@ pub fn generate_excerpt_for_title(md: &str, title: Option<&str>, max_chars: usiz
                 in_heading_level = None;
                 heading_buf.clear();
             }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                in_attachment_link = is_attachment_dest(dest_url.as_ref());
+            }
+            Event::End(TagEnd::Link) => {
+                in_attachment_link = false;
+            }
             Event::Text(text) | Event::Code(text) => {
-                if in_heading_level.is_some() {
-                    heading_buf.push_str(&text);
+                let cleaned = if in_attachment_link {
+                    strip_attachment_byte_suffix(&text)
                 } else {
-                    plain.push_str(&text);
+                    text.as_ref()
+                };
+                if in_heading_level.is_some() {
+                    heading_buf.push_str(cleaned);
+                } else {
+                    plain.push_str(cleaned);
                 }
             }
             Event::SoftBreak | Event::HardBreak => {
@@ -244,6 +454,27 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+fn is_attachment_dest(dest: &str) -> bool {
+    let trimmed = dest.trim();
+    trimmed.starts_with("/api/attachments.redirect")
+        || trimmed.starts_with("_assets/")
+        || trimmed.contains("/api/attachments.redirect")
+}
+
+fn strip_attachment_byte_suffix(label: &str) -> &str {
+    let trimmed = label.trim();
+    if let Some((prefix, suffix)) = trimmed.rsplit_once(' ') {
+        if !prefix.is_empty()
+            && !suffix.is_empty()
+            && suffix.len() <= 12
+            && suffix.bytes().all(|b| b.is_ascii_digit())
+        {
+            return prefix.trim_end();
+        }
+    }
+    trimmed
+}
+
 /// Extract image/attachment destination URLs referenced in Markdown.
 pub fn extract_attachment_refs(md: &str) -> Vec<String> {
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH;
@@ -251,11 +482,20 @@ pub fn extract_attachment_refs(md: &str) -> Vec<String> {
     let mut refs = BTreeSet::new();
 
     for event in parser {
-        if let Event::Start(Tag::Image { dest_url, .. }) = event {
-            let trimmed = dest_url.trim();
-            if !trimmed.is_empty() {
-                refs.insert(trimmed.to_string());
+        match event {
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                let trimmed = dest_url.trim();
+                if !trimmed.is_empty() {
+                    refs.insert(trimmed.to_string());
+                }
             }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                let trimmed = dest_url.trim();
+                if is_attachment_dest(trimmed) {
+                    refs.insert(trimmed.to_string());
+                }
+            }
+            _ => {}
         }
     }
 
@@ -743,12 +983,46 @@ List item (#q4/launch) and #12345 numeric skip plus #café trailing/slash/ #ops/
     }
 
     #[test]
-    fn extract_attachment_refs_finds_local_and_remote_images() {
-        let md = "![shot](_assets/abc.png)\n![remote](/api/attachments.redirect?id=123)\n![dup](_assets/abc.png)";
+    fn extract_attachment_refs_finds_local_and_remote_images_and_files() {
+        let md = "![shot](_assets/abc.png)\n![remote](/api/attachments.redirect?id=123)\n[Spec.pdf 245760](/api/attachments.redirect?id=456)\n[Handbook.pdf](_assets/doc.pdf)\n![dup](_assets/abc.png)";
         assert_eq!(
             extract_attachment_refs(md),
-            vec!["/api/attachments.redirect?id=123", "_assets/abc.png"]
+            vec![
+                "/api/attachments.redirect?id=123",
+                "/api/attachments.redirect?id=456",
+                "_assets/abc.png",
+                "_assets/doc.pdf"
+            ]
         );
+        let excerpt = generate_excerpt("[Spec.pdf 245760](/api/attachments.redirect?id=456)", 80);
+        assert_eq!(excerpt, "Spec.pdf");
+    }
+
+    #[test]
+    fn rename_tag_updates_exact_and_nested_tags_safely() {
+        let md = concat!(
+            "# ops heading\n",
+            "Tracked under #ops, #ops/releases, and #options.\n",
+            "Inline `#ops` and link [doc](https://example.org/page#ops) stay untouched.\n",
+            "```md\n",
+            "#ops inside code\n",
+            "```\n",
+            "Case-insensitive #OPS/Incidents too.\n",
+        );
+        let renamed = rename_tag_in_markdown(md, "#ops", "operations");
+        assert!(renamed.starts_with("# ops heading\n"));
+        assert!(renamed.contains("Tracked under #operations, #operations/releases, and #options."));
+        assert!(renamed.contains("Inline `#ops` and link [doc](https://example.org/page#ops)"));
+        assert!(renamed.contains("```md\n#ops inside code\n```"));
+        assert!(renamed.contains("Case-insensitive #operations/Incidents too."));
+
+        // Subtag-only rename should not affect sibling or parent tags
+        let sub = rename_tag_in_markdown(
+            "Keep #ops and move #ops/releases to #ship/prod.",
+            "ops/releases",
+            "ship/prod",
+        );
+        assert_eq!(sub, "Keep #ops and move #ship/prod to #ship/prod.");
     }
 
     #[test]

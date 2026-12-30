@@ -19,18 +19,30 @@ import {
   RotateCcw,
   Search,
   Share2,
+  SmilePlus,
   SquarePen,
   Zap,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { Collection, SearchHit, TaskItem, TaskProject, Workspace } from "../lib/types";
+import { extractDisplayEmoji } from "../lib/emojiIcons";
+import type {
+  Collection,
+  SearchHit,
+  TagCount,
+  TaskItem,
+  TaskProject,
+  Workspace,
+} from "../lib/types";
 
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   workspaces: Workspace[];
   collections: Collection[];
+  tags?: TagCount[];
   onSelectNote: (noteId: string, workspaceId: string) => void;
+  onSelectTag?: (tag: string) => void;
+  onSetNoteIcon?: () => void;
   onCreateNote: () => void;
   onDuplicateNote: () => void;
   onFindInNote: () => void;
@@ -64,7 +76,10 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   workspaces,
   collections,
+  tags = [],
   onSelectNote,
+  onSelectTag,
+  onSetNoteIcon,
   onCreateNote,
   onDuplicateNote,
   onFindInNote,
@@ -131,6 +146,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     { id: "new", label: "New Note", shortcut: "Ctrl+N", icon: <SquarePen size={14} />, run: onCreateNote },
     { id: "daily", label: "Today's Daily Note", shortcut: "Ctrl+Shift+T", icon: <CalendarDays size={14} />, run: onOpenDailyNote },
     { id: "capture", label: "Quick Capture", shortcut: "Ctrl+Alt+Space", icon: <Zap size={14} />, run: onOpenQuickCapture },
+    ...(onSetNoteIcon
+      ? [{ id: "icon", label: "Set Note Icon…", shortcut: "", icon: <SmilePlus size={14} />, run: onSetNoteIcon }]
+      : []),
     { id: "toc", label: "Table of Contents", shortcut: "Ctrl+Shift+O", icon: <List size={14} />, run: onToggleToc },
     ...(hasTaskAccount
       ? [
@@ -159,6 +177,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   ];
 
   const lowerQuery = query.trim().toLowerCase();
+  const tagNeedle = lowerQuery.replace(/^#+/, "");
+  const matchedTags =
+    onSelectTag && tagNeedle
+      ? tags
+          .filter((t) => t.tag.toLowerCase().includes(tagNeedle))
+          .slice(0, 6)
+      : [];
   const matchedTaskProjects = hasTaskAccount && lowerQuery
     ? taskProjects.filter((p) => !p.isInbox && p.name.toLowerCase().includes(lowerQuery)).slice(0, 4)
     : [];
@@ -167,13 +192,20 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     : [];
 
   type CombinedResult =
+    | { kind: "tag"; tag: TagCount }
     | { kind: "note"; hit: SearchHit }
     | { kind: "project"; project: TaskProject }
     | { kind: "task"; task: TaskItem };
 
   const combinedResults: CombinedResult[] = query.trim()
     ? [
+        ...(lowerQuery.startsWith("#")
+          ? matchedTags.map((tag) => ({ kind: "tag" as const, tag }))
+          : []),
         ...hits.map((hit) => ({ kind: "note" as const, hit })),
+        ...(!lowerQuery.startsWith("#")
+          ? matchedTags.map((tag) => ({ kind: "tag" as const, tag }))
+          : []),
         ...matchedTaskProjects.map((project) => ({ kind: "project" as const, project })),
         ...matchedTasks.map((task) => ({ kind: "task" as const, task })),
       ]
@@ -196,7 +228,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       e.preventDefault();
       if (query.trim() && combinedResults[activeIndex]) {
         const entry = combinedResults[activeIndex];
-        if (entry.kind === "note") onSelectNote(entry.hit.noteId, entry.hit.workspaceId);
+        if (entry.kind === "tag") onSelectTag?.(entry.tag.tag);
+        else if (entry.kind === "note") onSelectNote(entry.hit.noteId, entry.hit.workspaceId);
         else if (entry.kind === "project") onSelectTaskProject(entry.project.id);
         else onSelectTask(entry.task.id);
         onClose();
@@ -221,6 +254,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-label="Command Palette"
         className="w-full max-w-[540px] overflow-hidden rounded-2xl"
         style={{
           background: "var(--bg-elevated)",
@@ -259,6 +294,33 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               </div>
             ) : (
               combinedResults.map((entry, idx) => {
+                if (entry.kind === "tag") {
+                  const wsCount = entry.tag.workspaceIds?.length ?? 0;
+                  const meta =
+                    wsCount > 1
+                      ? `${wsCount} workspaces · ${entry.tag.count} note${entry.tag.count === 1 ? "" : "s"}`
+                      : `${entry.tag.count} note${entry.tag.count === 1 ? "" : "s"}`;
+                  return (
+                    <button
+                      key={`tag-${entry.tag.tag}`}
+                      onClick={() => {
+                        onSelectTag?.(entry.tag.tag);
+                        onClose();
+                      }}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors"
+                      style={{ background: idx === activeIndex ? "var(--bg-active)" : "transparent" }}
+                    >
+                      <Hash size={14} style={{ color: idx === activeIndex ? "var(--accent)" : "var(--text-muted)" }} />
+                      <span className="flex-1 truncate text-[13.2px] font-medium" style={{ color: "var(--text-primary)" }}>
+                        #{entry.tag.tag}
+                      </span>
+                      <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                        {meta}
+                      </span>
+                    </button>
+                  );
+                }
                 if (entry.kind === "project") {
                   return (
                     <button
@@ -304,6 +366,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   );
                 }
                 const hit = entry.hit;
+                const hitEmoji = extractDisplayEmoji(hit.icon);
                 return (
                 <button
                   key={hit.noteId}
@@ -317,13 +380,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     background: idx === activeIndex ? "var(--bg-active)" : "transparent",
                   }}
                 >
-                  <FileText
-                    size={14}
-                    className="mt-1 shrink-0"
-                    style={{
-                      color: idx === activeIndex ? "var(--accent)" : "var(--text-muted)",
-                    }}
-                  />
+                  {hitEmoji ? (
+                    <span className="mt-0.5 shrink-0 text-[14px] leading-none" aria-hidden="true">
+                      {hitEmoji}
+                    </span>
+                  ) : (
+                    <FileText
+                      size={14}
+                      className="mt-1 shrink-0"
+                      style={{
+                        color: idx === activeIndex ? "var(--accent)" : "var(--text-muted)",
+                      }}
+                    />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center justify-between gap-2">
                       <span

@@ -149,6 +149,7 @@ export interface Note {
   remoteId: string | null;
   remoteUrlId: string | null;
   title: string;
+  icon?: string | null;
   contentMd: string;
   excerpt: string;
   pinned: boolean;
@@ -173,6 +174,7 @@ export interface NoteSummary {
   remoteId: string | null;
   remoteUrlId: string | null;
   title: string;
+  icon?: string | null;
   excerpt: string;
   pinned: boolean;
   isDraft: boolean;
@@ -202,6 +204,7 @@ export interface SearchHit {
   workspaceId: string;
   collectionId: string | null;
   title: string;
+  icon?: string | null;
   snippet: string;
   updatedAt: string;
   rank: number;
@@ -210,6 +213,7 @@ export interface SearchHit {
 export interface TagCount {
   tag: string;
   count: number;
+  workspaceIds?: string[];
 }
 
 export interface ConflictInfo {

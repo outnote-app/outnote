@@ -365,6 +365,62 @@ pub async fn update_note(
 }
 
 #[tauri::command]
+pub async fn set_note_icon(
+    state: State<'_, AppState>,
+    note_id: String,
+    icon: Option<String>,
+) -> Result<Note, String> {
+    let cleaned = icon
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let (ws, note) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        let ws = db.get_workspace(&note.workspace_id).map_err(err_str)?;
+        (ws, note)
+    };
+
+    if ws.kind == WorkspaceKind::Outline {
+        if let (Some(base_url), Some(rid), Ok(auth)) = (
+            ws.base_url.as_deref(),
+            note.remote_id.as_deref(),
+            state.secrets.get_outline_auth(&ws.id, ws.auth_mode),
+        ) {
+            if let Ok(provider) = OutlineProvider::new(base_url, auth) {
+                if let Ok(updated) = provider.update_note_icon(rid, cleaned.as_deref()).await {
+                    let db = state.db.lock().map_err(err_str)?;
+                    let saved = db
+                        .set_note_icon(&note_id, updated.icon.as_deref(), note.local_dirty)
+                        .map_err(err_str)?;
+                    if !note.local_dirty {
+                        return db
+                            .mark_note_synced(
+                                &note_id,
+                                &updated.remote_id,
+                                updated.remote_url_id.as_deref(),
+                                updated.revision,
+                                updated.updated_at.as_deref(),
+                            )
+                            .map_err(err_str);
+                    }
+                    return Ok(saved);
+                }
+            }
+        }
+        let db = state.db.lock().map_err(err_str)?;
+        return db
+            .set_note_icon(&note_id, cleaned.as_deref(), true)
+            .map_err(err_str);
+    }
+
+    let db = state.db.lock().map_err(err_str)?;
+    db.set_note_icon(&note_id, cleaned.as_deref(), false)
+        .map_err(err_str)
+}
+
+#[tauri::command]
 pub async fn set_note_pinned(
     state: State<'_, AppState>,
     note_id: String,
@@ -657,6 +713,17 @@ pub async fn list_tags(
 }
 
 #[tauri::command]
+pub async fn rename_tag(
+    state: State<'_, AppState>,
+    old_tag: String,
+    new_tag: String,
+) -> Result<usize, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    let updated = db.rename_tag(&old_tag, &new_tag).map_err(err_str)?;
+    Ok(updated.len())
+}
+
+#[tauri::command]
 pub async fn get_conflict(
     state: State<'_, AppState>,
     note_id: String,
@@ -840,6 +907,147 @@ pub async fn get_attachment_data_url(
             ))
         }
     }
+}
+
+fn sanitize_attachment_filename(filename: &str, content_type: &str) -> String {
+    let cleaned: String = filename
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.').to_string();
+    let fallback_ext = match content_type {
+        "application/pdf" => "pdf",
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "text/plain" => "txt",
+        "text/csv" => "csv",
+        "application/json" => "json",
+        "application/zip" => "zip",
+        _ => "bin",
+    };
+    if cleaned.is_empty() {
+        return format!("attachment.{fallback_ext}");
+    }
+    if std::path::Path::new(&cleaned).extension().is_none() && fallback_ext != "bin" {
+        format!("{cleaned}.{fallback_ext}")
+    } else {
+        cleaned
+    }
+}
+
+async fn download_and_cache_outline_attachment(
+    state: &AppState,
+    ws: &Workspace,
+    attachment_url: &str,
+    filename: &str,
+    cache_dir: &std::path::Path,
+) -> Result<std::path::PathBuf, String> {
+    let base_url = ws
+        .base_url
+        .as_deref()
+        .ok_or_else(|| "Missing Outline server URL".to_string())?;
+    let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+    let provider = OutlineProvider::new(base_url, auth).map_err(err_str)?;
+    let downloaded = provider
+        .download_attachment(attachment_url)
+        .await
+        .map_err(err_str)?;
+    let safe_name = sanitize_attachment_filename(filename, &downloaded.content_type);
+    let file_path = cache_dir.join(format!("{}-{safe_name}", Uuid::new_v4()));
+    std::fs::write(&file_path, &downloaded.bytes).map_err(err_str)?;
+    if let Ok(db) = state.db.lock() {
+        let _ = db.put_cached_attachment(&CachedAttachment {
+            cache_key: format!("{}:{}", ws.id, attachment_url),
+            workspace_id: ws.id.clone(),
+            remote_url: attachment_url.to_string(),
+            local_path: file_path.to_string_lossy().to_string(),
+            content_type: downloaded.content_type,
+            updated_at: Utc::now().to_rfc3339(),
+        });
+    }
+    Ok(file_path)
+}
+
+#[tauri::command]
+pub async fn open_attachment(
+    state: State<'_, AppState>,
+    workspace_id: String,
+    attachment_url: String,
+    filename: String,
+) -> Result<String, String> {
+    let (ws, cached_opt) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let cached = db
+            .get_cached_attachment(&workspace_id, &attachment_url)
+            .map_err(err_str)?;
+        let ws = db.get_workspace(&workspace_id).map_err(err_str)?;
+        (ws, cached)
+    };
+
+    let target_path = match ws.kind {
+        WorkspaceKind::LocalFolder => {
+            if attachment_url.starts_with("http://") || attachment_url.starts_with("https://") {
+                tauri_plugin_opener::open_url(&attachment_url, None::<&str>).map_err(err_str)?;
+                return Ok(attachment_url);
+            }
+            let path = ws
+                .local_path
+                .ok_or_else(|| "Missing local folder path".to_string())?;
+            let provider = LocalFolderProvider::new(path).map_err(err_str)?;
+            provider
+                .resolve_asset_path(&attachment_url)
+                .map_err(err_str)?
+        }
+        WorkspaceKind::Outline => {
+            let cache_dir = state.attachments_dir().join(&ws.id);
+            std::fs::create_dir_all(&cache_dir).map_err(err_str)?;
+
+            if let Some(cached) = cached_opt {
+                let existing = std::path::PathBuf::from(&cached.local_path);
+                if existing.exists() {
+                    if existing.extension().is_some() {
+                        existing
+                    } else {
+                        let safe_name =
+                            sanitize_attachment_filename(&filename, &cached.content_type);
+                        let named_path = cache_dir.join(format!("{}-{safe_name}", Uuid::new_v4()));
+                        std::fs::copy(&existing, &named_path).map_err(err_str)?;
+                        named_path
+                    }
+                } else {
+                    download_and_cache_outline_attachment(
+                        &state,
+                        &ws,
+                        &attachment_url,
+                        &filename,
+                        &cache_dir,
+                    )
+                    .await?
+                }
+            } else {
+                download_and_cache_outline_attachment(
+                    &state,
+                    &ws,
+                    &attachment_url,
+                    &filename,
+                    &cache_dir,
+                )
+                .await?
+            }
+        }
+    };
+
+    tauri_plugin_opener::open_path(&target_path, None::<&str>).map_err(err_str)?;
+    Ok(target_path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -1187,7 +1395,7 @@ pub async fn create_note_from_template(
             .flatten()
             .map(|c| c.id)
     });
-    db.upsert_remote_note(
+    db.upsert_remote_note_with_icon(
         &workspace_id,
         local_col_id.as_deref().or(collection_id.as_deref()),
         None,
@@ -1199,6 +1407,7 @@ pub async fn create_note_from_template(
         rn.revision,
         rn.updated_at.as_deref(),
         rn.created_at.as_deref(),
+        Some(rn.icon.as_deref()),
     )
     .map_err(err_str)
 }
@@ -1245,7 +1454,7 @@ pub async fn restore_revision(
         .await
         .map_err(err_str)?;
     let db = state.db.lock().map_err(err_str)?;
-    db.upsert_remote_note(
+    db.upsert_remote_note_with_icon(
         &note.workspace_id,
         note.collection_id.as_deref(),
         note.parent_note_id.as_deref(),
@@ -1257,6 +1466,7 @@ pub async fn restore_revision(
         updated.revision,
         updated.updated_at.as_deref(),
         Some(&note.created_at),
+        Some(updated.icon.as_deref()),
     )
     .map_err(err_str)
 }
@@ -1377,7 +1587,7 @@ pub async fn restore_remote_note(
             .flatten()
             .map(|c| c.id)
     });
-    db.upsert_remote_note(
+    db.upsert_remote_note_with_icon(
         &workspace_id,
         local_col_id.as_deref(),
         None,
@@ -1389,6 +1599,7 @@ pub async fn restore_remote_note(
         rn.revision,
         rn.updated_at.as_deref(),
         rn.created_at.as_deref(),
+        Some(rn.icon.as_deref()),
     )
     .map_err(err_str)
 }

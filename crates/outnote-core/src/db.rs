@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::error::{OutNoteError, Result};
 use crate::markdown::{
     count_note_tasks, extract_note_tasks, extract_tags, generate_excerpt_for_title,
-    update_linked_todoist_checkbox,
+    normalize_tag_name, rename_tag_in_markdown, update_linked_todoist_checkbox,
 };
 use crate::models::{
     AppSettings, AuthMode, CachedAttachment, Collection, ConflictInfo, ConflictResolution, Note,
@@ -112,6 +112,7 @@ impl Database {
                 remote_id TEXT,
                 remote_url_id TEXT,
                 title TEXT NOT NULL,
+                icon TEXT,
                 content_md TEXT NOT NULL,
                 excerpt TEXT NOT NULL DEFAULT '',
                 pinned INTEGER NOT NULL DEFAULT 0,
@@ -279,6 +280,12 @@ impl Database {
             "notes",
             "remote_star_id",
             "ALTER TABLE notes ADD COLUMN remote_star_id TEXT",
+        )?;
+        ensure_column(
+            &conn,
+            "notes",
+            "icon",
+            "ALTER TABLE notes ADD COLUMN icon TEXT",
         )?;
         ensure_column(
             &conn,
@@ -670,11 +677,50 @@ impl Database {
         remote_updated_at: Option<&str>,
         created_at: Option<&str>,
     ) -> Result<Note> {
+        self.upsert_remote_note_with_icon(
+            workspace_id,
+            collection_id,
+            parent_note_id,
+            remote_id,
+            remote_url_id,
+            title,
+            content_md,
+            is_draft,
+            remote_revision,
+            remote_updated_at,
+            created_at,
+            None,
+        )
+    }
+
+    /// Upsert a note pulled from a remote provider.
+    /// `icon_update`: `None` preserves any locally set icon; `Some(new_icon)` sets or clears the icon.
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_remote_note_with_icon(
+        &self,
+        workspace_id: &str,
+        collection_id: Option<&str>,
+        parent_note_id: Option<&str>,
+        remote_id: &str,
+        remote_url_id: Option<&str>,
+        title: &str,
+        content_md: &str,
+        is_draft: bool,
+        remote_revision: i64,
+        remote_updated_at: Option<&str>,
+        created_at: Option<&str>,
+        icon_update: Option<Option<&str>>,
+    ) -> Result<Note> {
         let now = Utc::now().to_rfc3339();
         let tags = extract_tags(content_md);
         let excerpt = generate_excerpt_for_title(content_md, Some(title), 160);
         let created = created_at.unwrap_or(&now);
         let updated = remote_updated_at.unwrap_or(&now);
+        let should_update_icon = icon_update.is_some();
+        let cleaned_icon = icon_update
+            .flatten()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         let id = {
             let conn = self.conn()?;
@@ -688,49 +734,108 @@ impl Database {
 
             let id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
             let tx = conn.unchecked_transaction()?;
-            tx.execute(
-                "INSERT INTO notes (
-                    id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
-                    title, content_md, excerpt, pinned, is_draft, remote_revision, remote_updated_at,
-                    local_dirty, conflict_remote_md, conflict_remote_title, created_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?12, 0, NULL, NULL, ?13, ?14)
-                 ON CONFLICT(id) DO UPDATE SET
-                    collection_id = excluded.collection_id,
-                    parent_note_id = excluded.parent_note_id,
-                    remote_url_id = excluded.remote_url_id,
-                    title = excluded.title,
-                    content_md = excluded.content_md,
-                    excerpt = excluded.excerpt,
-                    is_draft = excluded.is_draft,
-                    remote_revision = excluded.remote_revision,
-                    remote_updated_at = excluded.remote_updated_at,
-                    local_dirty = 0,
-                    conflict_remote_md = NULL,
-                    conflict_remote_title = NULL,
-                    updated_at = excluded.updated_at",
-                params![
-                    id,
-                    workspace_id,
-                    collection_id,
-                    parent_note_id,
-                    remote_id,
-                    remote_url_id,
-                    title,
-                    content_md,
-                    excerpt,
-                    is_draft as i32,
-                    remote_revision,
-                    remote_updated_at,
-                    created,
-                    updated
-                ],
-            )?;
+            if should_update_icon {
+                tx.execute(
+                    "INSERT INTO notes (
+                        id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
+                        title, icon, content_md, excerpt, pinned, is_draft, remote_revision, remote_updated_at,
+                        local_dirty, conflict_remote_md, conflict_remote_title, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11, ?12, ?13, 0, NULL, NULL, ?14, ?15)
+                     ON CONFLICT(id) DO UPDATE SET
+                        collection_id = excluded.collection_id,
+                        parent_note_id = excluded.parent_note_id,
+                        remote_url_id = excluded.remote_url_id,
+                        title = excluded.title,
+                        icon = excluded.icon,
+                        content_md = excluded.content_md,
+                        excerpt = excluded.excerpt,
+                        is_draft = excluded.is_draft,
+                        remote_revision = excluded.remote_revision,
+                        remote_updated_at = excluded.remote_updated_at,
+                        local_dirty = 0,
+                        conflict_remote_md = NULL,
+                        conflict_remote_title = NULL,
+                        updated_at = excluded.updated_at",
+                    params![
+                        id,
+                        workspace_id,
+                        collection_id,
+                        parent_note_id,
+                        remote_id,
+                        remote_url_id,
+                        title,
+                        cleaned_icon,
+                        content_md,
+                        excerpt,
+                        is_draft as i32,
+                        remote_revision,
+                        remote_updated_at,
+                        created,
+                        updated
+                    ],
+                )?;
+            } else {
+                tx.execute(
+                    "INSERT INTO notes (
+                        id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
+                        title, content_md, excerpt, pinned, is_draft, remote_revision, remote_updated_at,
+                        local_dirty, conflict_remote_md, conflict_remote_title, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?11, ?12, 0, NULL, NULL, ?13, ?14)
+                     ON CONFLICT(id) DO UPDATE SET
+                        collection_id = excluded.collection_id,
+                        parent_note_id = excluded.parent_note_id,
+                        remote_url_id = excluded.remote_url_id,
+                        title = excluded.title,
+                        content_md = excluded.content_md,
+                        excerpt = excluded.excerpt,
+                        is_draft = excluded.is_draft,
+                        remote_revision = excluded.remote_revision,
+                        remote_updated_at = excluded.remote_updated_at,
+                        local_dirty = 0,
+                        conflict_remote_md = NULL,
+                        conflict_remote_title = NULL,
+                        updated_at = excluded.updated_at",
+                    params![
+                        id,
+                        workspace_id,
+                        collection_id,
+                        parent_note_id,
+                        remote_id,
+                        remote_url_id,
+                        title,
+                        content_md,
+                        excerpt,
+                        is_draft as i32,
+                        remote_revision,
+                        remote_updated_at,
+                        created,
+                        updated
+                    ],
+                )?;
+            }
             sync_note_indexes(&tx, &id, workspace_id, title, content_md, &tags)?;
             tx.commit()?;
             id
         };
 
         self.get_note(&id)
+    }
+
+    pub fn set_note_icon(&self, id: &str, icon: Option<&str>, mark_dirty: bool) -> Result<Note> {
+        let cleaned = icon.map(str::trim).filter(|s| !s.is_empty());
+        let now = Utc::now().to_rfc3339();
+        if mark_dirty {
+            self.conn()?.execute(
+                "UPDATE notes SET icon = ?1, local_dirty = 1, updated_at = ?2 WHERE id = ?3",
+                params![cleaned, now, id],
+            )?;
+        } else {
+            self.conn()?.execute(
+                "UPDATE notes SET icon = ?1 WHERE id = ?2",
+                params![cleaned, id],
+            )?;
+        }
+        self.get_note(id)
     }
 
     pub fn update_note_content(&self, id: &str, title: &str, content_md: &str) -> Result<Note> {
@@ -1062,7 +1167,7 @@ impl Database {
         let conn = self.conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
-                    title, excerpt, pinned, is_draft, remote_revision, local_dirty,
+                    title, icon, excerpt, pinned, is_draft, remote_revision, local_dirty,
                     (conflict_remote_md IS NOT NULL) AS has_conflict,
                     created_at, updated_at, content_md
              FROM notes
@@ -1079,19 +1184,20 @@ impl Database {
                     remote_id: r.get(4)?,
                     remote_url_id: r.get(5)?,
                     title: r.get(6)?,
-                    excerpt: r.get(7)?,
-                    pinned: r.get::<_, i32>(8)? != 0,
-                    is_draft: r.get::<_, i32>(9)? != 0,
-                    remote_revision: r.get(10)?,
-                    local_dirty: r.get::<_, i32>(11)? != 0,
-                    has_conflict: r.get::<_, i32>(12)? != 0,
+                    icon: r.get(7)?,
+                    excerpt: r.get(8)?,
+                    pinned: r.get::<_, i32>(9)? != 0,
+                    is_draft: r.get::<_, i32>(10)? != 0,
+                    remote_revision: r.get(11)?,
+                    local_dirty: r.get::<_, i32>(12)? != 0,
+                    has_conflict: r.get::<_, i32>(13)? != 0,
                     tags: Vec::new(),
                     tasks_total: 0,
                     tasks_completed: 0,
-                    created_at: r.get(13)?,
-                    updated_at: r.get(14)?,
+                    created_at: r.get(14)?,
+                    updated_at: r.get(15)?,
                 },
-                r.get::<_, String>(15)?,
+                r.get::<_, String>(16)?,
             ))
         })?;
 
@@ -1172,7 +1278,7 @@ impl Database {
         let mut note = conn
             .query_row(
                 "SELECT id, workspace_id, collection_id, parent_note_id, remote_id, remote_url_id,
-                        title, content_md, excerpt, pinned, is_draft, remote_revision,
+                        title, icon, content_md, excerpt, pinned, is_draft, remote_revision,
                         remote_updated_at, local_dirty, conflict_remote_md, conflict_remote_title,
                         created_at, updated_at
                  FROM notes WHERE id = ?1",
@@ -1218,7 +1324,7 @@ impl Database {
     pub fn list_notes(&self, filter: &NoteFilter) -> Result<Vec<NoteSummary>> {
         let mut sql = String::from(
             "SELECT DISTINCT n.id, n.workspace_id, n.collection_id, n.parent_note_id,
-                    n.remote_id, n.remote_url_id, n.title, n.excerpt, n.pinned, n.is_draft,
+                    n.remote_id, n.remote_url_id, n.title, n.icon, n.excerpt, n.pinned, n.is_draft,
                     n.remote_revision, n.local_dirty, (n.conflict_remote_md IS NOT NULL) AS has_conflict,
                     n.created_at, n.updated_at, n.content_md
              FROM notes n ",
@@ -1295,7 +1401,7 @@ impl Database {
         let mut stmt = conn.prepare(&sql)?;
         let mut summaries = stmt
             .query_map(params_refs.as_slice(), |r| {
-                let content_md: String = r.get(15)?;
+                let content_md: String = r.get(16)?;
                 let (tasks_completed, tasks_total) = count_note_tasks(&content_md);
                 Ok(NoteSummary {
                     id: r.get(0)?,
@@ -1305,17 +1411,18 @@ impl Database {
                     remote_id: r.get(4)?,
                     remote_url_id: r.get(5)?,
                     title: r.get(6)?,
-                    excerpt: r.get(7)?,
-                    pinned: r.get::<_, i32>(8)? != 0,
-                    is_draft: r.get::<_, i32>(9)? != 0,
-                    remote_revision: r.get(10)?,
-                    local_dirty: r.get::<_, i32>(11)? != 0,
-                    has_conflict: r.get::<_, i32>(12)? != 0,
+                    icon: r.get(7)?,
+                    excerpt: r.get(8)?,
+                    pinned: r.get::<_, i32>(9)? != 0,
+                    is_draft: r.get::<_, i32>(10)? != 0,
+                    remote_revision: r.get(11)?,
+                    local_dirty: r.get::<_, i32>(12)? != 0,
+                    has_conflict: r.get::<_, i32>(13)? != 0,
                     tags: Vec::new(),
                     tasks_total,
                     tasks_completed,
-                    created_at: r.get(13)?,
-                    updated_at: r.get(14)?,
+                    created_at: r.get(14)?,
+                    updated_at: r.get(15)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -1340,7 +1447,7 @@ impl Database {
 
         if let Some(ws) = workspace_id.filter(|s| !s.is_empty()) {
             let mut stmt = conn.prepare(
-                "SELECT n.id, n.workspace_id, n.collection_id, n.title,
+                "SELECT n.id, n.workspace_id, n.collection_id, n.title, n.icon,
                         snippet(notes_fts, 3, '<mark>', '</mark>', '…', 20),
                         n.updated_at, bm25(notes_fts, 0.0, 0.0, 10.0, 1.0, 5.0) AS rank
                  FROM notes_fts
@@ -1353,7 +1460,7 @@ impl Database {
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
         } else {
             let mut stmt = conn.prepare(
-                "SELECT n.id, n.workspace_id, n.collection_id, n.title,
+                "SELECT n.id, n.workspace_id, n.collection_id, n.title, n.icon,
                         snippet(notes_fts, 3, '<mark>', '</mark>', '…', 20),
                         n.updated_at, bm25(notes_fts, 0.0, 0.0, 10.0, 1.0, 5.0) AS rank
                  FROM notes_fts
@@ -1369,34 +1476,119 @@ impl Database {
 
     pub fn list_tags(&self, workspace_id: Option<&str>) -> Result<Vec<TagCount>> {
         let conn = self.conn()?;
+        let mut grouped: std::collections::BTreeMap<String, (i64, Vec<String>)> =
+            std::collections::BTreeMap::new();
         if let Some(ws) = workspace_id.filter(|s| !s.is_empty()) {
             let mut stmt = conn.prepare(
-                "SELECT nt.tag, COUNT(*) as cnt
+                "SELECT nt.tag, n.workspace_id, COUNT(*) as cnt
                  FROM note_tags nt
                  INNER JOIN notes n ON n.id = nt.note_id
                  WHERE n.workspace_id = ?1
-                 GROUP BY nt.tag
-                 ORDER BY nt.tag ASC",
+                 GROUP BY nt.tag, n.workspace_id
+                 ORDER BY nt.tag ASC, n.workspace_id ASC",
             )?;
             let rows = stmt.query_map(params![ws], |r| {
-                Ok(TagCount {
-                    tag: r.get(0)?,
-                    count: r.get(1)?,
-                })
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
             })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            for row in rows {
+                let (tag, ws_id, cnt) = row?;
+                let entry = grouped.entry(tag).or_insert_with(|| (0, Vec::new()));
+                entry.0 += cnt;
+                if !entry.1.contains(&ws_id) {
+                    entry.1.push(ws_id);
+                }
+            }
         } else {
             let mut stmt = conn.prepare(
-                "SELECT tag, COUNT(*) as cnt FROM note_tags GROUP BY tag ORDER BY tag ASC",
+                "SELECT nt.tag, n.workspace_id, COUNT(*) as cnt
+                 FROM note_tags nt
+                 INNER JOIN notes n ON n.id = nt.note_id
+                 GROUP BY nt.tag, n.workspace_id
+                 ORDER BY nt.tag ASC, n.workspace_id ASC",
             )?;
             let rows = stmt.query_map([], |r| {
-                Ok(TagCount {
-                    tag: r.get(0)?,
-                    count: r.get(1)?,
-                })
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                ))
             })?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+            for row in rows {
+                let (tag, ws_id, cnt) = row?;
+                let entry = grouped.entry(tag).or_insert_with(|| (0, Vec::new()));
+                entry.0 += cnt;
+                if !entry.1.contains(&ws_id) {
+                    entry.1.push(ws_id);
+                }
+            }
         }
+        Ok(grouped
+            .into_iter()
+            .map(|(tag, (count, workspace_ids))| TagCount {
+                tag,
+                count,
+                workspace_ids,
+            })
+            .collect())
+    }
+
+    /// Rename or merge a `#tag` (and nested `#tag/...` descendants) across ALL workspaces.
+    /// Marks every modified note `local_dirty = 1` so conflict-safe sync pushes edits cleanly.
+    pub fn rename_tag(&self, old_tag: &str, new_tag: &str) -> Result<Vec<Note>> {
+        let old_norm = normalize_tag_name(old_tag)
+            .ok_or_else(|| OutNoteError::InvalidConfig("Invalid source tag name".into()))?;
+        let new_norm = normalize_tag_name(new_tag)
+            .ok_or_else(|| OutNoteError::InvalidConfig("Invalid target tag name".into()))?;
+        if old_norm == new_norm {
+            return Ok(Vec::new());
+        }
+
+        let now = Utc::now().to_rfc3339();
+        let like_pattern = format!("{old_norm}/%");
+        let updated_ids: Vec<String> = {
+            let conn = self.conn()?;
+            let candidates: Vec<(String, String, String, String)> = {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT n.id, n.workspace_id, n.title, n.content_md
+                     FROM notes n
+                     INNER JOIN note_tags nt ON nt.note_id = n.id
+                     WHERE nt.tag = ?1 OR nt.tag LIKE ?2",
+                )?;
+                let rows = stmt.query_map(params![old_norm, like_pattern], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?;
+                rows.collect::<rusqlite::Result<Vec<_>>>()?
+            };
+
+            let tx = conn.unchecked_transaction()?;
+            let mut ids = Vec::new();
+            for (note_id, workspace_id, title, content_md) in candidates {
+                let next_md = rename_tag_in_markdown(&content_md, &old_norm, &new_norm);
+                if next_md == content_md {
+                    continue;
+                }
+                let tags = extract_tags(&next_md);
+                let excerpt = generate_excerpt_for_title(&next_md, Some(&title), 160);
+                tx.execute(
+                    "UPDATE notes SET content_md = ?1, excerpt = ?2, local_dirty = 1, updated_at = ?3
+                     WHERE id = ?4",
+                    params![next_md, excerpt, now, note_id],
+                )?;
+                sync_note_indexes(&tx, &note_id, &workspace_id, &title, &next_md, &tags)?;
+                ids.push(note_id);
+            }
+            tx.commit()?;
+            ids
+        };
+
+        updated_ids
+            .into_iter()
+            .map(|id| self.get_note(&id))
+            .collect()
     }
 
     // ── Attachments Cache ───────────────────────────────────────────────────
@@ -2353,18 +2545,19 @@ fn row_to_note(r: &Row<'_>) -> rusqlite::Result<Note> {
         remote_id: r.get(4)?,
         remote_url_id: r.get(5)?,
         title: r.get(6)?,
-        content_md: r.get(7)?,
-        excerpt: r.get(8)?,
-        pinned: r.get::<_, i32>(9)? != 0,
-        is_draft: r.get::<_, i32>(10)? != 0,
-        remote_revision: r.get(11)?,
-        remote_updated_at: r.get(12)?,
-        local_dirty: r.get::<_, i32>(13)? != 0,
-        conflict_remote_md: r.get(14)?,
-        conflict_remote_title: r.get(15)?,
+        icon: r.get(7)?,
+        content_md: r.get(8)?,
+        excerpt: r.get(9)?,
+        pinned: r.get::<_, i32>(10)? != 0,
+        is_draft: r.get::<_, i32>(11)? != 0,
+        remote_revision: r.get(12)?,
+        remote_updated_at: r.get(13)?,
+        local_dirty: r.get::<_, i32>(14)? != 0,
+        conflict_remote_md: r.get(15)?,
+        conflict_remote_title: r.get(16)?,
         tags: Vec::new(),
-        created_at: r.get(16)?,
-        updated_at: r.get(17)?,
+        created_at: r.get(17)?,
+        updated_at: r.get(18)?,
     })
 }
 
@@ -2374,9 +2567,10 @@ fn row_to_search_hit(r: &Row<'_>) -> rusqlite::Result<SearchHit> {
         workspace_id: r.get(1)?,
         collection_id: r.get(2)?,
         title: r.get(3)?,
-        snippet: r.get(4)?,
-        updated_at: r.get(5)?,
-        rank: r.get(6)?,
+        icon: r.get(4)?,
+        snippet: r.get(5)?,
+        updated_at: r.get(6)?,
+        rank: r.get(7)?,
     })
 }
 
@@ -3158,5 +3352,144 @@ mod tests {
         let summary = listed.iter().find(|n| n.id == with_tasks.id).unwrap();
         assert_eq!(summary.tasks_completed, 2);
         assert_eq!(summary.tasks_total, 3);
+    }
+
+    #[test]
+    fn document_emoji_icons_and_cross_workspace_tag_unification() {
+        let db = Database::open_in_memory().unwrap();
+        let ws_local = db
+            .create_workspace(
+                "Personal",
+                WorkspaceKind::LocalFolder,
+                None,
+                Some("/tmp/personal"),
+                AuthMode::None,
+            )
+            .unwrap();
+        let ws_outline = db
+            .create_workspace(
+                "Team Wiki",
+                WorkspaceKind::Outline,
+                Some("https://wiki.example.org"),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+
+        let n_local = db
+            .create_note(
+                &ws_local.id,
+                None,
+                None,
+                "Personal Spec",
+                "Working notes #ops/releases #design",
+                false,
+            )
+            .unwrap();
+        let n_local = db.set_note_icon(&n_local.id, Some("🧭"), false).unwrap();
+        assert_eq!(n_local.icon.as_deref(), Some("🧭"));
+
+        // Local folder sync (icon_update = None) must preserve local emoji icon
+        let n_local_synced = db
+            .upsert_remote_note_with_icon(
+                &ws_local.id,
+                None,
+                None,
+                "spec.md",
+                None,
+                "Personal Spec",
+                "Working notes #ops/releases #design",
+                false,
+                1,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(n_local_synced.icon, None); // New remote_id created a second row
+        db.delete_note(&n_local_synced.id).unwrap();
+        db.mark_note_synced(&n_local.id, "spec.md", None, 1, None)
+            .unwrap();
+        let preserved = db
+            .upsert_remote_note_with_icon(
+                &ws_local.id,
+                None,
+                None,
+                "spec.md",
+                None,
+                "Personal Spec",
+                "Working notes #ops/releases #design",
+                false,
+                2,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        assert_eq!(preserved.icon.as_deref(), Some("🧭"));
+
+        // Outline note pulled with remote icon + shared #ops/releases tag
+        let n_outline = db
+            .upsert_remote_note_with_icon(
+                &ws_outline.id,
+                None,
+                None,
+                "doc-1",
+                Some("d1"),
+                "Release Guide",
+                "Checklist #ops/releases #ops",
+                false,
+                1,
+                None,
+                None,
+                Some(Some("🚀")),
+            )
+            .unwrap();
+        assert_eq!(n_outline.icon.as_deref(), Some("🚀"));
+
+        // Search hit & summary include icon
+        let hits = db.search_notes(None, "Release", 10).unwrap();
+        assert_eq!(hits[0].icon.as_deref(), Some("🚀"));
+
+        // Cross-workspace tags report both workspace IDs
+        let tags = db.list_tags(None).unwrap();
+        let rel_tag = tags.iter().find(|t| t.tag == "ops/releases").unwrap();
+        assert_eq!(rel_tag.count, 2);
+        assert_eq!(rel_tag.workspace_ids.len(), 2);
+        assert!(rel_tag.workspace_ids.contains(&ws_local.id));
+        assert!(rel_tag.workspace_ids.contains(&ws_outline.id));
+
+        // Rename #ops -> #shipping unifies both workspaces and nested subtags
+        let renamed = db.rename_tag("ops", "shipping").unwrap();
+        assert_eq!(renamed.len(), 2);
+        assert!(renamed.iter().all(|n| n.local_dirty));
+
+        let updated_tags = db.list_tags(None).unwrap();
+        assert!(!updated_tags.iter().any(|t| t.tag.starts_with("ops")));
+        let ship_rel = updated_tags
+            .iter()
+            .find(|t| t.tag == "shipping/releases")
+            .unwrap();
+        assert_eq!(ship_rel.count, 2);
+        assert_eq!(ship_rel.workspace_ids.len(), 2);
+
+        // Outline remote icon clearing (Some(None)) clears stored icon
+        let cleared = db
+            .upsert_remote_note_with_icon(
+                &ws_outline.id,
+                None,
+                None,
+                "doc-1",
+                Some("d1"),
+                "Release Guide",
+                "Checklist #shipping/releases #shipping",
+                false,
+                2,
+                None,
+                None,
+                Some(None),
+            )
+            .unwrap();
+        assert!(cleared.icon.is_none());
     }
 }

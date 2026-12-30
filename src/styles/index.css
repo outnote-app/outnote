@@ -1156,6 +1156,93 @@ body,
   opacity: 1;
 }
 
+/* Quiet Bear-style PDF & file attachment cards */
+.outnote-attachment-card {
+  margin: 0.72em 0;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-chrome);
+  overflow: hidden;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+.outnote-attachment-card:hover {
+  border-color: var(--border-strong);
+}
+.outnote-attachment-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+}
+.outnote-attachment-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  font-family: var(--font-sans);
+  font-size: 10.5px;
+  font-weight: 650;
+  letter-spacing: 0.03em;
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+.outnote-attachment-badge[data-kind="pdf"] {
+  background: var(--bg-tag);
+  color: var(--accent);
+}
+.outnote-attachment-badge[data-kind="doc"] {
+  background: var(--mention-group-bg);
+  color: var(--mention-group-text);
+}
+.outnote-attachment-badge[data-kind="sheet"] {
+  background: var(--callout-tip-bg);
+  color: var(--calc-result);
+}
+.outnote-attachment-badge[data-kind="archive"] {
+  background: var(--callout-warn-bg);
+  color: var(--warn-text);
+}
+.outnote-attachment-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+.outnote-attachment-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.outnote-attachment-btn[data-active="true"] {
+  background: var(--bg-active);
+  color: var(--accent);
+}
+.outnote-attachment-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.outnote-pdf-preview-wrap {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-editor);
+}
+.outnote-pdf-frame {
+  display: block;
+  width: 100%;
+  height: 440px;
+  border: none;
+  background: var(--bg-editor);
+}
+
 /* Preview zoom fallback in browser mode */
 :root {
   --preview-zoom: 1;

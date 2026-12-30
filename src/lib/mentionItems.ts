@@ -13,6 +13,7 @@ export interface MentionOption {
   modelId: string;
   label: string;
   subtitle?: string;
+  icon?: string | null;
   color?: string | null;
   isSelf?: boolean;
 }
@@ -103,6 +104,7 @@ export function buildMentionGroups(args: {
       mentionType: "document",
       modelId: n.remoteId ?? n.id,
       label: n.title || "Untitled",
+      icon: n.icon ?? null,
       subtitle: n.collectionId ? colNameById.get(n.collectionId) : undefined,
     }));
   if (matchedDocs.length > 0) {
@@ -137,6 +139,7 @@ export function buildMentionGroups(args: {
         mentionType: "collection",
         modelId: c.remoteId ?? c.id,
         label: c.name,
+        icon: c.icon ?? null,
         color: c.color,
       }));
     if (matchedCols.length > 0) {

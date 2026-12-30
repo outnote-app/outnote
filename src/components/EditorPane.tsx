@@ -22,6 +22,7 @@ import {
   Columns,
   FileText,
   Folder,
+  Hash,
   Heading2,
   Highlighter,
   Italic,
@@ -30,6 +31,7 @@ import {
   ListTree,
   Quote,
   Rows,
+  SmilePlus,
   Strikethrough,
   Table2,
   Trash2,
@@ -38,9 +40,11 @@ import {
   X,
 } from "lucide-react";
 import { api, countNoteTasksClient, openExternalUrl } from "../lib/api";
+import { OutNoteAttachment } from "../lib/attachmentExtension";
 import { fileToBase64, resolveAttachmentSrc } from "../lib/attachments";
 import { evaluateNoteLines, type CalcLineInput } from "../lib/calculator";
 import { Callout } from "../lib/calloutExtension";
+import { extractDisplayEmoji } from "../lib/emojiIcons";
 import {
   extractEditorHeadings,
   HeadingFold,
@@ -81,6 +85,7 @@ import {
   refreshSpotlightDecorations,
 } from "../lib/spotlightExtension";
 import { InlineTagHighlight } from "../lib/tagDecoration";
+import { detectTagTrigger } from "../lib/tagAutocomplete";
 import { parseTaskQuickAdd } from "../lib/taskQuickAdd";
 import { TodoistTaskLink } from "../lib/todoistLinkExtension";
 import type {
@@ -90,6 +95,7 @@ import type {
   Note,
   NoteSummary,
   PromoteTaskOptions,
+  TagCount,
   TaskCollaborator,
   TaskComment,
   TaskItem,
@@ -99,6 +105,7 @@ import type {
   WorkspaceGroup,
   WorkspaceUser,
 } from "../lib/types";
+import { EmojiIconPicker } from "./EmojiIconPicker";
 import {
   TaskBridgePopover,
   type TaskBridgePopoverState,
@@ -159,6 +166,10 @@ interface EditorPaneProps {
   isDailyNote?: boolean;
   todayTasksCount?: number;
   onPullTodayTasksIntoNote?: (noteId: string) => Promise<void>;
+  onSetNoteIcon?: (noteId: string, icon: string | null) => Promise<void>;
+  iconPickerTriggerVersion?: number;
+  allTags?: TagCount[];
+  workspaces?: Workspace[];
 }
 
 interface CalcRow {
@@ -332,6 +343,12 @@ const SLASH_ITEMS: SlashItem[] = [
     run: (e) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
   },
   {
+    id: "attach",
+    label: "Attach file / PDF",
+    desc: "PDF, doc, or archive",
+    run: () => {},
+  },
+  {
     id: "hr",
     label: "Divider",
     desc: "Horizontal line",
@@ -379,11 +396,16 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   isDailyNote = false,
   todayTasksCount = 0,
   onPullTodayTasksIntoNote,
+  onSetNoteIcon,
+  iconPickerTriggerVersion = 0,
+  allTags = [],
+  workspaces = [],
 }) => {
   const [title, setTitle] = useState(note?.title ?? "");
   const [wordCount, setWordCount] = useState(0);
   const [inTable, setInTable] = useState(false);
   const [calcRows, setCalcRows] = useState<CalcRow[]>([]);
+  const [iconPickerOpen, setIconPickerOpen] = useState(false);
   const [slashState, setSlashState] = useState<{
     open: boolean;
     filter: string;
@@ -398,6 +420,13 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     left: number;
   }>({ open: false, query: "", top: 0, left: 0 });
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [tagMenuState, setTagMenuState] = useState<{
+    open: boolean;
+    query: string;
+    top: number;
+    left: number;
+  }>({ open: false, query: "", top: 0, left: 0 });
+  const [tagMenuIndex, setTagMenuIndex] = useState(0);
   const [backlinksOpen, setBacklinksOpen] = useState(false);
   const [showConflictDiff, setShowConflictDiff] = useState(false);
   const [bridgePopover, setBridgePopover] = useState<TaskBridgePopoverState | null>(null);
@@ -410,6 +439,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const scrollWrapRef = useRef<HTMLDivElement | null>(null);
   const calcOuterRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const noteRef = useRef<Note | null>(note);
   const titleRef = useRef(title);
   const workspaceRef = useRef<Workspace | null>(workspace);
@@ -418,6 +448,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const spotlightRef = useRef(Boolean(settings.paragraphSpotlight));
   const hasTaskAccountRef = useRef(hasTaskAccount);
   const todoistTasksRef = useRef(todoistTasks);
+  const allTagsRef = useRef(allTags);
   const onLinkTaskToNoteRef = useRef(onLinkTaskToNote);
   const onSaveContentRef = useRef(onSaveContent);
   const onNotifyRef = useRef(onNotify);
@@ -426,6 +457,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const handleSetLinkRef = useRef<() => void>(() => {});
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
   const recomputeCalcRef = useRef<() => void>(() => {});
+  const uploadFilesRef = useRef<(files: File[], insertAtPos?: number) => Promise<void>>(
+    async () => {},
+  );
 
   noteRef.current = note;
   titleRef.current = title;
@@ -435,9 +469,71 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   spotlightRef.current = Boolean(settings.paragraphSpotlight);
   hasTaskAccountRef.current = hasTaskAccount;
   todoistTasksRef.current = todoistTasks;
+  allTagsRef.current = allTags;
   onLinkTaskToNoteRef.current = onLinkTaskToNote;
   onSaveContentRef.current = onSaveContent;
   onNotifyRef.current = onNotify;
+
+  uploadFilesRef.current = async (files: File[], insertAtPos?: number) => {
+    const ws = workspaceRef.current;
+    const currentNote = noteRef.current;
+    const ed = editorRef.current;
+    if (!ws || !currentNote || !ed || files.length === 0) return;
+    for (const file of files) {
+      try {
+        const b64 = await fileToBase64(file);
+        const mime =
+          file.type ||
+          (file.name.toLowerCase().endsWith(".pdf")
+            ? "application/pdf"
+            : "application/octet-stream");
+        if (mime.startsWith("image/")) {
+          const url = await api.uploadImage(
+            ws.id,
+            currentNote.id,
+            file.name || "image.png",
+            mime,
+            b64,
+          );
+          const content = {
+            type: "image",
+            attrs: { src: url, alt: file.name || "image" },
+          };
+          if (insertAtPos !== undefined) {
+            ed.chain().focus().insertContentAt(insertAtPos, content).run();
+          } else {
+            ed.chain().focus().insertContent(content).run();
+          }
+        } else {
+          const url = await api.uploadAttachment(
+            ws.id,
+            currentNote.id,
+            file.name || "attachment",
+            mime,
+            b64,
+          );
+          const content = {
+            type: "fileAttachment",
+            attrs: {
+              title: file.name || "Attachment",
+              href: url,
+              size: file.size > 0 ? file.size : null,
+            },
+          };
+          if (insertAtPos !== undefined) {
+            ed.chain().focus().insertContentAt(insertAtPos, content).run();
+          } else {
+            ed.chain().focus().insertContent(content).run();
+          }
+          onNotifyRef.current?.(`Attached ${file.name || "file"}`);
+        }
+      } catch (err) {
+        onNotifyRef.current?.(
+          err instanceof Error ? err.message : `Could not attach ${file.name || "file"}`,
+        );
+      }
+    }
+  };
 
   const hydrateImages = async (container: HTMLElement | null) => {
     const ws = workspaceRef.current;
@@ -514,6 +610,15 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       DetailsContent,
       TableKit,
       Image.configure({ inline: false, allowBase64: true }),
+      OutNoteAttachment.configure({
+        getWorkspaceId: () => workspaceRef.current?.id ?? null,
+        onOpenAttachment: async (href, filename) => {
+          const ws = workspaceRef.current;
+          if (!ws) return;
+          await api.openAttachment(ws.id, href, filename);
+        },
+        onNotify: (msg) => onNotifyRef.current?.(msg),
+      }),
       Typography,
       Placeholder.configure({
         placeholder: "Start writing… (type [] for a task, @ to mention, or / for blocks)",
@@ -687,7 +792,12 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         },
         dragover(_view, event) {
           const types = Array.from(event.dataTransfer?.types ?? []);
-          if (!types.includes("application/x-outnote-todoist-task")) return false;
+          if (
+            !types.includes("application/x-outnote-todoist-task") &&
+            !types.includes("Files")
+          ) {
+            return false;
+          }
           event.preventDefault();
           if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
           return true;
@@ -696,61 +806,54 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           const raw = event.dataTransfer?.getData("application/x-outnote-todoist-task");
           const ed = editorRef.current;
           const currNote = noteRef.current;
-          if (!raw || !ed || !currNote) return false;
-          event.preventDefault();
-          try {
-            const payload = JSON.parse(raw) as {
-              taskId: string;
-              remoteId: string;
-              title: string;
-              projectName?: string;
-              dueLabel?: string;
-            };
-            const badge = payload.dueLabel
-              ? `✓ ${payload.projectName || "Todoist"} · ${payload.dueLabel}`
-              : `✓ ${payload.projectName || "Todoist"}`;
-            const mdLine = `- [ ] ${payload.title} [${badge}](todoist://task/${payload.remoteId})`;
-            const dropPos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
-            const insertAt = dropPos ?? view.state.doc.content.size;
-            ed.chain().focus().insertContentAt(insertAt, mdLine, { contentType: "markdown" }).run();
-            onSaveContentRef.current(currNote.id, titleRef.current, ed.getMarkdown());
-            if (payload.taskId && onLinkTaskToNoteRef.current) {
-              void onLinkTaskToNoteRef.current(payload.taskId, currNote.id);
+          if (raw && ed && currNote) {
+            event.preventDefault();
+            try {
+              const payload = JSON.parse(raw) as {
+                taskId: string;
+                remoteId: string;
+                title: string;
+                projectName?: string;
+                dueLabel?: string;
+              };
+              const badge = payload.dueLabel
+                ? `✓ ${payload.projectName || "Todoist"} · ${payload.dueLabel}`
+                : `✓ ${payload.projectName || "Todoist"}`;
+              const mdLine = `- [ ] ${payload.title} [${badge}](todoist://task/${payload.remoteId})`;
+              const dropPos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+              const insertAt = dropPos ?? view.state.doc.content.size;
+              ed.chain().focus().insertContentAt(insertAt, mdLine, { contentType: "markdown" }).run();
+              onSaveContentRef.current(currNote.id, titleRef.current, ed.getMarkdown());
+              if (payload.taskId && onLinkTaskToNoteRef.current) {
+                void onLinkTaskToNoteRef.current(payload.taskId, currNote.id);
+              }
+              onNotifyRef.current?.(`Embedded “${payload.title}”`);
+            } catch {
+              // Ignore malformed drag payload
             }
-            onNotifyRef.current?.(`Embedded “${payload.title}”`);
-          } catch {
-            // Ignore malformed drag payload
+            return true;
           }
-          return true;
+
+          const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
+          if (droppedFiles.length > 0 && ed && currNote) {
+            event.preventDefault();
+            const dropPos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
+            void uploadFilesRef.current(droppedFiles, dropPos);
+            return true;
+          }
+          return false;
         },
       },
-      handlePaste(view, event) {
+      handlePaste(_view, event) {
         const items = Array.from(event.clipboardData?.items ?? []);
-        const imageItem = items.find((i) => i.type.startsWith("image/"));
+        const fileItem = items.find((i) => i.kind === "file");
         const ws = workspaceRef.current;
         const currentNote = noteRef.current;
-        if (imageItem && ws && currentNote) {
-          const file = imageItem.getAsFile();
+        if (fileItem && ws && currentNote) {
+          const file = fileItem.getAsFile();
           if (file) {
             event.preventDefault();
-            void (async () => {
-              const b64 = await fileToBase64(file);
-              const url = await api.uploadImage(
-                ws.id,
-                currentNote.id,
-                file.name || "pasted-image.png",
-                file.type || "image/png",
-                b64,
-              );
-              const { schema } = view.state;
-              const imgNode = schema.nodes.image?.create({
-                src: url,
-                alt: file.name || "image",
-              });
-              if (imgNode) {
-                view.dispatch(view.state.tr.replaceSelectionWith(imgNode));
-              }
-            })();
+            void uploadFilesRef.current([file]);
             return true;
           }
         }
@@ -809,6 +912,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         });
         setSlashIndex(0);
         setMentionState((m) => (m.open ? { ...m, open: false } : m));
+        setTagMenuState((t) => (t.open ? { ...t, open: false } : t));
       } else {
         setSlashState((s) => (s.open ? { ...s, open: false } : s));
 
@@ -837,8 +941,34 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
             left,
           });
           setMentionIndex(0);
+          setTagMenuState((t) => (t.open ? { ...t, open: false } : t));
         } else {
           setMentionState((m) => (m.open ? { ...m, open: false } : m));
+
+          // Quiet cross-workspace #tag autocomplete (never triggers on `# ` headings)
+          const allowTag =
+            $from.parent.type.name === "paragraph" ||
+            $from.parent.type.name === "detailsSummary";
+          const tagTrigger = allowTag ? detectTagTrigger(textBefore) : null;
+          if (tagTrigger && allTagsRef.current.length > 0) {
+            const coords = ed.view.coordsAtPos($from.pos);
+            const menuWidth = 248;
+            const menuHeight = 240;
+            const left = Math.max(16, Math.min(coords.left, window.innerWidth - menuWidth - 16));
+            const top =
+              coords.bottom + 8 + menuHeight > window.innerHeight
+                ? Math.max(52, coords.top - menuHeight - 6)
+                : coords.bottom + 8;
+            setTagMenuState({
+              open: true,
+              query: tagTrigger.query.toLowerCase(),
+              top,
+              left,
+            });
+            setTagMenuIndex(0);
+          } else {
+            setTagMenuState((t) => (t.open ? { ...t, open: false } : t));
+          }
         }
       }
 
@@ -1017,8 +1147,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     loadedKeyRef.current = key;
     setTitle(note.title);
     setShowConflictDiff(false);
+    setIconPickerOpen(false);
     setSlashState((s) => ({ ...s, open: false }));
     setMentionState((m) => ({ ...m, open: false }));
+    setTagMenuState((t) => ({ ...t, open: false }));
     setBacklinksOpen(false);
     resetHeadingFolds(editor);
 
@@ -1126,11 +1258,21 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     }
   };
 
+  useEffect(() => {
+    if (!iconPickerTriggerVersion || !note || !onSetNoteIcon) return;
+    setIconPickerOpen(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [iconPickerTriggerVersion]);
+
   const applySlashItem = (item: SlashItem) => {
     if (!editor) return;
     const { $from } = editor.state.selection;
     editor.chain().focus().deleteRange({ from: $from.start(), to: $from.end() }).run();
-    item.run(editor);
+    if (item.id === "attach") {
+      fileInputRef.current?.click();
+    } else {
+      item.run(editor);
+    }
     setSlashState((s) => ({ ...s, open: false }));
   };
 
@@ -1139,6 +1281,25 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       item.label.toLowerCase().includes(slashState.filter) ||
       item.desc.toLowerCase().includes(slashState.filter),
   );
+
+  const filteredTags = tagMenuState.open
+    ? allTags
+        .filter((t) => t.tag.toLowerCase().includes(tagMenuState.query))
+        .filter((t) => t.tag.toLowerCase() !== tagMenuState.query)
+        .slice(0, 7)
+    : [];
+
+  const applyTagOption = (tag: string) => {
+    if (!editor) return;
+    const { $from } = editor.state.selection;
+    const textBefore = $from.parent.textBetween(0, $from.parentOffset, "", "\ufffc");
+    const trigger = detectTagTrigger(textBefore);
+    const deleteLen = trigger ? trigger.charCount : tagMenuState.query.length + 1;
+    const from = Math.max($from.start(), $from.pos - deleteLen);
+    const to = $from.pos;
+    editor.chain().focus().deleteRange({ from, to }).insertContent(`#${tag} `).run();
+    setTagMenuState((t) => ({ ...t, open: false }));
+  };
 
   const mentionGroups = mentionState.open
     ? buildMentionGroups({
@@ -1203,6 +1364,33 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     } else if (mentionState.open && e.key === "Escape") {
       e.preventDefault();
       setMentionState((m) => ({ ...m, open: false }));
+      return;
+    }
+
+    if (tagMenuState.open && filteredTags.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setTagMenuIndex((i) => (i + 1) % filteredTags.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setTagMenuIndex((i) => (i - 1 + filteredTags.length) % filteredTags.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        applyTagOption((filteredTags[tagMenuIndex] ?? filteredTags[0]).tag);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setTagMenuState((t) => ({ ...t, open: false }));
+        return;
+      }
+    } else if (tagMenuState.open && e.key === "Escape") {
+      e.preventDefault();
+      setTagMenuState((t) => ({ ...t, open: false }));
       return;
     }
 
@@ -1305,11 +1493,27 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     );
   }
 
+  const noteDisplayEmoji = extractDisplayEmoji(note.icon);
+
   return (
     <main
       className="relative flex h-full min-w-0 flex-1 flex-col"
       style={{ background: "var(--bg-editor)" }}
     >
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        className="hidden"
+        aria-label="Attach files"
+        onChange={(e) => {
+          const picked = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (picked.length > 0) {
+            void uploadFilesRef.current(picked);
+          }
+        }}
+      />
       {/* Floating Ctrl+F In-Note Find Bar */}
       {findOpen && (
         <div
@@ -1536,25 +1740,59 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         <div ref={calcOuterRef} className="relative flex min-h-full w-full items-stretch">
           <div className="min-w-0 flex-1 px-10 pt-8 pb-28">
             <div className={`mx-auto w-full ${maxWidthClass}`}>
-              <input
-                value={title}
-                onChange={(e) => handleTitleChange(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === "ArrowDown") {
-                    e.preventDefault();
-                    editor?.commands.focus("start");
-                  }
-                }}
-                placeholder="Untitled"
-                className="mb-3 w-full bg-transparent tracking-[-0.028em] leading-[1.2] outline-none"
-                style={{
-                  color: "var(--text-primary)",
-                  fontWeight: 750,
-                  fontSize: `calc(${fontSizePx}px * 1.75)`,
-                  fontFamily:
-                    settings.fontFamily === "serif" ? "var(--font-serif)" : "var(--font-sans)",
-                }}
-              />
+              <div className="group relative mb-3 flex items-center gap-2">
+                {noteDisplayEmoji ? (
+                  <button
+                    type="button"
+                    onClick={() => onSetNoteIcon && setIconPickerOpen((v) => !v)}
+                    title="Change note icon"
+                    aria-label="Change note icon"
+                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-[26px] leading-none transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    {noteDisplayEmoji}
+                  </button>
+                ) : onSetNoteIcon ? (
+                  <button
+                    type="button"
+                    onClick={() => setIconPickerOpen((v) => !v)}
+                    title="Add note icon"
+                    aria-label="Add note icon"
+                    className="absolute -left-8 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-lg opacity-0 transition-opacity hover:bg-[var(--bg-hover)] group-hover:opacity-60 hover:!opacity-100 focus:opacity-100"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <SmilePlus size={15} strokeWidth={1.75} />
+                  </button>
+                ) : null}
+
+                <input
+                  value={title}
+                  onChange={(e) => handleTitleChange(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === "ArrowDown") {
+                      e.preventDefault();
+                      editor?.commands.focus("start");
+                    }
+                  }}
+                  placeholder="Untitled"
+                  className="min-w-0 flex-1 bg-transparent tracking-[-0.028em] leading-[1.2] outline-none"
+                  style={{
+                    color: "var(--text-primary)",
+                    fontWeight: 750,
+                    fontSize: `calc(${fontSizePx}px * 1.75)`,
+                    fontFamily:
+                      settings.fontFamily === "serif" ? "var(--font-serif)" : "var(--font-sans)",
+                  }}
+                />
+
+                {onSetNoteIcon && (
+                  <EmojiIconPicker
+                    open={iconPickerOpen}
+                    currentIcon={noteDisplayEmoji}
+                    onSelect={(emoji) => void onSetNoteIcon(note.id, emoji)}
+                    onClose={() => setIconPickerOpen(false)}
+                  />
+                )}
+              </div>
 
               {editor && (
                 <BubbleMenu
@@ -1768,24 +2006,33 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                   </button>
                   {backlinksOpen && (
                     <div className="mt-1.5 space-y-1">
-                      {backlinks.map((b) => (
-                        <button
-                          key={b.id}
-                          type="button"
-                          onClick={() => onNavigateInternalLink(`/doc/${b.remoteId ?? b.id}`)}
-                          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                        >
-                          <FileText size={13} className="shrink-0 opacity-55" style={{ color: "var(--text-muted)" }} />
-                          <span className="truncate text-[12.5px] font-medium" style={{ color: "var(--text-primary)" }}>
-                            {b.title || "Untitled"}
-                          </span>
-                          {b.excerpt && (
-                            <span className="flex-1 truncate text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                              {b.excerpt}
+                      {backlinks.map((b) => {
+                        const bEmoji = extractDisplayEmoji(b.icon);
+                        return (
+                          <button
+                            key={b.id}
+                            type="button"
+                            onClick={() => onNavigateInternalLink(`/doc/${b.remoteId ?? b.id}`)}
+                            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                          >
+                            {bEmoji ? (
+                              <span className="shrink-0 text-[13px] leading-none" aria-hidden="true">
+                                {bEmoji}
+                              </span>
+                            ) : (
+                              <FileText size={13} className="shrink-0 opacity-55" style={{ color: "var(--text-muted)" }} />
+                            )}
+                            <span className="truncate text-[12.5px] font-medium" style={{ color: "var(--text-primary)" }}>
+                              {b.title || "Untitled"}
                             </span>
-                          )}
-                        </button>
-                      ))}
+                            {b.excerpt && (
+                              <span className="flex-1 truncate text-[11.5px]" style={{ color: "var(--text-muted)" }}>
+                                {b.excerpt}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
                     </div>
                   )}
                 </section>
@@ -1850,7 +2097,17 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                             ) : item.mentionType === "date" ? (
                               <Calendar size={13} className="shrink-0 opacity-65" style={{ color: "var(--text-muted)" }} />
                             ) : item.mentionType === "collection" ? (
-                              <Folder size={13} className="shrink-0 opacity-65" style={{ color: item.color || "var(--text-muted)" }} />
+                              extractDisplayEmoji(item.icon) ? (
+                                <span className="shrink-0 text-[13px] leading-none">
+                                  {extractDisplayEmoji(item.icon)}
+                                </span>
+                              ) : (
+                                <Folder size={13} className="shrink-0 opacity-65" style={{ color: item.color || "var(--text-muted)" }} />
+                              )
+                            ) : extractDisplayEmoji(item.icon) ? (
+                              <span className="shrink-0 text-[13px] leading-none">
+                                {extractDisplayEmoji(item.icon)}
+                              </span>
                             ) : (
                               <FileText size={13} className="shrink-0 opacity-65" style={{ color: "var(--text-muted)" }} />
                             )}
@@ -1875,6 +2132,67 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                       })}
                     </div>
                   ))}
+                </div>
+              )}
+
+              {/* Cursor-anchored Cross-Workspace #Tag Autocomplete */}
+              {tagMenuState.open && filteredTags.length > 0 && (
+                <div
+                  role="listbox"
+                  aria-label="Tag suggestions"
+                  className="fixed z-40 w-[248px] max-h-[240px] overflow-y-auto rounded-xl p-1.5"
+                  style={{
+                    top: tagMenuState.top,
+                    left: tagMenuState.left,
+                    background: "var(--bg-elevated)",
+                    boxShadow: "var(--shadow-pop)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  {filteredTags.map((t, idx) => {
+                    const active = idx === tagMenuIndex;
+                    const wsCount = t.workspaceIds?.length ?? 0;
+                    const singleWsName =
+                      wsCount === 1 && workspaces.length > 1
+                        ? workspaces.find((w) => w.id === t.workspaceIds?.[0])?.name
+                        : null;
+                    const meta =
+                      wsCount > 1
+                        ? `${wsCount} workspaces`
+                        : singleWsName || `${t.count}`;
+                    return (
+                      <button
+                        key={t.tag}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          applyTagOption(t.tag);
+                        }}
+                        onMouseEnter={() => setTagMenuIndex(idx)}
+                        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left"
+                        style={{
+                          background: active ? "var(--bg-active)" : "transparent",
+                        }}
+                      >
+                        <Hash
+                          size={12.5}
+                          className="shrink-0 opacity-65"
+                          style={{ color: active ? "var(--accent)" : "var(--text-muted)" }}
+                        />
+                        <span
+                          className="flex-1 truncate text-[12.5px] font-medium"
+                          style={{ color: active ? "var(--accent)" : "var(--text-primary)" }}
+                        >
+                          {t.tag}
+                        </span>
+                        <span className="shrink-0 text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                          {meta}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
 

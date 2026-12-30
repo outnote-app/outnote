@@ -172,6 +172,8 @@ export default function App() {
   const [promoteTaskTriggerVersion, setPromoteTaskTriggerVersion] = useState(0);
 
   const [scope, setScope] = useState<ActiveScope>({ kind: "all" });
+  const [tagWorkspaceFilter, setTagWorkspaceFilter] = useState<string | null>(null);
+  const [iconPickerTriggerVersion, setIconPickerTriggerVersion] = useState(0);
   const [filterQuery, setFilterQuery] = useState("");
   const [sortBy, setSortBy] = useState<"updated" | "title" | "created">("updated");
 
@@ -253,6 +255,7 @@ export default function App() {
   const handleSelectScope = useCallback(
     (nextScope: ActiveScope) => {
       setScope(nextScope);
+      setTagWorkspaceFilter(null);
       const curr = settingsRef.current;
       const nextWorkspaceId =
         nextScope.kind === "collection"
@@ -748,6 +751,60 @@ export default function App() {
     setActiveNote(updated);
     await refreshData(scope, filterQuery, sortBy);
   }, [activeNote, refreshData, scope, filterQuery, sortBy]);
+
+  const handleSetNoteIcon = useCallback(
+    async (noteId: string, icon: string | null) => {
+      try {
+        const updated = await api.setNoteIcon(noteId, icon);
+        setActiveNote((curr) => (curr?.id === noteId ? updated : curr));
+        await refreshData(scope, filterQuery, sortBy);
+        showToast(icon ? `Icon set to ${icon}` : "Icon removed");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not update note icon");
+      }
+    },
+    [refreshData, scope, filterQuery, sortBy, showToast],
+  );
+
+  const handleRenameTag = useCallback(
+    async (oldTag: string, newTag: string) => {
+      try {
+        const cleanOld = oldTag.replace(/^#+/, "").toLowerCase();
+        const cleanNew = newTag.replace(/^#+/, "").replace(/^\/+|\/+$/g, "").toLowerCase();
+        const count = await api.renameTag(cleanOld, cleanNew);
+        let nextScope = scope;
+        if (scope.kind === "tag") {
+          if (scope.tag === cleanOld) {
+            nextScope = { kind: "tag", tag: cleanNew };
+          } else if (scope.tag.startsWith(`${cleanOld}/`)) {
+            nextScope = {
+              kind: "tag",
+              tag: `${cleanNew}/${scope.tag.slice(cleanOld.length + 1)}`,
+            };
+          }
+        }
+        if (nextScope !== scope) {
+          handleSelectScope(nextScope);
+        }
+        await refreshData(nextScope, filterQuery, sortBy);
+        if (activeNote) {
+          const refreshed = await api.getNote(activeNote.id).catch(() => null);
+          if (refreshed) {
+            setActiveNote(refreshed);
+            setExternalReloadVersion((v) => v + 1);
+          }
+        }
+        showToast(
+          count > 0
+            ? `Unified #${cleanOld} → #${cleanNew} (${count} note${count === 1 ? "" : "s"})`
+            : `No notes updated for #${cleanOld}`,
+        );
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not rename tag");
+      }
+    },
+    [scope, handleSelectScope, refreshData, filterQuery, sortBy, activeNote, showToast],
+  );
 
   // Load cached Outline directory (users/groups) when switching workspaces or after sync
   useEffect(() => {
@@ -2311,6 +2368,28 @@ export default function App() {
     return allCollections.find((c) => c.id === scope.collectionId)?.name ?? "Collection";
   }, [scope, allCollections]);
 
+  const tagWorkspaceOptions = useMemo(() => {
+    if (scope.kind !== "tag") return [];
+    const counts = new Map<string, number>();
+    for (const n of visibleNotes) {
+      counts.set(n.workspaceId, (counts.get(n.workspaceId) ?? 0) + 1);
+    }
+    return workspaces
+      .filter((w) => (counts.get(w.id) ?? 0) > 0)
+      .map((w) => ({
+        workspaceId: w.id,
+        name: w.name,
+        count: counts.get(w.id) ?? 0,
+      }));
+  }, [scope.kind, visibleNotes, workspaces]);
+
+  const displayedNotes = useMemo(() => {
+    if (scope.kind === "tag" && tagWorkspaceFilter) {
+      return visibleNotes.filter((n) => n.workspaceId === tagWorkspaceFilter);
+    }
+    return visibleNotes;
+  }, [scope.kind, tagWorkspaceFilter, visibleNotes]);
+
   const authExpired = activeWorkspace ? authExpiredWsIds.has(activeWorkspace.id) : false;
 
   const syncDotColor = authExpired
@@ -2477,6 +2556,7 @@ export default function App() {
               onCreateCollection={handleCreateCollection}
               onDropNoteToCollection={handleDropNoteToCollection}
               onDropNoteToTag={handleDropNoteToTag}
+              onRenameTag={handleRenameTag}
               conflictCount={conflictCount}
               draftCount={draftCount}
               pinnedCount={pinnedCount}
@@ -2486,7 +2566,7 @@ export default function App() {
               visible={settings.showNoteList}
               scopeTitle={scopeTitle}
               groupHierarchy={scope.kind === "collection"}
-              notes={visibleNotes}
+              notes={displayedNotes}
               activeNoteId={activeNote?.id ?? null}
               onSelectNote={(id) => void handleSelectNote(id)}
               onCreateNote={() => void handleCreateNote(null)}
@@ -2495,6 +2575,11 @@ export default function App() {
               onFilterQueryChange={setFilterQuery}
               sortBy={sortBy}
               onSortByChange={handleSortByChange}
+              workspaces={workspaces}
+              showWorkspaceOrigin={scope.kind !== "collection"}
+              tagWorkspaceOptions={tagWorkspaceOptions}
+              selectedTagWorkspaceId={tagWorkspaceFilter}
+              onSelectTagWorkspaceId={setTagWorkspaceFilter}
             />
             <EditorPane
               workspace={activeWorkspace}
@@ -2543,6 +2628,10 @@ export default function App() {
               isDailyNote={activeNote?.title.trim() === isoToday()}
               todayTasksCount={todayTaskCount}
               onPullTodayTasksIntoNote={handlePullTodayTasksIntoNote}
+              onSetNoteIcon={handleSetNoteIcon}
+              iconPickerTriggerVersion={iconPickerTriggerVersion}
+              allTags={tags}
+              workspaces={workspaces}
             />
             <TodayDrawer
               open={todayDrawerOpen && hasTaskAccount && !commentsOpen && !historyOpen}
@@ -2598,11 +2687,25 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         workspaces={workspaces}
         collections={allCollections}
+        tags={tags}
         onSelectNote={(id) => {
           setAppMode("notes");
           persistSettings({ ...settingsRef.current, lastAppMode: "notes" });
           void handleSelectNote(id);
         }}
+        onSelectTag={(tag) => {
+          setAppMode("notes");
+          persistSettings({ ...settingsRef.current, lastAppMode: "notes" });
+          handleSelectScope({ kind: "tag", tag });
+        }}
+        onSetNoteIcon={
+          activeNote
+            ? () => {
+                setAppMode("notes");
+                setIconPickerTriggerVersion((v) => v + 1);
+              }
+            : undefined
+        }
         onCreateNote={() => {
           setAppMode("notes");
           void handleCreateNote(null);

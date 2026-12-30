@@ -132,6 +132,7 @@ impl LocalFolderProvider {
             collection_remote_id: Some(collection_id.to_string()),
             parent_remote_id: None,
             title,
+            icon: None,
             content_md,
             is_draft: false,
             // Use mtime epoch seconds as a monotonic-ish revision marker for local files.
@@ -158,8 +159,16 @@ impl LocalFolderProvider {
         candidate
     }
 
-    pub fn read_asset(&self, rel_path: &str) -> Result<(Vec<u8>, String)> {
+    pub fn resolve_asset_path(&self, rel_path: &str) -> Result<PathBuf> {
         let full = self.resolve_relative_md(rel_path)?;
+        if !full.exists() {
+            return Err(OutNoteError::NotFound(rel_path.to_string()));
+        }
+        Ok(full)
+    }
+
+    pub fn read_asset(&self, rel_path: &str) -> Result<(Vec<u8>, String)> {
+        let full = self.resolve_asset_path(rel_path)?;
         let bytes = std::fs::read(&full)?;
         let ext = full
             .extension()
@@ -173,6 +182,19 @@ impl LocalFolderProvider {
             "webp" => "image/webp",
             "svg" => "image/svg+xml",
             "pdf" => "application/pdf",
+            "txt" => "text/plain",
+            "md" => "text/markdown",
+            "csv" => "text/csv",
+            "json" => "application/json",
+            "zip" => "application/zip",
+            "doc" => "application/msword",
+            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "xls" => "application/vnd.ms-excel",
+            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "ppt" => "application/vnd.ms-powerpoint",
+            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+            "mp3" => "audio/mpeg",
+            "mp4" => "video/mp4",
             _ => "application/octet-stream",
         };
         Ok((bytes, ct.to_string()))
@@ -388,6 +410,12 @@ impl WorkspaceProvider for LocalFolderProvider {
                 "image/jpeg" => "jpg".into(),
                 "image/gif" => "gif".into(),
                 "image/webp" => "webp".into(),
+                "image/svg+xml" => "svg".into(),
+                "application/pdf" => "pdf".into(),
+                "text/plain" => "txt".into(),
+                "text/csv" => "csv".into(),
+                "application/json" => "json".into(),
+                "application/zip" => "zip".into(),
                 _ => "bin".into(),
             });
 

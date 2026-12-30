@@ -35,6 +35,7 @@ import type {
   WorkspaceGroup,
   WorkspaceUser,
 } from "./types";
+import { normalizeTagNameClient, renameTagInMarkdownClient } from "./tagAutocomplete";
 
 export const isTauri =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -190,6 +191,7 @@ export function buildExcerpt(md: string, title: string, maxLen = 135): string {
     .replace(/^:::\s*$/gm, " ")
     .replace(/@\[([^\]]+)\]\(mention:\/\/[^)]+\)/g, "@$1")
     .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+    .replace(/\[([^\]]+?)\s+\d{1,12}\]\(((?:\/api\/attachments\.redirect|_assets\/)[^)]*)\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/\[\[([^\]]+)\]\]/g, "$1")
     .replace(/^[ \t]*[-*+]\s+/gm, " ")
@@ -204,6 +206,7 @@ export interface TagTreeNode {
   name: string;
   fullTag: string;
   count: number;
+  workspaceIds: string[];
   children: TagTreeNode[];
 }
 
@@ -216,7 +219,13 @@ export function buildTagTree(tags: TagCount[]): TagTreeNode[] {
     if (existing) return existing;
     const parts = fullPath.split("/");
     const name = parts[parts.length - 1];
-    const node: TagTreeNode = { name, fullTag: fullPath, count: 0, children: [] };
+    const node: TagTreeNode = {
+      name,
+      fullTag: fullPath,
+      count: 0,
+      workspaceIds: [],
+      children: [],
+    };
     byPath.set(fullPath, node);
     if (parts.length === 1) {
       roots.push(node);
@@ -227,13 +236,24 @@ export function buildTagTree(tags: TagCount[]): TagTreeNode[] {
     return node;
   };
 
+  const mergeWsIds = (target: TagTreeNode, wsIds?: string[]) => {
+    if (!wsIds) return;
+    for (const wsId of wsIds) {
+      if (!target.workspaceIds.includes(wsId)) {
+        target.workspaceIds.push(wsId);
+      }
+    }
+  };
+
   for (const item of tags) {
     const node = ensureNode(item.tag);
     node.count += item.count;
+    mergeWsIds(node, item.workspaceIds);
     const parts = item.tag.split("/");
     for (let i = 1; i < parts.length; i++) {
       const parent = ensureNode(parts.slice(0, i).join("/"));
       parent.count += item.count;
+      mergeWsIds(parent, item.workspaceIds);
     }
   }
 
@@ -519,6 +539,7 @@ pub fn philosophy() -> &'static str {
       remoteId: "remote-runbook-1",
       remoteUrlId: "rb-1",
       title: "Deployment Runbook",
+      icon: "🚀",
       contentMd: `Standard rollout steps for production services.
 
 :::info
@@ -528,6 +549,8 @@ All releases are built cleanly via CI before publishing. Verify checksums prior 
 - [x] Verify CI is green on \`main\`
 - [ ] Run migration dry-run check [✓ Ops](todoist://task/td-runbook-1)
 - [ ] Monitor p95 latency for 15 minutes
+
+[Release-Checklist.pdf 148200](/api/attachments.redirect?id=demo-release-pdf)
 
 Tagged #ops/releases #eng/docs.`,
       pinned: true,
@@ -583,12 +606,13 @@ Tagged #ops/releases #eng/docs.`,
       remoteId: "remote-hb-1",
       remoteUrlId: "hb-1",
       title: "Start Here",
+      icon: "🧭",
       contentMd: `Welcome to the team handbook. Start with our working norms and keep runbooks concise.
 
 - See [[Deployment Runbook]] for release procedures.
 - Prefer short, scannable pages with clear headings.
 
-#handbook/onboarding`,
+#handbook/onboarding #design/writing`,
       pinned: false,
       isDraft: false,
       remoteRevision: 2,
@@ -1233,6 +1257,7 @@ function toSummary(n: Note): NoteSummary {
     remoteId: n.remoteId,
     remoteUrlId: n.remoteUrlId,
     title: n.title,
+    icon: n.icon ?? null,
     excerpt: n.excerpt,
     pinned: n.pinned,
     isDraft: n.isDraft,
@@ -1537,6 +1562,7 @@ export const api = {
       remoteId: null,
       remoteUrlId: null,
       title,
+      icon: null,
       contentMd,
       excerpt: buildExcerpt(contentMd, title),
       pinned: false,
@@ -1579,6 +1605,15 @@ export const api = {
     if (!n) throw new Error(`Note not found: ${noteId}`);
     n.collectionId = collectionId;
     n.parentNoteId = parentNoteId;
+    return { ...n };
+  },
+
+  async setNoteIcon(noteId: string, icon: string | null): Promise<Note> {
+    const cleaned = icon?.trim() || null;
+    if (isTauri) return tauriInvoke("set_note_icon", { noteId, icon: cleaned });
+    const n = demo.notes.find((x) => x.id === noteId);
+    if (!n) throw new Error(`Note not found: ${noteId}`);
+    n.icon = cleaned;
     return { ...n };
   },
 
@@ -1684,6 +1719,7 @@ export const api = {
           workspaceId: n.workspaceId,
           collectionId: n.collectionId,
           title: n.title,
+          icon: n.icon ?? null,
           snippet,
           updatedAt: n.updatedAt,
           rank: idx,
@@ -1693,16 +1729,50 @@ export const api = {
 
   async listTags(workspaceId: string | null): Promise<TagCount[]> {
     if (isTauri) return tauriInvoke("list_tags", { workspaceId });
-    const counts = new Map<string, number>();
+    const grouped = new Map<string, { count: number; workspaceIds: string[] }>();
     for (const n of demo.notes) {
       if (workspaceId && n.workspaceId !== workspaceId) continue;
       for (const t of n.tags) {
-        counts.set(t, (counts.get(t) || 0) + 1);
+        let entry = grouped.get(t);
+        if (!entry) {
+          entry = { count: 0, workspaceIds: [] };
+          grouped.set(t, entry);
+        }
+        entry.count += 1;
+        if (!entry.workspaceIds.includes(n.workspaceId)) {
+          entry.workspaceIds.push(n.workspaceId);
+        }
       }
     }
-    return Array.from(counts.entries())
-      .map(([tag, count]) => ({ tag, count }))
+    return Array.from(grouped.entries())
+      .map(([tag, info]) => ({
+        tag,
+        count: info.count,
+        workspaceIds: info.workspaceIds.sort(),
+      }))
       .sort((a, b) => a.tag.localeCompare(b.tag));
+  },
+
+  async renameTag(oldTag: string, newTag: string): Promise<number> {
+    const oldNorm = normalizeTagNameClient(oldTag);
+    const newNorm = normalizeTagNameClient(newTag);
+    if (!oldNorm || !newNorm) throw new Error("Please enter a valid tag name");
+    if (oldNorm === newNorm) return 0;
+    if (isTauri) return tauriInvoke("rename_tag", { oldTag: oldNorm, newTag: newNorm });
+    let updatedCount = 0;
+    const now = new Date().toISOString();
+    for (const n of demo.notes) {
+      const nextMd = renameTagInMarkdownClient(n.contentMd, oldNorm, newNorm);
+      if (nextMd !== n.contentMd) {
+        n.contentMd = nextMd;
+        n.tags = extractTagsClient(nextMd);
+        n.excerpt = buildExcerpt(nextMd, n.title);
+        n.localDirty = true;
+        n.updatedAt = now;
+        updatedCount += 1;
+      }
+    }
+    return updatedCount;
   },
 
   async getConflict(noteId: string): Promise<ConflictInfo> {
@@ -1783,6 +1853,22 @@ export const api = {
     return `data:${contentType};base64,${base64Data}`;
   },
 
+  async uploadAttachment(
+    workspaceId: string,
+    noteId: string | null,
+    filename: string,
+    contentType: string,
+    base64Data: string,
+  ): Promise<string> {
+    return api.uploadImage(
+      workspaceId,
+      noteId,
+      filename,
+      contentType || "application/octet-stream",
+      base64Data,
+    );
+  },
+
   async getAttachmentDataUrl(
     workspaceId: string,
     attachmentUrl: string,
@@ -1790,7 +1876,43 @@ export const api = {
     if (isTauri) {
       return tauriInvoke("get_attachment_data_url", { workspaceId, attachmentUrl });
     }
+    if (attachmentUrl.includes("demo-release-pdf")) {
+      const samplePdf =
+        "%PDF-1.4\n1 0 obj<< /Type /Catalog /Pages 2 0 R >>endobj\n2 0 obj<< /Type /Pages /Kids [3 0 R] /Count 1 >>endobj\n3 0 obj<< /Type /Page /Parent 2 0 R /MediaBox [0 0 360 160] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>endobj\n4 0 obj<< /Length 55 >>stream\nBT /F1 14 Tf 28 84 Td (OutNote Release Checklist) Tj ET\nendstream endobj\n5 0 obj<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>endobj\ntrailer<< /Root 1 0 R >>\n%%EOF";
+      if (typeof btoa === "function") {
+        return `data:application/pdf;base64,${btoa(samplePdf)}`;
+      }
+      return `data:application/pdf;charset=utf-8,${encodeURIComponent(samplePdf)}`;
+    }
     return attachmentUrl;
+  },
+
+  async openAttachment(
+    workspaceId: string,
+    attachmentUrl: string,
+    filename: string,
+  ): Promise<string> {
+    if (isTauri) {
+      return tauriInvoke("open_attachment", {
+        workspaceId,
+        attachmentUrl,
+        filename,
+      });
+    }
+    const resolved = await api.getAttachmentDataUrl(workspaceId, attachmentUrl);
+    if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
+      await openExternalUrl(resolved);
+      return resolved;
+    }
+    if (typeof document !== "undefined") {
+      const a = document.createElement("a");
+      a.href = resolved;
+      a.download = filename || "attachment";
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.click();
+    }
+    return resolved;
   },
 
   async getSettings(): Promise<AppSettings> {
