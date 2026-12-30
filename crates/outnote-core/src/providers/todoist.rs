@@ -217,7 +217,7 @@ impl TodoistProvider {
         }
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent("OutNote/1.7.0")
+            .user_agent("OutNote/1.7.1")
             .build()?;
         Ok(Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
@@ -282,22 +282,26 @@ impl TodoistProvider {
     ) -> Vec<RemoteTaskFolder> {
         let mut folders = Vec::new();
         let mut cursor: Option<String> = None;
-        for _ in 0..10 {
+        for page in 0..10 {
+            let ws_enc: String =
+                url::form_urlencoded::byte_serialize(workspace_id.as_bytes()).collect();
             let path = match cursor.as_deref() {
                 Some(c) => format!(
-                    "/folders?workspace_id={}&limit=200&cursor={}",
-                    url::form_urlencoded::byte_serialize(workspace_id.as_bytes())
-                        .collect::<String>(),
+                    "/folders?workspace_id={ws_enc}&limit=200&cursor={}",
                     url::form_urlencoded::byte_serialize(c.as_bytes()).collect::<String>()
                 ),
-                None => format!(
-                    "/folders?workspace_id={}&limit=200",
-                    url::form_urlencoded::byte_serialize(workspace_id.as_bytes())
-                        .collect::<String>()
-                ),
+                None => format!("/folders?workspace_id={ws_enc}&limit=200"),
             };
-            let Ok(val) = self.send_json(reqwest::Method::GET, &path, None).await else {
-                break;
+            let val = match self.send_json(reqwest::Method::GET, &path, None).await {
+                Ok(v) => v,
+                Err(_) if page == 0 && cursor.is_none() => {
+                    let fallback = format!("/folders?workspace_id={ws_enc}");
+                    match self.send_json(reqwest::Method::GET, &fallback, None).await {
+                        Ok(v) => v,
+                        Err(_) => break,
+                    }
+                }
+                Err(_) => break,
             };
             for f in extract_array_for_key(&val, "folders") {
                 if val_as_bool(f.get("is_deleted")) {
@@ -367,48 +371,56 @@ impl TaskProvider for TodoistProvider {
     }
 
     async fn full_sync(&self) -> Result<TaskSyncSnapshot> {
-        let sync_res = self
-            .send_json(
-                reqwest::Method::POST,
-                "/sync",
-                Some(json!({
-                    "sync_token": "*",
-                    "resource_types": [
-                        "user",
-                        "workspaces",
-                        "folders",
-                        "projects",
-                        "sections",
-                        "items",
-                        "notes",
-                        "collaborators",
-                        "filters"
-                    ]
-                })),
-            )
-            .await;
-        let val = match sync_res {
-            Ok(v) => v,
-            Err(OutNoteError::AuthExpired(msg)) => return Err(OutNoteError::AuthExpired(msg)),
-            Err(_) => {
-                self.send_json(
+        // Use ["all"] first: Todoist API v1 accepts "all" (and "workspaces"/"workspace_filters")
+        // whereas passing "folders" as a named resource type returns HTTP 400.
+        let attempts: Vec<Vec<&str>> = vec![
+            vec!["all"],
+            vec![
+                "user",
+                "workspaces",
+                "workspace_filters",
+                "projects",
+                "sections",
+                "items",
+                "notes",
+                "collaborators",
+                "filters",
+            ],
+            vec![
+                "user",
+                "projects",
+                "sections",
+                "items",
+                "notes",
+                "collaborators",
+                "filters",
+            ],
+        ];
+        let mut last_err = None;
+        let mut sync_val = None;
+        for types in attempts {
+            match self
+                .send_json(
                     reqwest::Method::POST,
                     "/sync",
                     Some(json!({
                         "sync_token": "*",
-                        "resource_types": [
-                            "user",
-                            "projects",
-                            "sections",
-                            "items",
-                            "notes",
-                            "collaborators",
-                            "filters"
-                        ]
+                        "resource_types": types,
                     })),
                 )
-                .await?
+                .await
+            {
+                Ok(v) => {
+                    sync_val = Some(v);
+                    break;
+                }
+                Err(OutNoteError::AuthExpired(msg)) => return Err(OutNoteError::AuthExpired(msg)),
+                Err(e) => last_err = Some(e),
             }
+        }
+        let val = match sync_val {
+            Some(v) => v,
+            None => return Err(last_err.unwrap()),
         };
 
         let user = val.get("user").and_then(|u| {
@@ -508,6 +520,12 @@ impl TaskProvider for TodoistProvider {
             }
         }
         for f in &mut folders {
+            if f.workspace_id.is_none() {
+                f.workspace_id = projects
+                    .iter()
+                    .find(|p| p.folder_id.as_deref() == Some(f.remote_id.as_str()))
+                    .and_then(|p| p.workspace_id.clone());
+            }
             if f.workspace_name.is_none() {
                 f.workspace_name = f
                     .workspace_id
@@ -535,16 +553,22 @@ impl TaskProvider for TodoistProvider {
             .map(|arr| arr.iter().filter_map(parse_collaborator).collect())
             .unwrap_or_default();
 
-        let filters = val
-            .get("filters")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter(|f| !val_as_bool(f.get("is_deleted")))
-                    .filter_map(parse_filter)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let mut filters: Vec<RemoteTaskFilter> = Vec::new();
+        let mut seen_filters: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for key in ["filters", "workspace_filters"] {
+            if let Some(arr) = val.get(key).and_then(|v| v.as_array()) {
+                for f in arr {
+                    if val_as_bool(f.get("is_deleted")) {
+                        continue;
+                    }
+                    if let Some(parsed) = parse_filter(f) {
+                        if seen_filters.insert(parsed.remote_id.clone()) {
+                            filters.push(parsed);
+                        }
+                    }
+                }
+            }
+        }
 
         let comments: Vec<RemoteTaskComment> = val
             .get("notes")
@@ -1236,20 +1260,31 @@ mod tests {
         tokio::spawn(async move {
             for _ in 0..2 {
                 let (mut s, _) = listener.accept().await.unwrap();
-                let (method, path, _) = read_req(&mut s).await;
+                let (method, path, body) = read_req(&mut s).await;
                 let resp = match (method.as_str(), path.as_str()) {
-                    ("POST", "/sync") => json!({
-                        "sync_token": "tok-num",
-                        "user": { "id": 42, "full_name": "Alex Rivera" },
-                        "workspaces": [{ "id": 77, "name": "Operations Hub" }],
-                        "folders": [{ "id": 88, "workspace_id": 77, "name": "Logistics", "default_order": 1 }],
-                        "projects": [{ "id": 99, "workspace_id": 77, "folder_id": 88, "name": "Shipping", "shared": 1, "is_favorite": 1 }],
-                        "sections": [],
-                        "collaborators": [],
-                        "filters": [{ "id": 55, "name": "Urgent", "query": "p1", "is_favorite": 1 }],
-                        "items": [],
-                        "notes": []
-                    }),
+                    ("POST", "/sync") => {
+                        let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                        assert_eq!(parsed["resource_types"], json!(["all"]));
+                        json!({
+                            "sync_token": "tok-num",
+                            "user": { "id": 42, "full_name": "Alex Rivera" },
+                            "workspaces": [{ "id": 77, "name": "Operations Hub" }],
+                            "folders": [
+                                { "id": 88, "workspace_id": 77, "name": "Logistics", "default_order": 1 },
+                                { "id": 89, "name": "Inferred Folder", "default_order": 2 }
+                            ],
+                            "projects": [
+                                { "id": 99, "workspace_id": 77, "folder_id": 88, "name": "Shipping", "shared": 1, "is_favorite": 1 },
+                                { "id": 100, "workspace_id": 77, "folder_id": 89, "name": "Inventory", "shared": 1 }
+                            ],
+                            "sections": [],
+                            "collaborators": [],
+                            "filters": [{ "id": 55, "name": "Urgent", "query": "p1", "is_favorite": 1 }],
+                            "workspace_filters": [{ "id": 56, "name": "Team Queue", "query": "assigned to: others", "is_favorite": true }],
+                            "items": [],
+                            "notes": []
+                        })
+                    }
                     ("GET", "/workspaces") => json!({ "results": [] }),
                     _ => json!({}),
                 };
@@ -1261,13 +1296,21 @@ mod tests {
         let snap = p.full_sync().await.unwrap();
         assert_eq!(snap.workspaces[0].remote_id, "77");
         assert_eq!(snap.workspaces[0].name, "Operations Hub");
+        assert_eq!(snap.folders.len(), 2);
         assert_eq!(snap.folders[0].remote_id, "88");
         assert_eq!(
             snap.folders[0].workspace_name.as_deref(),
             Some("Operations Hub")
         );
+        assert_eq!(snap.folders[1].workspace_id.as_deref(), Some("77"));
+        assert_eq!(
+            snap.folders[1].workspace_name.as_deref(),
+            Some("Operations Hub")
+        );
         assert!(snap.projects[0].is_shared);
         assert!(snap.projects[0].is_favorite);
+        assert_eq!(snap.filters.len(), 2);
         assert!(snap.filters[0].is_favorite);
+        assert_eq!(snap.filters[1].name, "Team Queue");
     }
 }

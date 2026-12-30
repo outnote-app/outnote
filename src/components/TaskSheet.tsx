@@ -29,6 +29,7 @@ import type {
   TaskComment,
   TaskDensityId,
   TaskFilter,
+  TaskFolder,
   TaskItem,
   TaskProject,
   TaskScope,
@@ -40,6 +41,7 @@ interface TaskSheetProps {
   settings: AppSettings;
   scope: TaskScope;
   account: TaskAccount | null;
+  folders?: TaskFolder[];
   projects: TaskProject[];
   sections: TaskSection[];
   collaborators: TaskCollaborator[];
@@ -107,6 +109,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   settings,
   scope,
   account,
+  folders = [],
   projects,
   sections,
   collaborators,
@@ -209,6 +212,14 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
 
   const activeProject =
     scope.kind === "project" ? projectById.get(scope.projectId) ?? null : null;
+  const activeFolder = useMemo(() => {
+    if (!activeProject?.folderId) return null;
+    return (
+      folders.find(
+        (f) => f.remoteId === activeProject.folderId || f.id === activeProject.folderId,
+      ) ?? null
+    );
+  }, [activeProject?.folderId, folders]);
   const activeFilter =
     scope.kind === "filter" ? filters.find((f) => f.id === scope.filterId) ?? null : null;
 
@@ -219,11 +230,25 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
     if (scope.kind === "assigned") return { title: "Assigned to me", sub: "Tasks across shared team projects" };
     if (scope.kind === "from_notes") return { title: "From Notes", sub: "Open checklists pulled from your Outline & local Markdown notes" };
     if (scope.kind === "filter") return { title: activeFilter?.name ?? "Filter", sub: activeFilter?.query ?? "" };
+    let sub = "Personal project";
+    if (activeProject?.workspaceId) {
+      const wsName = activeProject.workspaceName?.trim();
+      const wsLabel = wsName || "Team";
+      if (activeFolder) {
+        sub = `${wsLabel} / ${activeFolder.name}`;
+      } else if (wsName) {
+        sub = wsName;
+      } else {
+        sub = "Team project";
+      }
+    } else if (activeProject?.isShared) {
+      sub = "Shared project";
+    }
     return {
       title: activeProject?.name ?? "Project",
-      sub: activeProject?.workspaceName ? activeProject.workspaceName : "Personal project",
+      sub,
     };
-  }, [scope, activeProject, activeFilter]);
+  }, [scope, activeProject, activeFolder, activeFilter]);
 
   const rootTasks = useMemo(() => tasks.filter((t) => !t.parentTaskId), [tasks]);
   const myUid = account?.remoteUserId ?? null;

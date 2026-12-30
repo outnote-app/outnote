@@ -2512,6 +2512,7 @@ export default function App() {
               settings={settings}
               scope={taskScope}
               account={activeTaskAccount}
+              folders={tasksData.folders}
               projects={tasksData.projects}
               sections={tasksData.sections}
               collaborators={tasksData.collaborators}

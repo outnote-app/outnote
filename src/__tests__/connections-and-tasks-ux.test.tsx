@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "../App";
+import { TaskSheet } from "../components/TaskSheet";
 import { TasksSidebar } from "../components/TasksSidebar";
 import { api, resetDemoStateForTests } from "../lib/api";
 
@@ -172,5 +173,102 @@ describe("OutNote v1.6.0 Connections redesign, Today personal filter, Tasks dens
     expect(within(sidebar.container).getByText("Operations")).toBeTruthy();
     expect(within(sidebar.container).getByText("Auction Ops")).toBeTruthy();
     expect(within(sidebar.container).getByText("Year End")).toBeTruthy();
+  });
+
+  it("shows workspace / folder subtitle on team projects and never labels them Personal project", async () => {
+    const app = render(<App />);
+    fireEvent.click(await app.findByLabelText("Toggle Tasks"));
+    const sidebar = await app.findByLabelText("Tasks Sidebar");
+    fireEvent.click(within(sidebar).getByRole("button", { name: /Auction Ops/ }));
+    expect(await app.findByText("Company / Operations")).toBeTruthy();
+    expect(app.queryByText("Personal project")).toBeNull();
+  });
+
+  it("falls back to Team project / Team / Folder when a team project has no workspaceName", async () => {
+    const settings = await api.getSettings();
+    const baseProps = {
+      settings,
+      scope: { kind: "project" as const, projectId: "p-no-ws-name" },
+      account: null,
+      sections: [],
+      collaborators: [],
+      filters: [],
+      tasks: [],
+      noteTasks: [],
+      activeOutlineUserId: null,
+      focusedTaskId: null,
+      onClearFocusedTask: vi.fn(),
+      onToggleComplete: vi.fn(async () => {}),
+      onUpdateTask: vi.fn(async () => {}),
+      onDeleteTask: vi.fn(async () => {}),
+      onQuickAdd: vi.fn(async () => {}),
+      onRescheduleOverdue: vi.fn(async () => {}),
+      onLoadComments: vi.fn(async () => []),
+      onCreateComment: vi.fn(async () => null),
+      onOpenLinkedNote: vi.fn(),
+      onToggleNoteTask: vi.fn(async () => {}),
+      onPromoteNoteTask: vi.fn(async () => {}),
+    };
+
+    const view1 = render(
+      <TaskSheet
+        {...baseProps}
+        folders={[]}
+        projects={[
+          {
+            id: "p-no-ws-name",
+            accountId: "ta-1",
+            remoteId: "rp-1",
+            folderId: null,
+            workspaceId: "ws-1",
+            workspaceName: null,
+            name: "Auction Operations",
+            color: null,
+            isInbox: false,
+            isFavorite: false,
+            isShared: true,
+            sortOrder: 0,
+          },
+        ]}
+      />,
+    );
+    expect(within(view1.container).getByText("Team project")).toBeTruthy();
+    expect(within(view1.container).queryByText("Personal project")).toBeNull();
+    view1.unmount();
+
+    const view2 = render(
+      <TaskSheet
+        {...baseProps}
+        folders={[
+          {
+            id: "tf-1",
+            accountId: "ta-1",
+            remoteId: "f-ops",
+            workspaceId: "ws-1",
+            workspaceName: null,
+            name: "Operations",
+            sortOrder: 0,
+          },
+        ]}
+        projects={[
+          {
+            id: "p-no-ws-name",
+            accountId: "ta-1",
+            remoteId: "rp-1",
+            folderId: "f-ops",
+            workspaceId: "ws-1",
+            workspaceName: null,
+            name: "Auction Operations",
+            color: null,
+            isInbox: false,
+            isFavorite: false,
+            isShared: true,
+            sortOrder: 0,
+          },
+        ]}
+      />,
+    );
+    expect(within(view2.container).getByText("Team / Operations")).toBeTruthy();
+    expect(within(view2.container).queryByText("Personal project")).toBeNull();
   });
 });

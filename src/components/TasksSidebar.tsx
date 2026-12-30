@@ -101,15 +101,20 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
       map.set(p.workspaceId, g);
     }
     for (const f of folders) {
-      if (!f.workspaceId) continue;
-      const g = map.get(f.workspaceId) ?? {
-        id: f.workspaceId,
+      const inferredWsId =
+        f.workspaceId ||
+        projects.find((p) => p.folderId === f.remoteId || p.folderId === f.id)
+          ?.workspaceId ||
+        null;
+      if (!inferredWsId) continue;
+      const g = map.get(inferredWsId) ?? {
+        id: inferredWsId,
         name: f.workspaceName || "Team",
         projects: [],
         folders: [],
       };
       g.folders.push(f);
-      map.set(f.workspaceId, g);
+      map.set(inferredWsId, g);
     }
     return Array.from(map.values());
   }, [projects, folders]);
