@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from "react";
 import { Search, Trash2, X } from "lucide-react";
 import { extractDisplayEmoji, filterEmojiIconGroups } from "../lib/emojiIcons";
 import { useOutsideDismiss } from "../lib/useOutsideDismiss";
+import { useAnchoredPopover } from "../lib/useAnchoredPopover";
 
 interface EmojiIconPickerProps {
   open: boolean;
+  anchorRef?: React.RefObject<HTMLElement | null>;
   currentIcon: string | null;
   onSelect: (emoji: string | null) => void;
   onClose: () => void;
@@ -12,6 +14,7 @@ interface EmojiIconPickerProps {
 
 export const EmojiIconPicker: React.FC<EmojiIconPickerProps> = ({
   open,
+  anchorRef,
   currentIcon,
   onSelect,
   onClose,
@@ -19,9 +22,22 @@ export const EmojiIconPicker: React.FC<EmojiIconPickerProps> = ({
   const [query, setQuery] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
+  const fallbackAnchorRef = useRef<HTMLElement | null>(null);
+  if (!anchorRef && popoverRef.current?.parentElement) {
+    fallbackAnchorRef.current = popoverRef.current.parentElement;
+  }
 
   useOutsideDismiss(popoverRef, open, onClose, {
     ignoreSelector: "[data-emoji-picker-trigger]",
+  });
+  const pos = useAnchoredPopover({
+    open,
+    anchorRef: anchorRef ?? fallbackAnchorRef,
+    popoverRef,
+    align: "start",
+    gap: 6,
+    preferredWidth: 286,
+    preferredHeight: 310,
   });
 
   useEffect(() => {
@@ -43,8 +59,11 @@ export const EmojiIconPicker: React.FC<EmojiIconPickerProps> = ({
       ref={popoverRef}
       role="dialog"
       aria-label="Note icon"
-      className="absolute left-0 top-full z-40 mt-1.5 w-[286px] overflow-hidden rounded-xl p-2"
+      className="fixed z-[80] w-[286px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-xl p-2"
       style={{
+        left: pos.left,
+        top: pos.top,
+        maxHeight: pos.maxHeight,
         background: "var(--bg-elevated)",
         boxShadow: "var(--shadow-menu)",
         border: "1px solid var(--border-strong)",

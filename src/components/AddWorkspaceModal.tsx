@@ -26,6 +26,7 @@ import {
   type ConnectorCategory,
   type ConnectorId,
 } from "../lib/connectors";
+import { computeAnchoredPosition } from "../lib/useAnchoredPopover";
 import type { TaskAccount, Workspace } from "../lib/types";
 
 export interface AddWorkspaceModalProps {
@@ -78,7 +79,32 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openRowMenu, setOpenRowMenu] = useState<string | null>(null);
+  const [rowMenuPos, setRowMenuPos] = useState<{ left: number; top: number; maxHeight: number }>({
+    left: 8,
+    top: 8,
+    maxHeight: 200,
+  });
   const [confirmDisconnectId, setConfirmDisconnectId] = useState<string | null>(null);
+
+  const toggleRowMenu = (menuKey: string, btnEl: HTMLButtonElement) => {
+    setConfirmDisconnectId(null);
+    if (openRowMenu === menuKey) {
+      setOpenRowMenu(null);
+      return;
+    }
+    const rect = btnEl.getBoundingClientRect();
+    setRowMenuPos(
+      computeAnchoredPosition(rect, {
+        align: "end",
+        gap: 6,
+        preferredWidth: 184,
+        preferredHeight: 84,
+        viewportWidth: window.innerWidth || 1280,
+        viewportHeight: window.innerHeight || 820,
+      }),
+    );
+    setOpenRowMenu(menuKey);
+  };
 
   const nameRef = useRef(name);
   nameRef.current = name;
@@ -472,10 +498,7 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
                           <div className="relative" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
-                              onClick={() => {
-                                setConfirmDisconnectId(null);
-                                setOpenRowMenu(menuOpen ? null : menuKey);
-                              }}
+                              onClick={(e) => toggleRowMenu(menuKey, e.currentTarget)}
                               className="icon-btn"
                               aria-label={`More actions for ${ws.name}`}
                               title="More actions"
@@ -484,11 +507,14 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
                             </button>
                             {menuOpen && (
                               <div
-                                className="absolute right-0 top-[30px] z-20 w-[184px] rounded-xl p-1"
+                                className="fixed z-[80] w-[184px] overflow-y-auto rounded-xl p-1"
                                 style={{
+                                  left: rowMenuPos.left,
+                                  top: rowMenuPos.top,
+                                  maxHeight: rowMenuPos.maxHeight,
                                   background: "var(--bg-elevated)",
-                                  boxShadow: "var(--shadow-pop)",
-                                  border: "1px solid var(--border-subtle)",
+                                  boxShadow: "var(--shadow-menu)",
+                                  border: "1px solid var(--border-strong)",
                                 }}
                               >
                                 {isSso && (
@@ -606,10 +632,7 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
                           <div className="relative" onClick={(e) => e.stopPropagation()}>
                             <button
                               type="button"
-                              onClick={() => {
-                                setConfirmDisconnectId(null);
-                                setOpenRowMenu(menuOpen ? null : menuKey);
-                              }}
+                              onClick={(e) => toggleRowMenu(menuKey, e.currentTarget)}
                               className="icon-btn"
                               aria-label={`More actions for ${acc.name}`}
                               title="More actions"
@@ -618,11 +641,14 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
                             </button>
                             {menuOpen && (
                               <div
-                                className="absolute right-0 top-[30px] z-20 w-[184px] rounded-xl p-1"
+                                className="fixed z-[80] w-[184px] overflow-y-auto rounded-xl p-1"
                                 style={{
+                                  left: rowMenuPos.left,
+                                  top: rowMenuPos.top,
+                                  maxHeight: rowMenuPos.maxHeight,
                                   background: "var(--bg-elevated)",
-                                  boxShadow: "var(--shadow-pop)",
-                                  border: "1px solid var(--border-subtle)",
+                                  boxShadow: "var(--shadow-menu)",
+                                  border: "1px solid var(--border-strong)",
                                 }}
                               >
                                 <button

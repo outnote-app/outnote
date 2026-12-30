@@ -3,6 +3,7 @@ import { ArrowUpDown, CalendarDays, Check, ChevronDown, ChevronRight, Pin, Searc
 import { buildNoteTree } from "../lib/api";
 import { extractDisplayEmoji } from "../lib/emojiIcons";
 import { useOutsideDismiss } from "../lib/useOutsideDismiss";
+import { useAnchoredPopover } from "../lib/useAnchoredPopover";
 import type { NoteSummary, Workspace } from "../lib/types";
 
 export interface TagWorkspaceOption {
@@ -70,8 +71,19 @@ export const NoteList: React.FC<NoteListProps> = ({
   const [sortOpen, setSortOpen] = useState(false);
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
   const sortRef = useRef<HTMLDivElement | null>(null);
+  const sortBtnRef = useRef<HTMLButtonElement | null>(null);
+  const sortPopRef = useRef<HTMLDivElement | null>(null);
 
   useOutsideDismiss(sortRef, sortOpen, () => setSortOpen(false));
+  const sortPopPos = useAnchoredPopover({
+    open: sortOpen,
+    anchorRef: sortBtnRef,
+    popoverRef: sortPopRef,
+    align: "end",
+    gap: 6,
+    preferredWidth: 144,
+    preferredHeight: 112,
+  });
 
   const wsNameById = useMemo(
     () => new Map(workspaces.map((w) => [w.id, w.name])),
@@ -287,6 +299,7 @@ export const NoteList: React.FC<NoteListProps> = ({
             </button>
             <div ref={sortRef} className="relative">
               <button
+                ref={sortBtnRef}
                 className="icon-btn"
                 style={{ width: 24, height: 24 }}
                 data-active={sortOpen}
@@ -298,8 +311,12 @@ export const NoteList: React.FC<NoteListProps> = ({
               </button>
               {sortOpen && (
                 <div
-                  className="absolute right-0 top-[28px] z-30 w-[136px] rounded-xl p-1"
+                  ref={sortPopRef}
+                  className="fixed z-[80] w-[144px] overflow-y-auto rounded-xl p-1"
                   style={{
+                    left: sortPopPos.left,
+                    top: sortPopPos.top,
+                    maxHeight: sortPopPos.maxHeight,
                     background: "var(--bg-elevated)",
                     boxShadow: "var(--shadow-menu)",
                     border: "1px solid var(--border-strong)",

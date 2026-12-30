@@ -417,6 +417,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const [inTable, setInTable] = useState(false);
   const [calcRows, setCalcRows] = useState<CalcRow[]>([]);
   const [iconPickerOpen, setIconPickerOpen] = useState(false);
+  const iconTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [slashState, setSlashState] = useState<{
     open: boolean;
     filter: string;
@@ -1938,6 +1939,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
               <div className="group relative mb-3 flex items-center gap-2">
                 {noteDisplayEmoji ? (
                   <button
+                    ref={iconTriggerRef}
                     type="button"
                     data-emoji-picker-trigger
                     onClick={() => onSetNoteIcon && setIconPickerOpen((v) => !v)}
@@ -1949,6 +1951,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                   </button>
                 ) : onSetNoteIcon ? (
                   <button
+                    ref={iconTriggerRef}
                     type="button"
                     data-emoji-picker-trigger
                     onClick={() => setIconPickerOpen((v) => !v)}
@@ -1984,6 +1987,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                 {onSetNoteIcon && (
                   <EmojiIconPicker
                     open={iconPickerOpen}
+                    anchorRef={iconTriggerRef}
                     currentIcon={noteDisplayEmoji}
                     onSelect={(emoji) => void onSetNoteIcon(note.id, emoji)}
                     onClose={() => setIconPickerOpen(false)}
@@ -2245,8 +2249,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                     top: mentionState.top,
                     left: mentionState.left,
                     background: "var(--bg-elevated)",
-                    boxShadow: "var(--shadow-pop)",
-                    border: "1px solid var(--border-subtle)",
+                    boxShadow: "var(--shadow-menu)",
+                    border: "1px solid var(--border-strong)",
                   }}
                 >
                   {mentionGroups.map((group) => (
@@ -2342,8 +2346,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                     top: tagMenuState.top,
                     left: tagMenuState.left,
                     background: "var(--bg-elevated)",
-                    boxShadow: "var(--shadow-pop)",
-                    border: "1px solid var(--border-subtle)",
+                    boxShadow: "var(--shadow-menu)",
+                    border: "1px solid var(--border-strong)",
                   }}
                 >
                   {filteredTags.map((t, idx) => {
@@ -2401,8 +2405,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                     top: slashState.top,
                     left: slashState.left,
                     background: "var(--bg-elevated)",
-                    boxShadow: "var(--shadow-pop)",
-                    border: "1px solid var(--border-subtle)",
+                    boxShadow: "var(--shadow-menu)",
+                    border: "1px solid var(--border-strong)",
                   }}
                 >
                   {filteredSlash.map((item, idx) => (

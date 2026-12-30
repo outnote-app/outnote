@@ -17,6 +17,7 @@ import {
 import { buildTagTree, type TagTreeNode } from "../lib/api";
 import { extractDisplayEmoji } from "../lib/emojiIcons";
 import { useOutsideDismiss } from "../lib/useOutsideDismiss";
+import { useAnchoredPopover } from "../lib/useAnchoredPopover";
 import type { ActiveScope, Collection, TagCount, TagSortBy, Workspace } from "../lib/types";
 
 interface SidebarProps {
@@ -106,7 +107,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const effectiveMinCount = Math.max(1, onChangeTagMinCount ? tagMinCount : localTagMinCount);
   const [tagOptionsOpen, setTagOptionsOpen] = useState(false);
   const tagOptionsRef = useRef<HTMLDivElement | null>(null);
+  const tagOptionsBtnRef = useRef<HTMLButtonElement | null>(null);
+  const tagOptionsPopRef = useRef<HTMLDivElement | null>(null);
   useOutsideDismiss(tagOptionsRef, tagOptionsOpen, () => setTagOptionsOpen(false));
+  const tagPopPos = useAnchoredPopover({
+    open: tagOptionsOpen,
+    anchorRef: tagOptionsBtnRef,
+    popoverRef: tagOptionsPopRef,
+    align: "end",
+    gap: 6,
+    preferredWidth: 204,
+    preferredHeight: 200,
+  });
 
   const [expandedTags, setExpandedTags] = useState<Set<string>>(() => new Set());
   const [addingColWsId, setAddingColWsId] = useState<string | null>(null);
@@ -700,6 +712,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
               <div ref={tagOptionsRef} className="relative shrink-0">
                 <button
+                  ref={tagOptionsBtnRef}
                   type="button"
                   aria-label="Tag options"
                   title="Sort & filter tags"
@@ -719,10 +732,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 {tagOptionsOpen && (
                   <div
+                    ref={tagOptionsPopRef}
                     role="dialog"
                     aria-label="Tag options"
-                    className="absolute right-0 top-[22px] z-40 w-[204px] rounded-xl p-2.5"
+                    className="fixed z-[80] w-[204px] overflow-y-auto rounded-xl p-2.5"
                     style={{
+                      left: tagPopPos.left,
+                      top: tagPopPos.top,
+                      maxHeight: tagPopPos.maxHeight,
                       background: "var(--bg-elevated)",
                       border: "1px solid var(--border-strong)",
                       boxShadow: "var(--shadow-menu)",

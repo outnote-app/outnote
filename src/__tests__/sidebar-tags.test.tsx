@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import App from "../App";
 import { Sidebar } from "../components/Sidebar";
 import { api, extractTagsClient, resetDemoStateForTests } from "../lib/api";
+import { computeAnchoredPosition } from "../lib/useAnchoredPopover";
 
 describe("OutNote v1.7.6 Tag cleanup, collapsible sidebars, Tag options & context menu", () => {
   beforeEach(() => {
@@ -234,5 +235,62 @@ describe("OutNote v1.7.6 Tag cleanup, collapsible sidebars, Tag options & contex
     await waitFor(() => {
       expect(within(sidebar).getByRole("button", { name: /^solo\s*1$/ })).toBeTruthy();
     });
+  });
+
+  it("clamps anchored popovers away from left, right, and bottom viewport edges", () => {
+    // Tag options button inside narrow 212px left sidebar
+    const leftEdge = computeAnchoredPosition(
+      { left: 178, right: 194, top: 320, bottom: 336, width: 16, height: 16 },
+      {
+        align: "end",
+        gap: 6,
+        preferredWidth: 204,
+        preferredHeight: 200,
+        viewportWidth: 1280,
+        viewportHeight: 820,
+      },
+    );
+    expect(leftEdge.left).toBe(8);
+    expect(leftEdge.top).toBe(342);
+
+    // Start-aligned popover near right viewport edge
+    const rightEdge = computeAnchoredPosition(
+      { left: 1180, right: 1216, top: 100, bottom: 136, width: 36, height: 36 },
+      {
+        align: "start",
+        gap: 6,
+        preferredWidth: 286,
+        preferredHeight: 310,
+        viewportWidth: 1280,
+        viewportHeight: 820,
+      },
+    );
+    expect(rightEdge.left).toBe(1280 - 286 - 8);
+
+    // Near bottom viewport edge flips upward cleanly
+    const flipped = computeAnchoredPosition(
+      { left: 178, right: 194, top: 760, bottom: 776, width: 16, height: 16 },
+      {
+        align: "end",
+        gap: 6,
+        preferredWidth: 204,
+        preferredHeight: 200,
+        viewportWidth: 1280,
+        viewportHeight: 820,
+      },
+    );
+    expect(flipped.top).toBeLessThan(760);
+    expect(flipped.top).toBeGreaterThanOrEqual(8);
+  });
+
+  it("renders Sidebar Tag options popover fixed and clamped on screen (never clipped by sidebar)", async () => {
+    const app = render(<App />);
+    await app.findByDisplayValue("Welcome to OutNote");
+
+    const sidebar = app.getByRole("complementary", { name: "Sidebar" });
+    fireEvent.click(within(sidebar).getByRole("button", { name: "Tag options" }));
+    const pop = await within(sidebar).findByRole("dialog", { name: "Tag options" });
+    expect(pop.className).toContain("fixed");
+    expect(parseFloat(pop.style.left)).toBeGreaterThanOrEqual(8);
   });
 });

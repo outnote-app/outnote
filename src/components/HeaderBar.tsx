@@ -34,6 +34,7 @@ import {
 } from "lucide-react";
 import { isTauri } from "../lib/api";
 import { useOutsideDismiss } from "../lib/useOutsideDismiss";
+import { useAnchoredPopover } from "../lib/useAnchoredPopover";
 import type { UpdateState } from "../lib/updater";
 import type {
   AppMode,
@@ -184,8 +185,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const [moveOpen, setMoveOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const notificationsRef = useRef<HTMLDivElement | null>(null);
+  const notificationsBtnRef = useRef<HTMLButtonElement | null>(null);
   const appearanceRef = useRef<HTMLDivElement | null>(null);
+  const appearanceBtnRef = useRef<HTMLButtonElement | null>(null);
+  const appearancePopRef = useRef<HTMLDivElement | null>(null);
   const moreRef = useRef<HTMLDivElement | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement | null>(null);
+  const morePopRef = useRef<HTMLDivElement | null>(null);
 
   const closeMenus = () => {
     setOpenMenu(null);
@@ -195,6 +201,26 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   useOutsideDismiss(notificationsRef, openMenu === "notifications", closeMenus);
   useOutsideDismiss(appearanceRef, openMenu === "appearance", closeMenus);
   useOutsideDismiss(moreRef, openMenu === "more", closeMenus);
+
+  const appearancePos = useAnchoredPopover({
+    open: openMenu === "appearance",
+    anchorRef: appearanceBtnRef,
+    popoverRef: appearancePopRef,
+    align: "end",
+    gap: 8,
+    preferredWidth: 284,
+    preferredHeight: 420,
+  });
+
+  const morePos = useAnchoredPopover({
+    open: openMenu === "more",
+    anchorRef: moreBtnRef,
+    popoverRef: morePopRef,
+    align: "end",
+    gap: 8,
+    preferredWidth: 236,
+    preferredHeight: 400,
+  });
 
   useEffect(() => {
     if (!isTauri) return;
@@ -607,6 +633,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         {appMode === "notes" && isOutlineWorkspace && (
           <div ref={notificationsRef} className="relative">
             <button
+              ref={notificationsBtnRef}
               className="icon-btn relative"
               data-active={openMenu === "notifications"}
               onClick={() => {
@@ -631,6 +658,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
             <NotificationsPopover
               open={openMenu === "notifications"}
               onClose={closeMenus}
+              anchorRef={notificationsBtnRef}
               notifications={notifications}
               unseen={unseenNotifications}
               loading={notificationsLoading}
@@ -663,6 +691,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         {/* Appearance & Preferences Popover */}
         <div ref={appearanceRef} className="relative">
           <button
+            ref={appearanceBtnRef}
             className="icon-btn"
             data-active={openMenu === "appearance"}
             onClick={() => {
@@ -677,8 +706,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
           {openMenu === "appearance" && (
             <div
-              className="absolute right-0 top-[36px] z-40 w-[284px] rounded-2xl p-3.5"
+              ref={appearancePopRef}
+              className="fixed z-[80] w-[284px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl p-3.5"
               style={{
+                left: appearancePos.left,
+                top: appearancePos.top,
+                maxHeight: appearancePos.maxHeight,
                 background: "var(--bg-elevated)",
                 boxShadow: "var(--shadow-menu)",
                 border: "1px solid var(--border-strong)",
@@ -1046,6 +1079,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         {appMode === "notes" && activeNote && (
           <div ref={moreRef} className="relative">
             <button
+              ref={moreBtnRef}
               className="icon-btn"
               data-active={openMenu === "more"}
               onClick={() => {
@@ -1060,8 +1094,14 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 
             {openMenu === "more" && (
               <div
-                className="absolute right-0 top-[36px] z-40 w-[236px] rounded-2xl p-1.5"
+                ref={morePopRef}
+                role="menu"
+                aria-label="Note Info and Actions"
+                className="fixed z-[80] w-[236px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl p-1.5"
                 style={{
+                  left: morePos.left,
+                  top: morePos.top,
+                  maxHeight: morePos.maxHeight,
                   background: "var(--bg-elevated)",
                   boxShadow: "var(--shadow-menu)",
                   border: "1px solid var(--border-strong)",

@@ -1,10 +1,12 @@
-import React from "react";
+import React, { useRef } from "react";
 import { CheckCheck } from "lucide-react";
+import { useAnchoredPopover } from "../lib/useAnchoredPopover";
 import type { OutlineNotification } from "../lib/types";
 
 interface NotificationsPopoverProps {
   open: boolean;
   onClose: () => void;
+  anchorRef?: React.RefObject<HTMLElement | null>;
   notifications: OutlineNotification[];
   unseen: number;
   loading: boolean;
@@ -35,20 +37,40 @@ function relativeTime(iso: string): string {
 export const NotificationsPopover: React.FC<NotificationsPopoverProps> = ({
   open,
   onClose,
+  anchorRef,
   notifications,
   unseen,
   loading,
   onMarkAllRead,
   onSelectNotification,
 }) => {
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const fallbackAnchorRef = useRef<HTMLElement | null>(null);
+  if (!anchorRef && popoverRef.current?.parentElement) {
+    fallbackAnchorRef.current = popoverRef.current.parentElement;
+  }
+  const pos = useAnchoredPopover({
+    open,
+    anchorRef: anchorRef ?? fallbackAnchorRef,
+    popoverRef,
+    align: "end",
+    gap: 8,
+    preferredWidth: 330,
+    preferredHeight: 380,
+  });
+
   if (!open) return null;
 
   return (
     <div
+      ref={popoverRef}
       role="dialog"
       aria-label="Notifications"
-      className="absolute right-0 top-[36px] z-40 w-[330px] overflow-hidden rounded-2xl"
+      className="fixed z-[80] w-[330px] max-w-[calc(100vw-16px)] overflow-y-auto rounded-2xl"
       style={{
+        left: pos.left,
+        top: pos.top,
+        maxHeight: pos.maxHeight,
         background: "var(--bg-elevated)",
         boxShadow: "var(--shadow-menu)",
         border: "1px solid var(--border-strong)",

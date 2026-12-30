@@ -174,7 +174,7 @@ describe("OutNote Bear-designed custom ContextMenu & Note Actions", () => {
     const archiveBtn = app.getByRole("button", { name: "Archive note" });
     expect(dupBtn).toBeTruthy();
 
-    const menuContainer = archiveBtn.closest(".absolute")!;
+    const menuContainer = archiveBtn.closest('[role="menu"]')!;
     const buttons = Array.from(menuContainer.querySelectorAll("button")).map((b) =>
       (b.textContent ?? "").trim(),
     );
