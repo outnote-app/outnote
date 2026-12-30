@@ -434,6 +434,12 @@ pub struct AppSettings {
     pub collection_task_projects: std::collections::HashMap<String, String>,
     #[serde(default)]
     pub paragraph_spotlight: bool,
+    #[serde(default)]
+    pub task_font_size: Option<u8>,
+    #[serde(default = "default_task_density")]
+    pub task_density: String,
+    #[serde(default = "default_width")]
+    pub task_width: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -650,6 +656,10 @@ fn default_width() -> String {
     "comfortable".to_string()
 }
 
+fn default_task_density() -> String {
+    "cozy".to_string()
+}
+
 fn default_sync_interval() -> u64 {
     60
 }
@@ -681,6 +691,9 @@ impl Default for AppSettings {
             note_task_projects: std::collections::HashMap::new(),
             collection_task_projects: std::collections::HashMap::new(),
             paragraph_spotlight: false,
+            task_font_size: None,
+            task_density: default_task_density(),
+            task_width: default_width(),
         }
     }
 }

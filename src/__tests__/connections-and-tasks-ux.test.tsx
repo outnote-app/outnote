@@ -1,0 +1,176 @@
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import App from "../App";
+import { TasksSidebar } from "../components/TasksSidebar";
+import { api, resetDemoStateForTests } from "../lib/api";
+
+describe("OutNote v1.6.0 Connections redesign, Today personal filter, Tasks density & folder safety", () => {
+  beforeEach(() => {
+    resetDemoStateForTests();
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("opens Connections overview with explicit provider labels and navigates Picker → Outline setup", async () => {
+    const app = render(<App />);
+    fireEvent.click(await app.findByLabelText("Workspaces"));
+
+    const overview = await app.findByRole("dialog", { name: "Connections" });
+    expect(within(overview).getByText("Notes")).toBeTruthy();
+    expect(within(overview).getByText("Tasks")).toBeTruthy();
+    expect(within(overview).getByText(/Outline · Browser SSO/)).toBeTruthy();
+    expect(within(overview).getByText(/Local Folder/)).toBeTruthy();
+    expect(within(overview).getByText(/Todoist · Alex Rivera/)).toBeTruthy();
+
+    // Open future-proof connector directory
+    fireEvent.click(within(overview).getByRole("button", { name: /Add a Notes or Tasks connector/ }));
+    const picker = await app.findByRole("dialog", { name: "Add Connection" });
+    expect(within(picker).getByRole("button", { name: /Outline/ })).toBeTruthy();
+    expect(within(picker).getByRole("button", { name: /Local Folder/ })).toBeTruthy();
+    expect(within(picker).getByRole("button", { name: /Todoist/ })).toBeTruthy();
+    expect(within(picker).getByText(/Git \/ GitHub · WebDAV \/ Nextcloud · Linear · GitHub Issues/)).toBeTruthy();
+
+    // Drill into Outline setup — auth lives inside Outline, Server URL comes first
+    fireEvent.click(within(picker).getByRole("button", { name: /Outline/ }));
+    const setup = await app.findByRole("dialog", { name: "Connect Outline" });
+    expect(within(setup).getByLabelText("Outline Server URL")).toBeTruthy();
+    expect(within(setup).getByRole("button", { name: "Browser SSO" })).toBeTruthy();
+    expect(within(setup).getByRole("button", { name: "API Token" })).toBeTruthy();
+    expect(within(setup).getByRole("button", { name: "Sign in to Outline" })).toBeTruthy();
+  });
+
+  it("excludes teammates' overdue/due tasks from Today by default with quiet Show team toggle and safe reschedule", async () => {
+    const app = render(<App />);
+    fireEvent.click(await app.findByLabelText("Toggle Tasks"));
+
+    await app.findByText("Review shipping status vs label created");
+    // Priya's overdue task is excluded from personal Today by default
+    expect(app.queryByText("Verify carrier intake manifest")).toBeNull();
+
+    const showTeamBtn = await app.findByRole("button", { name: "Show team (1)" });
+    fireEvent.click(showTeamBtn);
+
+    expect(await app.findByText("Verify carrier intake manifest")).toBeTruthy();
+    expect(app.getByRole("button", { name: "Showing team · Mine only" })).toBeTruthy();
+    expect(app.getByRole("button", { name: "Reschedule mine to Today" })).toBeTruthy();
+
+    // Verify reschedule ONLY updates Alex's overdue task, leaving Priya's untouched
+    const moved = await api.rescheduleOverdueToToday();
+    expect(moved).toBe(1);
+    const data = await api.getTasksWorkspaceData();
+    const priyaTask = data.tasks.find((t) => t.id === "ti-team-today");
+    const alexTask = data.tasks.find((t) => t.id === "ti-overdue-1");
+    expect(priyaTask?.dueString).toBe("yesterday");
+    expect(alexTask?.dueString).toBe("today");
+  });
+
+  it("shows contextual Tasks Appearance (Density, Width, independent Text Size) and renders single-line Compact rows", async () => {
+    const app = render(<App />);
+    fireEvent.click(await app.findByLabelText("Toggle Tasks"));
+    await app.findByText("Review shipping status vs label created");
+
+    // In Cozy mode, description snippet is visible
+    expect(
+      app.getByText(/Check carriers with 48h\+ scan delays/),
+    ).toBeTruthy();
+
+    fireEvent.click(app.getByLabelText("Appearance"));
+    expect(await app.findByText("Task Density")).toBeTruthy();
+    expect(app.getByText("Task Width")).toBeTruthy();
+    // Note-only toggles are hidden in Tasks mode
+    expect(app.queryByText("Spotlight")).toBeNull();
+    expect(app.queryByText("Spellcheck")).toBeNull();
+
+    // Switch to Compact → single-line rows hide 2nd-line descriptions
+    fireEvent.click(app.getByRole("button", { name: "Compact" }));
+    await waitFor(() => {
+      expect(
+        app.queryByText(/Check carriers with 48h\+ scan delays/),
+      ).toBeNull();
+    });
+    expect(document.querySelector('[data-density="compact"]')).toBeTruthy();
+    expect(app.getByText("Single-line rows")).toBeTruthy();
+
+    // Decrease task text size independently from Notes fontSize (15px)
+    fireEvent.click(app.getByLabelText("Decrease text size"));
+    await waitFor(async () => {
+      const s = await api.getSettings();
+      expect(s.taskFontSize).toBe(14);
+      expect(s.fontSize).toBe(15);
+      expect(s.taskDensity).toBe("compact");
+    });
+  });
+
+  it("renders workspace projects in TasksSidebar even when their folder metadata is missing", () => {
+    const sidebar = render(
+      <TasksSidebar
+        visible
+        account={{
+          id: "ta-1",
+          provider: "todoist",
+          name: "Todoist",
+          remoteUserId: "u-1",
+          remoteUserName: "Alex Rivera",
+          remoteUserEmail: "alex@example.org",
+          lastSyncedAt: null,
+          createdAt: "2026-12-30T00:00:00Z",
+        }}
+        folders={[
+          {
+            id: "tf-ops",
+            accountId: "ta-1",
+            remoteId: "f-ops",
+            workspaceId: "ws-1",
+            workspaceName: "Company",
+            name: "Operations",
+            sortOrder: 0,
+          },
+        ]}
+        projects={[
+          {
+            id: "p-1",
+            accountId: "ta-1",
+            remoteId: "rp-1",
+            folderId: "f-ops",
+            workspaceId: "ws-1",
+            workspaceName: "Company",
+            name: "Auction Ops",
+            color: null,
+            isInbox: false,
+            isFavorite: false,
+            isShared: true,
+            sortOrder: 0,
+          },
+          {
+            id: "p-orphan",
+            accountId: "ta-1",
+            remoteId: "rp-orphan",
+            folderId: "f-missing",
+            workspaceId: "ws-1",
+            workspaceName: "Company",
+            name: "Year End",
+            color: null,
+            isInbox: false,
+            isFavorite: false,
+            isShared: true,
+            sortOrder: 1,
+          },
+        ]}
+        filters={[]}
+        tasks={[]}
+        noteTasksOpenCount={0}
+        todayCount={0}
+        scope={{ kind: "today" }}
+        syncing={false}
+        onSelectScope={vi.fn()}
+        onSync={vi.fn()}
+        onOpenIntegrations={vi.fn()}
+      />,
+    );
+    expect(within(sidebar.container).getByText("Operations")).toBeTruthy();
+    expect(within(sidebar.container).getByText("Auction Ops")).toBeTruthy();
+    expect(within(sidebar.container).getByText("Year End")).toBeTruthy();
+  });
+});

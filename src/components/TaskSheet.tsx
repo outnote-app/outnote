@@ -14,13 +14,20 @@ import {
   User,
 } from "lucide-react";
 import { openExternalUrl } from "../lib/api";
+import {
+  isPersonalScheduleTask,
+  isTaskAssignedToOther,
+  matchesTaskFilterQuery,
+} from "../lib/taskFilters";
 import { parseTaskQuickAdd } from "../lib/taskQuickAdd";
 import type {
+  AppSettings,
   NoteSummary,
   NoteTaskItem,
   TaskAccount,
   TaskCollaborator,
   TaskComment,
+  TaskDensityId,
   TaskFilter,
   TaskItem,
   TaskProject,
@@ -30,6 +37,7 @@ import type {
 } from "../lib/types";
 
 interface TaskSheetProps {
+  settings: AppSettings;
   scope: TaskScope;
   account: TaskAccount | null;
   projects: TaskProject[];
@@ -96,6 +104,7 @@ function avatarColor(seed: string): string {
 }
 
 export const TaskSheet: React.FC<TaskSheetProps> = ({
+  settings,
   scope,
   account,
   projects,
@@ -130,8 +139,43 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   const [quickSectionId, setQuickSectionId] = useState<string | null>(null);
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set());
   const [noteTaskFilter, setNoteTaskFilter] = useState<"all" | "mine" | "others">("all");
+  const [showTeamTasks, setShowTeamTasks] = useState(false);
   const [dueEdit, setDueEdit] = useState("");
   const quickAddInputRef = useRef<HTMLInputElement | null>(null);
+
+  const scopeKey =
+    scope.kind === "project"
+      ? `p:${scope.projectId}`
+      : scope.kind === "filter"
+        ? `f:${scope.filterId}`
+        : scope.kind;
+
+  useEffect(() => {
+    setShowTeamTasks(false);
+  }, [scopeKey]);
+
+  const density: TaskDensityId = settings.taskDensity ?? "cozy";
+  const isCompact = density === "compact";
+  const isRelaxed = density === "relaxed";
+  const taskFontSize = Math.max(12, Math.min(24, settings.taskFontSize ?? settings.fontSize ?? 15));
+  const titleFontSize = isCompact ? Math.max(11.5, taskFontSize - 1) : taskFontSize;
+  const metaFontSize = Math.max(10.5, Math.min(13.5, Math.round((taskFontSize - 3) * 10) / 10));
+  const checkSize = Math.max(15, Math.min(22, Math.round(taskFontSize + (isCompact ? 1 : 2))));
+  const fontFamilyCss =
+    settings.fontFamily === "serif"
+      ? "var(--font-serif)"
+      : settings.fontFamily === "mono"
+        ? "var(--font-mono)"
+        : "var(--font-sans)";
+  const taskWidth = settings.taskWidth ?? "comfortable";
+  const containerMaxWidth =
+    taskWidth === "narrow"
+      ? 600
+      : taskWidth === "wide"
+        ? 960
+        : taskWidth === "full"
+          ? "100%"
+          : 740;
 
   const today = todayIso();
   const projectById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
@@ -182,32 +226,63 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   }, [scope, activeProject, activeFilter]);
 
   const rootTasks = useMemo(() => tasks.filter((t) => !t.parentTaskId), [tasks]);
+  const myUid = account?.remoteUserId ?? null;
+
+  const teamScheduleCount = useMemo(() => {
+    const open = rootTasks.filter((t) => !t.completed);
+    if (scope.kind === "today") {
+      return open.filter(
+        (t) =>
+          isTaskAssignedToOther(t, myUid) &&
+          t.dueDate &&
+          t.dueDate.slice(0, 10) <= today,
+      ).length;
+    }
+    if (scope.kind === "upcoming") {
+      return open.filter(
+        (t) => isTaskAssignedToOther(t, myUid) && Boolean(t.dueDate),
+      ).length;
+    }
+    return 0;
+  }, [rootTasks, scope.kind, myUid, today]);
 
   const visibleTaskList = useMemo(() => {
     const open = rootTasks.filter((t) => !t.completed);
     if (scope.kind === "today") {
       return open
-        .filter((t) => t.dueDate && t.dueDate.slice(0, 10) <= today)
+        .filter(
+          (t) =>
+            (showTeamTasks || isPersonalScheduleTask(t, myUid)) &&
+            t.dueDate &&
+            t.dueDate.slice(0, 10) <= today,
+        )
         .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""));
     }
     if (scope.kind === "upcoming") {
       return open
-        .filter((t) => Boolean(t.dueDate))
+        .filter(
+          (t) =>
+            (showTeamTasks || isPersonalScheduleTask(t, myUid)) &&
+            Boolean(t.dueDate),
+        )
         .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""));
     }
     if (scope.kind === "inbox") {
       return open.filter((t) => !t.projectId || t.projectId === inboxProject?.id);
     }
     if (scope.kind === "assigned") {
-      return open.filter(
-        (t) => account?.remoteUserId && t.assigneeId === account.remoteUserId,
+      return open.filter((t) => myUid && t.assigneeId === myUid);
+    }
+    if (scope.kind === "filter") {
+      return open.filter((t) =>
+        matchesTaskFilterQuery(t, activeFilter?.query || "", myUid, today),
       );
     }
     if (scope.kind === "project") {
       return open.filter((t) => t.projectId === scope.projectId);
     }
     return [];
-  }, [rootTasks, scope, today, inboxProject?.id, account?.remoteUserId]);
+  }, [rootTasks, scope, today, inboxProject?.id, myUid, showTeamTasks, activeFilter?.query]);
 
   // Keyboard-first Things 3 navigation: ↑/↓ (or j/k), Enter expand, Space complete, q Quick Add
   useEffect(() => {
@@ -273,6 +348,7 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
     return (
       <div
         key={t.id}
+        data-density={density}
         data-selected={isSelected ? "true" : undefined}
         onMouseEnter={() => setSelectedTaskId(t.id)}
         className="transition-all"
@@ -282,31 +358,33 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
                 background: "var(--bg-elevated)",
                 boxShadow: "var(--shadow-card)",
                 borderRadius: 12,
-                padding: "12px 14px",
+                padding: isRelaxed ? "14px 16px" : "12px 14px",
                 margin: "8px -10px",
               }
             : {
                 borderBottom: "1px solid var(--border-subtle)",
-                padding: "10px 6px",
+                padding: isCompact ? "5px 6px" : isRelaxed ? "13px 8px" : "9px 6px",
                 borderRadius: isSelected ? 8 : 0,
                 background: isSelected ? "var(--bg-hover)" : undefined,
                 boxShadow: isSelected ? "inset 2px 0 0 var(--accent)" : undefined,
               }
         }
       >
-        <div className="flex items-start gap-2.5">
+        <div className={`flex ${isCompact && !expanded ? "items-center" : "items-start"} gap-2.5`}>
           <button
             type="button"
             aria-label={`Complete ${t.title}`}
             onClick={() => void onToggleComplete(t.id, !t.completed)}
-            className="mt-0.5 flex h-[17px] w-[17px] shrink-0 items-center justify-center rounded-full border-[1.6px] transition-colors hover:bg-[var(--bg-active)]"
+            className={`${isCompact && !expanded ? "" : "mt-0.5"} flex shrink-0 items-center justify-center rounded-full border-[1.6px] transition-colors hover:bg-[var(--bg-active)]`}
             style={{
+              width: checkSize,
+              height: checkSize,
               borderColor: ringColor,
               background: t.completed ? "var(--accent)" : "transparent",
               color: "#fff",
             }}
           >
-            {t.completed && <Check size={10.5} strokeWidth={2.5} />}
+            {t.completed && <Check size={Math.max(9.5, checkSize - 6.5)} strokeWidth={2.5} />}
           </button>
 
           <div
@@ -321,98 +399,207 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
             }}
             className="min-w-0 flex-1 cursor-pointer"
           >
-            <div className="flex items-start justify-between gap-3">
-              <span
-                className={`text-[14px] leading-snug ${t.completed ? "line-through opacity-50" : ""}`}
-                style={{ color: "var(--text-primary)", fontWeight: 480 }}
-              >
-                {t.title}
-              </span>
-              <div className="flex shrink-0 items-center gap-2">
-                {t.commentCount > 0 && (
-                  <span
-                    className="inline-flex items-center gap-0.5 text-[11px] tabular-nums"
-                    style={{ color: "var(--text-muted)" }}
-                  >
-                    <MessageSquare size={11} />
-                    {t.commentCount}
-                  </span>
-                )}
-                {showProject && proj && (
-                  <span className="hidden sm:inline text-[11.5px]" style={{ color: "var(--text-muted)" }}>
-                    {proj.name}
-                  </span>
-                )}
-                {assignee && (
-                  <span
-                    title={assignee.name}
-                    className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9.5px] font-semibold text-white"
-                    style={{ background: avatarColor(assignee.name) }}
-                  >
-                    {initialsOf(assignee.name)}
-                  </span>
-                )}
+            {isCompact && !expanded ? (
+              <div className="flex items-center justify-between gap-2.5 min-w-0">
+                <span
+                  className={`truncate ${t.completed ? "line-through opacity-50" : ""}`}
+                  style={{
+                    color: "var(--text-primary)",
+                    fontWeight: 470,
+                    fontSize: titleFontSize,
+                    lineHeight: 1.35,
+                  }}
+                >
+                  {t.title}
+                </span>
+                <div
+                  className="flex shrink-0 items-center gap-1.5"
+                  style={{ fontSize: Math.max(10, metaFontSize - 0.5) }}
+                >
+                  {dueLabel && (
+                    <span
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-[1px] tabular-nums"
+                      style={{
+                        background: overdue
+                          ? "var(--bg-active)"
+                          : t.isRecurring
+                            ? "var(--callout-warn-bg)"
+                            : "var(--callout-tip-bg)",
+                        color: overdue
+                          ? "var(--accent)"
+                          : t.isRecurring
+                            ? "var(--warn-text)"
+                            : "var(--calc-result)",
+                      }}
+                    >
+                      {t.isRecurring ? <Repeat size={9.5} /> : <Calendar size={9.5} />}
+                      {dueLabel}
+                    </span>
+                  )}
+                  {t.linkedNoteId && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onOpenLinkedNote(t.linkedNoteId!);
+                      }}
+                      className="rounded px-1.5 py-[1px] hover:underline"
+                      style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
+                    >
+                      ↗ Note
+                    </button>
+                  )}
+                  {t.labels.slice(0, 2).map((l) => (
+                    <span
+                      key={l}
+                      className="hidden md:inline rounded px-1.5 py-[1px]"
+                      style={{ background: "var(--bg-hover)", color: "var(--text-muted)" }}
+                    >
+                      #{l}
+                    </span>
+                  ))}
+                  {t.commentCount > 0 && (
+                    <span
+                      className="inline-flex items-center gap-0.5 tabular-nums"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <MessageSquare size={10} />
+                      {t.commentCount}
+                    </span>
+                  )}
+                  {showProject && proj && (
+                    <span
+                      className="hidden sm:inline max-w-[120px] truncate"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      {proj.name}
+                    </span>
+                  )}
+                  {assignee && (
+                    <span
+                      title={assignee.name}
+                      className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-semibold text-white"
+                      style={{ background: avatarColor(assignee.name) }}
+                    >
+                      {initialsOf(assignee.name)}
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-
-            {(dueLabel || t.linkedNoteId || (t.descriptionMd && !expanded) || t.labels.length > 0) && (
-              <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px]">
-                {dueLabel && (
+            ) : (
+              <>
+                <div className="flex items-start justify-between gap-3">
                   <span
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 tabular-nums"
+                    className={`${t.completed ? "line-through opacity-50" : ""}`}
                     style={{
-                      background: overdue
-                        ? "var(--bg-active)"
-                        : t.isRecurring
-                          ? "var(--callout-warn-bg)"
-                          : "var(--callout-tip-bg)",
-                      color: overdue
-                        ? "var(--accent)"
-                        : t.isRecurring
-                          ? "var(--warn-text)"
-                          : "var(--calc-result)",
+                      color: "var(--text-primary)",
+                      fontWeight: 480,
+                      fontSize: titleFontSize,
+                      lineHeight: isRelaxed ? 1.5 : 1.38,
                     }}
                   >
-                    {t.isRecurring ? <Repeat size={10.5} /> : <Calendar size={10.5} />}
-                    {dueLabel}
+                    {t.title}
                   </span>
-                )}
-                {t.deadline && (
-                  <span
-                    className="rounded-md px-1.5 py-0.5 tabular-nums"
-                    style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
+                  <div className="flex shrink-0 items-center gap-2">
+                    {t.commentCount > 0 && (
+                      <span
+                        className="inline-flex items-center gap-0.5 tabular-nums"
+                        style={{ color: "var(--text-muted)", fontSize: metaFontSize }}
+                      >
+                        <MessageSquare size={11} />
+                        {t.commentCount}
+                      </span>
+                    )}
+                    {showProject && proj && (
+                      <span
+                        className="hidden sm:inline"
+                        style={{ color: "var(--text-muted)", fontSize: metaFontSize }}
+                      >
+                        {proj.name}
+                      </span>
+                    )}
+                    {assignee && (
+                      <span
+                        title={assignee.name}
+                        className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[9.5px] font-semibold text-white"
+                        style={{ background: avatarColor(assignee.name) }}
+                      >
+                        {initialsOf(assignee.name)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {(dueLabel || t.linkedNoteId || (t.descriptionMd && !expanded) || t.labels.length > 0) && (
+                  <div
+                    className={`${isRelaxed ? "mt-1.5" : "mt-1"} flex flex-wrap items-center gap-1.5`}
+                    style={{ fontSize: metaFontSize }}
                   >
-                    Deadline {t.deadline.slice(0, 10)}
-                  </span>
+                    {dueLabel && (
+                      <span
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 tabular-nums"
+                        style={{
+                          background: overdue
+                            ? "var(--bg-active)"
+                            : t.isRecurring
+                              ? "var(--callout-warn-bg)"
+                              : "var(--callout-tip-bg)",
+                          color: overdue
+                            ? "var(--accent)"
+                            : t.isRecurring
+                              ? "var(--warn-text)"
+                              : "var(--calc-result)",
+                        }}
+                      >
+                        {t.isRecurring ? <Repeat size={10.5} /> : <Calendar size={10.5} />}
+                        {dueLabel}
+                      </span>
+                    )}
+                    {t.deadline && (
+                      <span
+                        className="rounded-md px-1.5 py-0.5 tabular-nums"
+                        style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
+                      >
+                        Deadline {t.deadline.slice(0, 10)}
+                      </span>
+                    )}
+                    {t.linkedNoteId && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onOpenLinkedNote(t.linkedNoteId!);
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:underline"
+                        style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
+                      >
+                        ↗ Linked note
+                      </button>
+                    )}
+                    {t.labels.map((l) => (
+                      <span
+                        key={l}
+                        className="rounded-md px-1.5 py-0.5"
+                        style={{ background: "var(--bg-hover)", color: "var(--text-muted)" }}
+                      >
+                        #{l}
+                      </span>
+                    ))}
+                    {!expanded && t.descriptionMd && (
+                      <span
+                        className={
+                          isRelaxed
+                            ? "w-full line-clamp-2 leading-relaxed"
+                            : "max-w-md truncate"
+                        }
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        {t.descriptionMd.replace(/\*\*/g, "")}
+                      </span>
+                    )}
+                  </div>
                 )}
-                {t.linkedNoteId && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onOpenLinkedNote(t.linkedNoteId!);
-                    }}
-                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 hover:underline"
-                    style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
-                  >
-                    ↗ Linked note
-                  </button>
-                )}
-                {t.labels.map((l) => (
-                  <span
-                    key={l}
-                    className="rounded-md px-1.5 py-0.5"
-                    style={{ background: "var(--bg-hover)", color: "var(--text-muted)" }}
-                  >
-                    #{l}
-                  </span>
-                ))}
-                {!expanded && t.descriptionMd && (
-                  <span className="max-w-md truncate" style={{ color: "var(--text-muted)" }}>
-                    {t.descriptionMd.replace(/\*\*/g, "")}
-                  </span>
-                )}
-              </div>
+              </>
             )}
           </div>
         </div>
@@ -775,12 +962,19 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   let content: React.ReactNode = null;
 
   if (scope.kind === "today") {
-    const overdue = rootTasks.filter((t) => !t.completed && t.dueDate && t.dueDate.slice(0, 10) < today);
-    const dueToday = rootTasks.filter((t) => !t.completed && t.dueDate && t.dueDate.slice(0, 10) === today);
+    const scopePool = rootTasks.filter(
+      (t) =>
+        !t.completed &&
+        (showTeamTasks || isPersonalScheduleTask(t, myUid)) &&
+        t.dueDate,
+    );
+    const overdue = scopePool.filter((t) => t.dueDate!.slice(0, 10) < today);
+    const personalOverdue = overdue.filter((t) => isPersonalScheduleTask(t, myUid));
+    const dueToday = scopePool.filter((t) => t.dueDate!.slice(0, 10) === today);
     content = (
       <>
         {overdue.length > 0 && (
-          <div className="mb-7">
+          <div className={isCompact ? "mb-4" : "mb-7"}>
             <div
               className="flex items-center justify-between pb-1.5"
               style={{ borderBottom: "1px solid var(--border-subtle)" }}
@@ -788,14 +982,16 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
               <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: "var(--accent)" }}>
                 Overdue · {overdue.length}
               </span>
-              <button
-                type="button"
-                onClick={() => void onRescheduleOverdue()}
-                className="text-[11.5px] font-medium hover:underline"
-                style={{ color: "var(--accent)" }}
-              >
-                Reschedule all to Today
-              </button>
+              {personalOverdue.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => void onRescheduleOverdue()}
+                  className="text-[11.5px] font-medium hover:underline"
+                  style={{ color: "var(--accent)" }}
+                >
+                  {showTeamTasks ? "Reschedule mine to Today" : "Reschedule all to Today"}
+                </button>
+              )}
             </div>
             {overdue.map((t) => renderTaskRow(t, true))}
           </div>
@@ -819,7 +1015,12 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
     );
   } else if (scope.kind === "upcoming") {
     const dated = rootTasks
-      .filter((t) => !t.completed && t.dueDate)
+      .filter(
+        (t) =>
+          !t.completed &&
+          (showTeamTasks || isPersonalScheduleTask(t, myUid)) &&
+          t.dueDate,
+      )
       .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || ""));
     const grouped = new Map<string, TaskItem[]>();
     for (const t of dated) {
@@ -930,13 +1131,14 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
           filtered.map((nt) => (
             <div
               key={`${nt.noteId}:${nt.lineIndex}`}
-              className="flex items-start gap-2.5 py-2.5"
+              data-density={density}
+              className={`flex ${isCompact ? "items-center py-1.5" : isRelaxed ? "items-start py-3" : "items-start py-2.5"} gap-2.5`}
               style={{ borderBottom: "1px solid var(--border-subtle)" }}
             >
               <button
                 type="button"
                 onClick={() => void onToggleNoteTask(nt.noteId, nt.lineIndex, !nt.checked)}
-                className="mt-0.5 flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[4.5px] border-[1.6px]"
+                className={`${isCompact ? "" : "mt-0.5"} flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[4.5px] border-[1.6px]`}
                 style={{
                   borderColor: nt.checked ? "var(--accent)" : "var(--border-strong)",
                   background: nt.checked ? "var(--accent)" : "transparent",
@@ -945,66 +1147,100 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
               >
                 {nt.checked && <Check size={10} strokeWidth={2.5} />}
               </button>
-              <div className="min-w-0 flex-1">
-                <div className="text-[13.5px]" style={{ color: "var(--text-primary)" }}>
-                  {nt.text}
-                </div>
-                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => onOpenLinkedNote(nt.noteId)}
-                    className="rounded px-1.5 py-0.5 hover:underline"
-                    style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
+              {isCompact ? (
+                <div className="flex min-w-0 flex-1 items-center justify-between gap-2.5">
+                  <span
+                    className="truncate"
+                    style={{ color: "var(--text-primary)", fontSize: titleFontSize }}
                   >
-                    ↗ {nt.noteTitle}
-                  </button>
-                  {nt.mentionedNames.map((nm) => (
-                    <span
-                      key={nm}
-                      className="rounded px-1.5 py-0.5"
-                      style={{ background: "var(--mention-user-bg)", color: "var(--mention-user-text)" }}
-                    >
-                      @{nm}
-                    </span>
-                  ))}
-                  {nt.linkedTodoistRemoteId ? (
-                    <span
-                      className="rounded px-1.5 py-0.5 font-medium"
-                      style={{ background: "var(--callout-tip-bg)", color: "var(--calc-result)" }}
-                    >
-                      ✓ Synced with Todoist
-                    </span>
-                  ) : account ? (
+                    {nt.text}
+                  </span>
+                  <div
+                    className="flex shrink-0 items-center gap-1.5"
+                    style={{ fontSize: Math.max(10, metaFontSize - 0.5) }}
+                  >
                     <button
                       type="button"
-                      onClick={() => void onPromoteNoteTask(nt.noteId, nt.lineIndex)}
-                      className="rounded px-1.5 py-0.5 hover:bg-[var(--bg-active)]"
-                      style={{ background: "var(--bg-hover)", color: "var(--text-muted)" }}
+                      onClick={() => onOpenLinkedNote(nt.noteId)}
+                      className="max-w-[140px] truncate rounded px-1.5 py-[1px] hover:underline"
+                      style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
                     >
-                      → Send to Todoist
+                      ↗ {nt.noteTitle}
                     </button>
-                  ) : null}
+                    {nt.linkedTodoistRemoteId ? (
+                      <span
+                        className="rounded px-1.5 py-[1px] font-medium"
+                        style={{ background: "var(--callout-tip-bg)", color: "var(--calc-result)" }}
+                      >
+                        ✓ Synced
+                      </span>
+                    ) : account ? (
+                      <button
+                        type="button"
+                        onClick={() => void onPromoteNoteTask(nt.noteId, nt.lineIndex)}
+                        className="rounded px-1.5 py-[1px] hover:bg-[var(--bg-active)]"
+                        style={{ background: "var(--bg-hover)", color: "var(--text-muted)" }}
+                      >
+                        → Todoist
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="min-w-0 flex-1">
+                  <div style={{ color: "var(--text-primary)", fontSize: titleFontSize }}>
+                    {nt.text}
+                  </div>
+                  <div
+                    className="mt-1 flex flex-wrap items-center gap-1.5"
+                    style={{ fontSize: metaFontSize }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onOpenLinkedNote(nt.noteId)}
+                      className="rounded px-1.5 py-0.5 hover:underline"
+                      style={{ background: "var(--bg-hover)", color: "var(--text-secondary)" }}
+                    >
+                      ↗ {nt.noteTitle}
+                    </button>
+                    {nt.mentionedNames.map((nm) => (
+                      <span
+                        key={nm}
+                        className="rounded px-1.5 py-0.5"
+                        style={{ background: "var(--mention-user-bg)", color: "var(--mention-user-text)" }}
+                      >
+                        @{nm}
+                      </span>
+                    ))}
+                    {nt.linkedTodoistRemoteId ? (
+                      <span
+                        className="rounded px-1.5 py-0.5 font-medium"
+                        style={{ background: "var(--callout-tip-bg)", color: "var(--calc-result)" }}
+                      >
+                        ✓ Synced with Todoist
+                      </span>
+                    ) : account ? (
+                      <button
+                        type="button"
+                        onClick={() => void onPromoteNoteTask(nt.noteId, nt.lineIndex)}
+                        className="rounded px-1.5 py-0.5 hover:bg-[var(--bg-active)]"
+                        style={{ background: "var(--bg-hover)", color: "var(--text-muted)" }}
+                      >
+                        → Send to Todoist
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              )}
             </div>
           ))
         )}
       </>
     );
   } else if (scope.kind === "filter") {
-    const q = (activeFilter?.query || "").toLowerCase();
-    const list = rootTasks.filter((t) => {
-      if (t.completed) return false;
-      if (q.includes("assigned to: others")) {
-        return Boolean(t.assigneeId && t.assigneeId !== account?.remoteUserId);
-      }
-      if (q.includes("assigned to: me")) {
-        return Boolean(t.assigneeId && t.assigneeId === account?.remoteUserId);
-      }
-      if (q.includes("p1")) return t.priority === 1;
-      if (q.includes("today")) return Boolean(t.dueDate && t.dueDate.slice(0, 10) <= today);
-      return true;
-    });
+    const list = rootTasks.filter((t) =>
+      matchesTaskFilterQuery(t, activeFilter?.query || "", myUid, today),
+    );
     content = (
       <>
         {list.length === 0 ? (
@@ -1073,19 +1309,47 @@ export const TaskSheet: React.FC<TaskSheetProps> = ({
   return (
     <main
       className="flex h-full min-w-0 flex-1 flex-col overflow-y-auto px-8 sm:px-12 pt-8 pb-24"
-      style={{ background: "var(--bg-editor)" }}
+      style={{ background: "var(--bg-editor)", fontFamily: fontFamilyCss }}
     >
-      <div className="mx-auto w-full max-w-[740px]">
+      <div
+        className="mx-auto w-full transition-[max-width] duration-150"
+        style={{ maxWidth: containerMaxWidth }}
+      >
         <h1
-          className="text-[26px] font-bold tracking-[-0.025em]"
-          style={{ color: "var(--text-primary)" }}
+          className="font-bold tracking-[-0.025em]"
+          style={{
+            color: "var(--text-primary)",
+            fontSize: Math.round(taskFontSize * 1.72),
+            lineHeight: 1.2,
+          }}
         >
           {heading.title}
         </h1>
-        {heading.sub && (
-          <p className="mt-0.5 mb-6 text-[12.5px]" style={{ color: "var(--text-muted)" }}>
-            {heading.sub}
-          </p>
+        {(heading.sub || teamScheduleCount > 0) && (
+          <div
+            className="mt-0.5 mb-6 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px]"
+            style={{ color: "var(--text-muted)" }}
+          >
+            {heading.sub && <span>{heading.sub}</span>}
+            {teamScheduleCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => setShowTeamTasks((v) => !v)}
+                  className="hover:underline"
+                  style={{
+                    color: showTeamTasks ? "var(--accent)" : "var(--text-muted)",
+                    fontSize: 11.5,
+                  }}
+                >
+                  {showTeamTasks
+                    ? "Showing team · Mine only"
+                    : `Show team (${teamScheduleCount})`}
+                </button>
+              </>
+            )}
+          </div>
         )}
         {content}
       </div>

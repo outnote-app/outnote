@@ -217,7 +217,7 @@ impl TodoistProvider {
         }
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
-            .user_agent("OutNote/1.5.0")
+            .user_agent("OutNote/1.6.0")
             .build()?;
         Ok(Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
@@ -269,17 +269,54 @@ impl TodoistProvider {
         else {
             return Vec::new();
         };
-        extract_results_array(&val)
+        extract_array_for_key(&val, "workspaces")
             .iter()
-            .filter_map(|w| {
-                let id = w.get("id")?.as_str()?.to_string();
-                let name = w.get("name")?.as_str()?.to_string();
-                Some(RemoteTaskWorkspace {
-                    remote_id: id,
-                    name,
-                })
-            })
+            .filter_map(parse_workspace)
             .collect()
+    }
+
+    async fn list_folders_for_workspace(
+        &self,
+        workspace_id: &str,
+        ws_names: &std::collections::HashMap<String, String>,
+    ) -> Vec<RemoteTaskFolder> {
+        let mut folders = Vec::new();
+        let mut cursor: Option<String> = None;
+        for _ in 0..10 {
+            let path = match cursor.as_deref() {
+                Some(c) => format!(
+                    "/folders?workspace_id={}&limit=200&cursor={}",
+                    url::form_urlencoded::byte_serialize(workspace_id.as_bytes())
+                        .collect::<String>(),
+                    url::form_urlencoded::byte_serialize(c.as_bytes()).collect::<String>()
+                ),
+                None => format!(
+                    "/folders?workspace_id={}&limit=200",
+                    url::form_urlencoded::byte_serialize(workspace_id.as_bytes())
+                        .collect::<String>()
+                ),
+            };
+            let Ok(val) = self.send_json(reqwest::Method::GET, &path, None).await else {
+                break;
+            };
+            for f in extract_array_for_key(&val, "folders") {
+                if val_as_bool(f.get("is_deleted")) {
+                    continue;
+                }
+                if let Some(parsed) = parse_folder(&f, ws_names) {
+                    folders.push(parsed);
+                }
+            }
+            match val
+                .get("next_cursor")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                Some(next) => cursor = Some(next.to_string()),
+                None => break,
+            }
+        }
+        folders
     }
 
     async fn list_folders_best_effort(
@@ -289,13 +326,9 @@ impl TodoistProvider {
         let Ok(val) = self.send_json(reqwest::Method::GET, "/folders", None).await else {
             return Vec::new();
         };
-        extract_results_array(&val)
+        extract_array_for_key(&val, "folders")
             .iter()
-            .filter(|f| {
-                !f.get("is_deleted")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-            })
+            .filter(|f| !val_as_bool(f.get("is_deleted")))
             .filter_map(|f| parse_folder(f, ws_names))
             .collect()
     }
@@ -334,7 +367,7 @@ impl TaskProvider for TodoistProvider {
     }
 
     async fn full_sync(&self) -> Result<TaskSyncSnapshot> {
-        let val = self
+        let sync_res = self
             .send_json(
                 reqwest::Method::POST,
                 "/sync",
@@ -342,6 +375,8 @@ impl TaskProvider for TodoistProvider {
                     "sync_token": "*",
                     "resource_types": [
                         "user",
+                        "workspaces",
+                        "folders",
                         "projects",
                         "sections",
                         "items",
@@ -351,7 +386,30 @@ impl TaskProvider for TodoistProvider {
                     ]
                 })),
             )
-            .await?;
+            .await;
+        let val = match sync_res {
+            Ok(v) => v,
+            Err(OutNoteError::AuthExpired(msg)) => return Err(OutNoteError::AuthExpired(msg)),
+            Err(_) => {
+                self.send_json(
+                    reqwest::Method::POST,
+                    "/sync",
+                    Some(json!({
+                        "sync_token": "*",
+                        "resource_types": [
+                            "user",
+                            "projects",
+                            "sections",
+                            "items",
+                            "notes",
+                            "collaborators",
+                            "filters"
+                        ]
+                    })),
+                )
+                .await?
+            }
+        };
 
         let user = val.get("user").and_then(|u| {
             Some(TodoistUserInfo {
@@ -366,48 +424,97 @@ impl TaskProvider for TodoistProvider {
             })
         });
 
-        let workspaces = self.list_workspaces_best_effort().await;
+        let mut workspaces: Vec<RemoteTaskWorkspace> = val
+            .get("workspaces")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|w| !val_as_bool(w.get("is_deleted")))
+                    .filter_map(parse_workspace)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut seen_ws: std::collections::HashSet<String> =
+            workspaces.iter().map(|w| w.remote_id.clone()).collect();
+        for w in self.list_workspaces_best_effort().await {
+            if seen_ws.insert(w.remote_id.clone()) {
+                workspaces.push(w);
+            }
+        }
         let ws_names: std::collections::HashMap<String, String> = workspaces
             .iter()
             .map(|w| (w.remote_id.clone(), w.name.clone()))
             .collect();
+
+        let projects: Vec<RemoteTaskProject> = val
+            .get("projects")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|p| {
+                        !val_as_bool(p.get("is_deleted")) && !val_as_bool(p.get("is_archived"))
+                    })
+                    .filter_map(|p| parse_project(p, &ws_names))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut all_ws_ids: Vec<String> = Vec::new();
+        let mut all_ws_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for w in &workspaces {
+            if all_ws_seen.insert(w.remote_id.clone()) {
+                all_ws_ids.push(w.remote_id.clone());
+            }
+        }
+        for p in &projects {
+            if let Some(ws_id) = p.workspace_id.as_ref() {
+                if all_ws_seen.insert(ws_id.clone()) {
+                    all_ws_ids.push(ws_id.clone());
+                }
+            }
+        }
 
         let mut folders: Vec<RemoteTaskFolder> = val
             .get("folders")
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter(|f| {
-                        !f.get("is_deleted")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                    })
+                    .filter(|f| !val_as_bool(f.get("is_deleted")))
                     .filter_map(|f| parse_folder(f, &ws_names))
                     .collect()
             })
             .unwrap_or_default();
-        if folders.is_empty() {
-            folders = self.list_folders_best_effort(&ws_names).await;
+        let mut seen_folders: std::collections::HashSet<String> =
+            folders.iter().map(|f| f.remote_id.clone()).collect();
+        let ws_with_folders: std::collections::HashSet<String> = folders
+            .iter()
+            .filter_map(|f| f.workspace_id.clone())
+            .collect();
+        for ws_id in &all_ws_ids {
+            if ws_with_folders.contains(ws_id) {
+                continue;
+            }
+            for f in self.list_folders_for_workspace(ws_id, &ws_names).await {
+                if seen_folders.insert(f.remote_id.clone()) {
+                    folders.push(f);
+                }
+            }
         }
-
-        let projects = val
-            .get("projects")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter(|p| {
-                        !p.get("is_deleted")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                            && !p
-                                .get("is_archived")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false)
-                    })
-                    .filter_map(|p| parse_project(p, &ws_names))
-                    .collect()
-            })
-            .unwrap_or_default();
+        if all_ws_ids.is_empty() && folders.is_empty() {
+            for f in self.list_folders_best_effort(&ws_names).await {
+                if seen_folders.insert(f.remote_id.clone()) {
+                    folders.push(f);
+                }
+            }
+        }
+        for f in &mut folders {
+            if f.workspace_name.is_none() {
+                f.workspace_name = f
+                    .workspace_id
+                    .as_ref()
+                    .and_then(|id| ws_names.get(id).cloned());
+            }
+        }
 
         let sections = val
             .get("sections")
@@ -415,13 +522,7 @@ impl TaskProvider for TodoistProvider {
             .map(|arr| {
                 arr.iter()
                     .filter(|s| {
-                        !s.get("is_deleted")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                            && !s
-                                .get("is_archived")
-                                .and_then(|v| v.as_bool())
-                                .unwrap_or(false)
+                        !val_as_bool(s.get("is_deleted")) && !val_as_bool(s.get("is_archived"))
                     })
                     .filter_map(parse_section)
                     .collect()
@@ -439,11 +540,7 @@ impl TaskProvider for TodoistProvider {
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter(|f| {
-                        !f.get("is_deleted")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                    })
+                    .filter(|f| !val_as_bool(f.get("is_deleted")))
                     .filter_map(parse_filter)
                     .collect()
             })
@@ -454,11 +551,7 @@ impl TaskProvider for TodoistProvider {
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter(|n| {
-                        !n.get("is_deleted")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                    })
+                    .filter(|n| !val_as_bool(n.get("is_deleted")))
                     .filter_map(parse_comment)
                     .collect()
             })
@@ -475,12 +568,7 @@ impl TaskProvider for TodoistProvider {
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
-                    .filter(|i| {
-                        !i.get("is_deleted")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false)
-                            && !i.get("checked").and_then(|v| v.as_bool()).unwrap_or(false)
-                    })
+                    .filter(|i| !val_as_bool(i.get("is_deleted")) && !val_as_bool(i.get("checked")))
                     .filter_map(|i| parse_task(i, &comment_counts))
                     .collect()
             })
@@ -682,6 +770,14 @@ impl TaskProvider for TodoistProvider {
     }
 }
 
+fn val_as_bool(v: Option<&Value>) -> bool {
+    match v {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_i64().map(|i| i != 0).unwrap_or(false),
+        _ => false,
+    }
+}
+
 fn id_to_string(v: Option<&Value>) -> Option<String> {
     let val = v?;
     if let Some(s) = val.as_str() {
@@ -692,6 +788,9 @@ fn id_to_string(v: Option<&Value>) -> Option<String> {
         };
     }
     if let Some(n) = val.as_i64() {
+        return Some(n.to_string());
+    }
+    if let Some(n) = val.as_u64() {
         return Some(n.to_string());
     }
     None
@@ -705,6 +804,19 @@ fn extract_results_array(val: &Value) -> Vec<Value> {
         return arr.clone();
     }
     Vec::new()
+}
+
+fn extract_array_for_key(val: &Value, key: &str) -> Vec<Value> {
+    if let Some(arr) = val.get(key).and_then(|v| v.as_array()) {
+        return arr.clone();
+    }
+    extract_results_array(val)
+}
+
+fn parse_workspace(w: &Value) -> Option<RemoteTaskWorkspace> {
+    let remote_id = id_to_string(w.get("id"))?;
+    let name = w.get("name")?.as_str()?.to_string();
+    Some(RemoteTaskWorkspace { remote_id, name })
 }
 
 fn parse_folder(
@@ -741,20 +853,9 @@ fn parse_project(
         workspace_name: ws_name,
         name: p.get("name")?.as_str()?.to_string(),
         color: p.get("color").and_then(|v| v.as_str()).map(str::to_string),
-        is_inbox: p
-            .get("inbox_project")
-            .or_else(|| p.get("is_inbox_project"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        is_favorite: p
-            .get("is_favorite")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
-        is_shared: p
-            .get("shared")
-            .or_else(|| p.get("is_shared"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
+        is_inbox: val_as_bool(p.get("inbox_project").or_else(|| p.get("is_inbox_project"))),
+        is_favorite: val_as_bool(p.get("is_favorite")),
+        is_shared: val_as_bool(p.get("shared").or_else(|| p.get("is_shared"))),
         sort_order: p
             .get("child_order")
             .or_else(|| p.get("order"))
@@ -799,10 +900,7 @@ fn parse_filter(f: &Value) -> Option<RemoteTaskFilter> {
         name: f.get("name")?.as_str()?.to_string(),
         query: f.get("query")?.as_str()?.to_string(),
         color: f.get("color").and_then(|v| v.as_str()).map(str::to_string),
-        is_favorite: f
-            .get("is_favorite")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
+        is_favorite: val_as_bool(f.get("is_favorite")),
         sort_order: f.get("item_order").and_then(|v| v.as_i64()).unwrap_or(0),
     })
 }
@@ -821,10 +919,7 @@ fn parse_task(
         .and_then(|d| d.get("string"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let is_recurring = due
-        .and_then(|d| d.get("is_recurring"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let is_recurring = val_as_bool(due.and_then(|d| d.get("is_recurring")));
     let deadline = i
         .get("deadline")
         .and_then(|d| {
@@ -868,11 +963,7 @@ fn parse_task(
         assignee_remote_id: id_to_string(i.get("responsible_uid").or_else(|| i.get("assignee_id"))),
         labels,
         comment_count,
-        completed: i
-            .get("checked")
-            .or_else(|| i.get("is_completed"))
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false),
+        completed: val_as_bool(i.get("checked").or_else(|| i.get("is_completed"))),
         remote_url: i
             .get("url")
             .and_then(|v| v.as_str())
@@ -1011,6 +1102,9 @@ mod tests {
                     ("GET", "/workspaces") => {
                         json!({ "results": [{ "id": "ws-1", "name": "Company" }] })
                     }
+                    ("GET", "/folders?workspace_id=ws-1&limit=200") => {
+                        json!({ "results": [{ "id": "f-1", "workspace_id": "ws-1", "name": "Operations", "child_order": 0 }] })
+                    }
                     ("GET", "/folders") => {
                         json!({ "results": [{ "id": "f-1", "workspace_id": "ws-1", "name": "Operations", "child_order": 0 }] })
                     }
@@ -1075,5 +1169,105 @@ mod tests {
         p.set_task_completed("t-2", true).await.unwrap();
         let c = p.create_comment("t-2", "Done!").await.unwrap();
         assert_eq!(c.content_md, "Done!");
+    }
+
+    #[tokio::test]
+    async fn full_sync_paginates_workspace_folders_when_sync_omits_them() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..4 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (method, path, _) = read_req(&mut s).await;
+                let resp = match (method.as_str(), path.as_str()) {
+                    ("POST", "/sync") => json!({
+                        "sync_token": "tok-pag",
+                        "user": { "id": 100, "full_name": "Alex Rivera" },
+                        "projects": [
+                            { "id": "p-1", "name": "Auction Ops", "workspace_id": "ws-9", "folder_id": "f-a" },
+                            { "id": "p-2", "name": "Month End", "workspace_id": "ws-9", "folder_id": "f-b" }
+                        ],
+                        "sections": [],
+                        "collaborators": [],
+                        "filters": [],
+                        "items": [],
+                        "notes": []
+                    }),
+                    ("GET", "/workspaces") => {
+                        json!({ "workspaces": [{ "id": "ws-9", "name": "Team Workspace" }] })
+                    }
+                    ("GET", "/folders?workspace_id=ws-9&limit=200") => {
+                        json!({
+                            "results": [{ "id": "f-a", "workspace_id": "ws-9", "name": "Operations", "child_order": 0 }],
+                            "next_cursor": "cur-2"
+                        })
+                    }
+                    ("GET", "/folders?workspace_id=ws-9&limit=200&cursor=cur-2") => {
+                        json!({
+                            "results": [{ "id": "f-b", "workspace_id": "ws-9", "name": "Finance", "child_order": 1 }],
+                            "next_cursor": null
+                        })
+                    }
+                    _ => panic!("Unexpected request: {method} {path}"),
+                };
+                write_resp(&mut s, "200 OK", &resp).await;
+            }
+        });
+
+        let p = TodoistProvider::with_base_url(format!("http://{addr}"), "secret").unwrap();
+        let snap = p.full_sync().await.unwrap();
+        assert_eq!(snap.workspaces.len(), 1);
+        assert_eq!(snap.workspaces[0].name, "Team Workspace");
+        assert_eq!(snap.folders.len(), 2);
+        assert_eq!(snap.folders[0].name, "Operations");
+        assert_eq!(snap.folders[1].name, "Finance");
+        assert_eq!(
+            snap.folders[1].workspace_name.as_deref(),
+            Some("Team Workspace")
+        );
+    }
+
+    #[tokio::test]
+    async fn full_sync_parses_numeric_ids_and_integer_flags_directly_from_sync() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (method, path, _) = read_req(&mut s).await;
+                let resp = match (method.as_str(), path.as_str()) {
+                    ("POST", "/sync") => json!({
+                        "sync_token": "tok-num",
+                        "user": { "id": 42, "full_name": "Alex Rivera" },
+                        "workspaces": [{ "id": 77, "name": "Operations Hub" }],
+                        "folders": [{ "id": 88, "workspace_id": 77, "name": "Logistics", "default_order": 1 }],
+                        "projects": [{ "id": 99, "workspace_id": 77, "folder_id": 88, "name": "Shipping", "shared": 1, "is_favorite": 1 }],
+                        "sections": [],
+                        "collaborators": [],
+                        "filters": [{ "id": 55, "name": "Urgent", "query": "p1", "is_favorite": 1 }],
+                        "items": [],
+                        "notes": []
+                    }),
+                    ("GET", "/workspaces") => json!({ "results": [] }),
+                    _ => json!({}),
+                };
+                write_resp(&mut s, "200 OK", &resp).await;
+            }
+        });
+
+        let p = TodoistProvider::with_base_url(format!("http://{addr}"), "secret").unwrap();
+        let snap = p.full_sync().await.unwrap();
+        assert_eq!(snap.workspaces[0].remote_id, "77");
+        assert_eq!(snap.workspaces[0].name, "Operations Hub");
+        assert_eq!(snap.folders[0].remote_id, "88");
+        assert_eq!(
+            snap.folders[0].workspace_name.as_deref(),
+            Some("Operations Hub")
+        );
+        assert!(snap.projects[0].is_shared);
+        assert!(snap.projects[0].is_favorite);
+        assert!(snap.filters[0].is_favorite);
     }
 }

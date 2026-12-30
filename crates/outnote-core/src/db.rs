@@ -3129,10 +3129,20 @@ mod tests {
             Some("tp-2")
         );
         assert!(!reloaded.paragraph_spotlight);
+        assert_eq!(reloaded.task_font_size, None);
+        assert_eq!(reloaded.task_density, "cozy");
+        assert_eq!(reloaded.task_width, "comfortable");
         let mut s2 = reloaded;
         s2.paragraph_spotlight = true;
+        s2.task_font_size = Some(13);
+        s2.task_density = "compact".into();
+        s2.task_width = "wide".into();
         db.save_settings(&s2).unwrap();
-        assert!(db.get_settings().unwrap().paragraph_spotlight);
+        let saved = db.get_settings().unwrap();
+        assert!(saved.paragraph_spotlight);
+        assert_eq!(saved.task_font_size, Some(13));
+        assert_eq!(saved.task_density, "compact");
+        assert_eq!(saved.task_width, "wide");
 
         let with_tasks = db
             .create_note(

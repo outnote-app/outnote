@@ -42,6 +42,7 @@ import type {
   FontFamilyId,
   Note,
   OutlineNotification,
+  TaskDensityId,
   ThemeId,
   Workspace,
 } from "../lib/types";
@@ -221,6 +222,12 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   };
 
   const adjustFontSize = (delta: number) => {
+    if (appMode === "tasks") {
+      const current = settings.taskFontSize ?? settings.fontSize ?? 15;
+      const next = Math.max(12, Math.min(24, current + delta));
+      setSetting("taskFontSize", next);
+      return;
+    }
     const next = Math.max(12, Math.min(24, (settings.fontSize || 15) + delta));
     setSetting("fontSize", next);
   };
@@ -756,12 +763,18 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                       </button>
                       <button
                         type="button"
-                        title="Reset to 15px"
+                        title={appMode === "tasks" ? "Reset task text size to 14px" : "Reset to 15px"}
                         className="text-[11.5px] font-medium tabular-nums"
                         style={{ color: "var(--text-primary)" }}
-                        onClick={() => setSetting("fontSize", 15)}
+                        onClick={() =>
+                          appMode === "tasks"
+                            ? setSetting("taskFontSize", 14)
+                            : setSetting("fontSize", 15)
+                        }
                       >
-                        {settings.fontSize || 15}px
+                        {appMode === "tasks"
+                          ? `${settings.taskFontSize ?? settings.fontSize ?? 15}px`
+                          : `${settings.fontSize || 15}px`}
                       </button>
                       <button
                         type="button"
@@ -817,107 +830,184 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   </div>
                 </div>
 
-                <div
-                  className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  Line Spacing
-                </div>
-                <div className="grid grid-cols-3 gap-1.5 mb-3">
-                  {LINE_HEIGHTS.map((lh) => (
-                    <button
-                      key={lh.label}
-                      onClick={() => setSetting("lineHeight", lh.value)}
-                      className="rounded-lg py-1 text-[11.5px]"
-                      style={segBtn(Math.abs((settings.lineHeight || 1.65) - lh.value) < 0.05)}
+                {appMode === "tasks" ? (
+                  <>
+                    <div
+                      className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider flex items-center justify-between"
+                      style={{ color: "var(--text-muted)" }}
                     >
-                      {lh.label}
-                    </button>
-                  ))}
-                </div>
+                      <span>Task Density</span>
+                      {(settings.taskDensity ?? "cozy") === "compact" && (
+                        <span className="font-normal normal-case tracking-normal text-[10px]">
+                          Single-line rows
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 mb-3">
+                      {(
+                        [
+                          ["compact", "Compact"],
+                          ["cozy", "Cozy"],
+                          ["relaxed", "Relaxed"],
+                        ] as Array<[TaskDensityId, string]>
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          onClick={() => setSetting("taskDensity", id)}
+                          className="rounded-lg py-1 text-[11.5px]"
+                          style={segBtn((settings.taskDensity ?? "cozy") === id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
 
-                <div
-                  className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
-                  style={{ color: "var(--text-muted)" }}
-                >
-                  Width
-                </div>
-                <div className="grid grid-cols-4 gap-1 mb-3">
-                  {(
-                    [
-                      ["narrow", "Narrow"],
-                      ["comfortable", "Medium"],
-                      ["wide", "Wide"],
-                      ["full", "Full"],
-                    ] as Array<[EditorWidthId, string]>
-                  ).map(([id, label]) => (
-                    <button
-                      key={id}
-                      onClick={() => setSetting("editorWidth", id)}
-                      className="rounded-lg py-1 text-[11px]"
-                      style={segBtn(settings.editorWidth === id)}
+                    <div
+                      className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--text-muted)" }}
                     >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                      Task Width
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 mb-3">
+                      {(
+                        [
+                          ["narrow", "Narrow"],
+                          ["comfortable", "Medium"],
+                          ["wide", "Wide"],
+                          ["full", "Full"],
+                        ] as Array<[EditorWidthId, string]>
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          onClick={() => setSetting("taskWidth", id)}
+                          className="rounded-lg py-1 text-[11px]"
+                          style={segBtn((settings.taskWidth ?? "comfortable") === id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
 
-                <div
-                  className="grid grid-cols-2 gap-y-2 gap-x-3 pt-2.5 text-[12px]"
-                  style={{ borderTop: "1px solid var(--border-subtle)" }}
-                >
-                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
-                    <span>Typewriter</span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(settings.typewriterMode)}
-                      onChange={(e) => setSetting("typewriterMode", e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[#d44d49]"
-                    />
-                  </label>
-                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
-                    <span>Word count</span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(settings.showWordCount)}
-                      onChange={(e) => setSetting("showWordCount", e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[#d44d49]"
-                    />
-                  </label>
-                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
-                    <span>Auto-sync</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.autoSync}
-                      onChange={(e) => setSetting("autoSync", e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[#d44d49]"
-                    />
-                  </label>
-                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
-                    <span>Spellcheck</span>
-                    <input
-                      type="checkbox"
-                      checked={settings.spellcheck}
-                      onChange={(e) => setSetting("spellcheck", e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[#d44d49]"
-                    />
-                  </label>
-                  <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
-                    <span>Spotlight</span>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(settings.paragraphSpotlight)}
-                      onChange={(e) => setSetting("paragraphSpotlight", e.target.checked)}
-                      className="h-3.5 w-3.5 accent-[#d44d49]"
-                    />
-                  </label>
-                </div>
+                    <div
+                      className="flex items-center justify-between pt-2.5 text-[12px]"
+                      style={{ borderTop: "1px solid var(--border-subtle)" }}
+                    >
+                      <label className="flex w-full items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                        <span>Auto-sync</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.autoSync}
+                          onChange={(e) => setSetting("autoSync", e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[#d44d49]"
+                        />
+                      </label>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div
+                      className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Line Spacing
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 mb-3">
+                      {LINE_HEIGHTS.map((lh) => (
+                        <button
+                          key={lh.label}
+                          onClick={() => setSetting("lineHeight", lh.value)}
+                          className="rounded-lg py-1 text-[11.5px]"
+                          style={segBtn(Math.abs((settings.lineHeight || 1.65) - lh.value) < 0.05)}
+                        >
+                          {lh.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div
+                      className="mb-1.5 text-[10.5px] font-semibold uppercase tracking-wider"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Width
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 mb-3">
+                      {(
+                        [
+                          ["narrow", "Narrow"],
+                          ["comfortable", "Medium"],
+                          ["wide", "Wide"],
+                          ["full", "Full"],
+                        ] as Array<[EditorWidthId, string]>
+                      ).map(([id, label]) => (
+                        <button
+                          key={id}
+                          onClick={() => setSetting("editorWidth", id)}
+                          className="rounded-lg py-1 text-[11px]"
+                          style={segBtn(settings.editorWidth === id)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div
+                      className="grid grid-cols-2 gap-y-2 gap-x-3 pt-2.5 text-[12px]"
+                      style={{ borderTop: "1px solid var(--border-subtle)" }}
+                    >
+                      <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                        <span>Typewriter</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.typewriterMode)}
+                          onChange={(e) => setSetting("typewriterMode", e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[#d44d49]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                        <span>Word count</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.showWordCount)}
+                          onChange={(e) => setSetting("showWordCount", e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[#d44d49]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                        <span>Auto-sync</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.autoSync}
+                          onChange={(e) => setSetting("autoSync", e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[#d44d49]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                        <span>Spellcheck</span>
+                        <input
+                          type="checkbox"
+                          checked={settings.spellcheck}
+                          onChange={(e) => setSetting("spellcheck", e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[#d44d49]"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between cursor-pointer" style={{ color: "var(--text-primary)" }}>
+                        <span>Spotlight</span>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(settings.paragraphSpotlight)}
+                          onChange={(e) => setSetting("paragraphSpotlight", e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[#d44d49]"
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
 
                 <div
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.5.0</span>
+                  <span>OutNote v1.6.0</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"
@@ -1154,7 +1244,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         <button
           className="icon-btn"
           onClick={onOpenWorkspaces}
-          title="Workspaces & Connections"
+          title="Connections"
           aria-label="Workspaces"
         >
           <Layers size={14} strokeWidth={1.75} />

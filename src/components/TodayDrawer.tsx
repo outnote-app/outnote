@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
 import { ArrowRight, Check, Plus, X } from "lucide-react";
+import { isPersonalScheduleTask } from "../lib/taskFilters";
 import { parseTaskQuickAdd } from "../lib/taskQuickAdd";
 import type { TaskCollaborator, TaskItem, TaskProject } from "../lib/types";
 
@@ -9,6 +10,7 @@ interface TodayDrawerProps {
   tasks: TaskItem[];
   projects: TaskProject[];
   collaborators: TaskCollaborator[];
+  myRemoteUserId?: string | null;
   onToggleComplete: (taskId: string, completed: boolean) => void;
   onQuickAdd: (rawText: string, projectId: string | null) => Promise<void>;
   onOpenFullTasks: () => void;
@@ -31,6 +33,7 @@ export const TodayDrawer: React.FC<TodayDrawerProps> = ({
   tasks,
   projects,
   collaborators,
+  myRemoteUserId = null,
   onToggleComplete,
   onQuickAdd,
   onOpenFullTasks,
@@ -43,9 +46,15 @@ export const TodayDrawer: React.FC<TodayDrawerProps> = ({
   const dueTasks = useMemo(
     () =>
       tasks
-        .filter((t) => !t.completed && t.dueDate && t.dueDate.slice(0, 10) <= today)
+        .filter(
+          (t) =>
+            !t.completed &&
+            isPersonalScheduleTask(t, myRemoteUserId) &&
+            t.dueDate &&
+            t.dueDate.slice(0, 10) <= today,
+        )
         .sort((a, b) => (a.dueDate || "").localeCompare(b.dueDate || "")),
-    [tasks, today],
+    [tasks, today, myRemoteUserId],
   );
 
   const projectNameById = useMemo(

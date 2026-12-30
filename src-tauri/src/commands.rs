@@ -1727,12 +1727,22 @@ pub async fn reschedule_overdue_to_today(
     let today = Utc::now().format("%Y-%m-%d").to_string();
     let overdue: Vec<TaskItem> = {
         let db = state.db.lock().map_err(err_str)?;
-        db.get_tasks_workspace_data(Some(&aid))
-            .map_err(err_str)?
-            .tasks
+        let data = db.get_tasks_workspace_data(Some(&aid)).map_err(err_str)?;
+        let my_uid = data
+            .accounts
+            .iter()
+            .find(|a| a.id == aid)
+            .and_then(|a| a.remote_user_id.as_deref())
+            .map(str::to_string);
+        data.tasks
             .into_iter()
             .filter(|t| {
+                let is_mine = t.assignee_id.is_none()
+                    || my_uid
+                        .as_deref()
+                        .is_some_and(|u| t.assignee_id.as_deref() == Some(u));
                 !t.completed
+                    && is_mine
                     && t.due_date
                         .as_deref()
                         .map(|d| d.len() >= 10 && &d[..10] < today.as_str())

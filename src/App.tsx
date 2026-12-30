@@ -29,6 +29,7 @@ import {
   pickSaveMarkdownPath,
   slugifyFilename,
 } from "./lib/api";
+import { isPersonalScheduleTask } from "./lib/taskFilters";
 import {
   checkForAppUpdate,
   type AppUpdateHandle,
@@ -1429,9 +1430,13 @@ export default function App() {
   const todayTaskCount = useMemo(
     () =>
       tasksData.tasks.filter(
-        (t) => !t.completed && t.dueDate && t.dueDate.slice(0, 10) <= todayIsoStr,
+        (t) =>
+          !t.completed &&
+          isPersonalScheduleTask(t, activeTaskAccount?.remoteUserId) &&
+          t.dueDate &&
+          t.dueDate.slice(0, 10) <= todayIsoStr,
       ).length,
-    [tasksData.tasks, todayIsoStr],
+    [tasksData.tasks, todayIsoStr, activeTaskAccount?.remoteUserId],
   );
   const noteTasksOpenCount = useMemo(
     () => tasksData.noteTasks.filter((nt) => !nt.checked).length,
@@ -1998,7 +2003,11 @@ export default function App() {
     async (noteId: string) => {
       const today = isoToday();
       const due = tasksData.tasks.filter(
-        (t) => !t.completed && t.dueDate && t.dueDate.slice(0, 10) <= today,
+        (t) =>
+          !t.completed &&
+          isPersonalScheduleTask(t, activeTaskAccount?.remoteUserId) &&
+          t.dueDate &&
+          t.dueDate.slice(0, 10) <= today,
       );
       if (due.length === 0) return;
       const note = await api.getNote(noteId);
@@ -2022,7 +2031,7 @@ export default function App() {
       setExternalReloadVersion((v) => v + 1);
       showToast(`Pulled ${due.length} task${due.length === 1 ? "" : "s"} into note`);
     },
-    [tasksData.tasks, tasksData.projects, refreshTasksData, refreshData, scope, filterQuery, sortBy, showToast],
+    [tasksData.tasks, tasksData.projects, activeTaskAccount?.remoteUserId, refreshTasksData, refreshData, scope, filterQuery, sortBy, showToast],
   );
 
   const handleQuickCaptureNote = useCallback(
@@ -2421,6 +2430,7 @@ export default function App() {
               onOpenIntegrations={() => setWorkspacesOpen(true)}
             />
             <TaskSheet
+              settings={settings}
               scope={taskScope}
               account={activeTaskAccount}
               projects={tasksData.projects}
@@ -2543,6 +2553,7 @@ export default function App() {
               tasks={tasksData.tasks}
               projects={tasksData.projects}
               collaborators={tasksData.collaborators}
+              myRemoteUserId={activeTaskAccount?.remoteUserId ?? null}
               onToggleComplete={(tid, completed) => void handleToggleTaskComplete(tid, completed)}
               onQuickAdd={(text, projectId) => handleQuickAddTask(text, projectId)}
               onOpenFullTasks={() => {
@@ -2706,6 +2717,7 @@ export default function App() {
         onClose={() => setWorkspacesOpen(false)}
         workspaces={workspaces}
         taskAccounts={tasksData.accounts}
+        expiredWorkspaceIds={authExpiredWsIds}
         onWorkspaceAdded={(ws) => void handleWorkspaceAdded(ws)}
         onDeleteWorkspace={(id) => void handleDeleteWorkspace(id)}
         onSyncWorkspace={(id) => void handleSync(id, false)}

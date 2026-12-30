@@ -4,6 +4,7 @@ export type ConflictResolution = "keep_mine" | "use_remote" | "save_copy";
 export type ThemeId = "paper-light" | "warm-sepia" | "dark-graphite";
 export type FontFamilyId = "sans" | "serif" | "mono";
 export type EditorWidthId = "narrow" | "comfortable" | "wide" | "full";
+export type TaskDensityId = "compact" | "cozy" | "relaxed";
 export type NoteSortBy = "updated" | "title" | "created";
 
 export interface Workspace {
@@ -256,6 +257,9 @@ export interface AppSettings {
   noteTaskProjects?: Record<string, string>;
   collectionTaskProjects?: Record<string, string>;
   paragraphSpotlight?: boolean;
+  taskFontSize?: number | null;
+  taskDensity?: TaskDensityId;
+  taskWidth?: EditorWidthId;
 }
 
 export interface PromoteTaskOptions {

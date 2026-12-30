@@ -1,3 +1,4 @@
+import { isPersonalScheduleTask } from "./taskFilters";
 import type {
   AppSettings,
   ArchivedAndDeletedDocs,
@@ -631,6 +632,9 @@ Tagged #ops/releases #eng/docs.`,
     noteTaskProjects: {},
     collectionTaskProjects: {},
     paragraphSpotlight: false,
+    taskFontSize: null,
+    taskDensity: "cozy",
+    taskWidth: "comfortable",
   };
 
   const comments: OutlineComment[] = [
@@ -1064,6 +1068,30 @@ Tagged #ops/releases #eng/docs.`,
       remoteUrl: "https://app.todoist.com/app/task/td-104",
       linkedNoteId: null,
       sortOrder: 4,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+    {
+      id: "ti-team-today",
+      accountId: "ta-demo",
+      remoteId: "td-106",
+      projectId: "tp-auction",
+      sectionId: "ts-ops-today",
+      parentTaskId: null,
+      title: "Verify carrier intake manifest",
+      descriptionMd: "Double-check afternoon freight batch counts with dispatch.",
+      dueDate: isoOffset(-1),
+      dueString: "yesterday",
+      isRecurring: false,
+      deadline: null,
+      priority: 2,
+      assigneeId: "td-u-priya",
+      labels: ["ops"],
+      commentCount: 0,
+      completed: false,
+      remoteUrl: "https://app.todoist.com/app/task/td-106",
+      linkedNoteId: null,
+      sortOrder: 5,
       createdAt: yesterday,
       updatedAt: earlier,
     },
@@ -2307,9 +2335,15 @@ export const api = {
   async rescheduleOverdueToToday(): Promise<number> {
     if (isTauri) return tauriInvoke("reschedule_overdue_to_today", { accountId: null });
     const today = demoTodayIso();
+    const myUid = demo.taskAccounts[0]?.remoteUserId ?? null;
     let count = 0;
     for (const t of demo.taskItems) {
-      if (!t.completed && t.dueDate && t.dueDate.slice(0, 10) < today) {
+      if (
+        !t.completed &&
+        isPersonalScheduleTask(t, myUid) &&
+        t.dueDate &&
+        t.dueDate.slice(0, 10) < today
+      ) {
         t.dueDate = today;
         t.dueString = "today";
         count += 1;

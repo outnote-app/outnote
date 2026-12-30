@@ -7,11 +7,14 @@ import {
   ChevronRight,
   Droplet,
   FileCheck2,
+  Folder,
+  FolderOpen,
   Hash,
   Inbox,
   RefreshCw,
   UserCheck,
 } from "lucide-react";
+import { matchesTaskFilterQuery } from "../lib/taskFilters";
 import type {
   TaskAccount,
   TaskFilter,
@@ -111,8 +114,20 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
     return Array.from(map.values());
   }, [projects, folders]);
 
+  const todayStr = useMemo(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  }, []);
+
   const favFilters = filters.filter((f) => f.isFavorite);
   const favProjects = projects.filter((p) => p.isFavorite && !p.isInbox);
+
+  const filterCount = (query: string) =>
+    tasks.filter(
+      (t) =>
+        !t.parentTaskId &&
+        matchesTaskFilterQuery(t, query, account?.remoteUserId, todayStr),
+    ).length;
 
   const toggleFolder = (fid: string) => {
     setCollapsedFolders((prev) => {
@@ -228,6 +243,7 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
                 { kind: "filter", filterId: f.id },
                 f.name,
                 <Droplet size={13} strokeWidth={1.7} />,
+                filterCount(f.query),
               ),
             )}
             {favProjects.map((p) =>
@@ -265,7 +281,21 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
 
         {/* Team / Company Workspaces & Folders */}
         {workspaceGroups.map((ws) => {
-          const rootProjects = ws.projects.filter((p) => !p.folderId);
+          const matchedFolderIds = new Set<string>();
+          for (const f of ws.folders) {
+            matchedFolderIds.add(f.id);
+            matchedFolderIds.add(f.remoteId);
+          }
+          const sortedProjects = [...ws.projects].sort(
+            (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name),
+          );
+          const sortedFolders = [...ws.folders].sort(
+            (a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name),
+          );
+          // Never hide projects whose folder metadata wasn't returned by Todoist
+          const rootProjects = sortedProjects.filter(
+            (p) => !p.folderId || !matchedFolderIds.has(p.folderId),
+          );
           return (
             <div key={ws.id} className="mt-5 space-y-0.5">
               <div
@@ -283,9 +313,15 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
                   openByProject.get(p.id),
                 ),
               )}
-              {ws.folders.map((f) => {
-                const fProjects = ws.projects.filter((p) => p.folderId === f.remoteId || p.folderId === f.id);
+              {sortedFolders.map((f) => {
+                const fProjects = sortedProjects.filter(
+                  (p) => p.folderId === f.remoteId || p.folderId === f.id,
+                );
                 const collapsed = collapsedFolders.has(f.id);
+                const folderOpenCount = fProjects.reduce(
+                  (acc, p) => acc + (openByProject.get(p.id) || 0),
+                  0,
+                );
                 return (
                   <div key={f.id}>
                     <button
@@ -295,14 +331,27 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
                       style={{ color: "var(--text-secondary)" }}
                     >
                       {collapsed ? (
-                        <ChevronRight size={11} className="opacity-60" />
+                        <ChevronRight size={11} className="shrink-0 opacity-60" />
                       ) : (
-                        <ChevronDown size={11} className="opacity-60" />
+                        <ChevronDown size={11} className="shrink-0 opacity-60" />
                       )}
-                      <span className="truncate">{f.name}</span>
+                      {collapsed ? (
+                        <Folder size={12.5} strokeWidth={1.7} className="shrink-0 opacity-70" />
+                      ) : (
+                        <FolderOpen size={12.5} strokeWidth={1.7} className="shrink-0 opacity-70" />
+                      )}
+                      <span className="flex-1 truncate">{f.name}</span>
+                      {collapsed && folderOpenCount > 0 && (
+                        <span
+                          className="text-[10.5px] font-normal tabular-nums"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          {folderOpenCount}
+                        </span>
+                      )}
                     </button>
                     {!collapsed && (
-                      <div className="pl-3 space-y-0.5">
+                      <div className="pl-3.5 space-y-0.5">
                         {fProjects.map((p) =>
                           renderItem(
                             p.id,
