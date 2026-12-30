@@ -25,7 +25,7 @@ Full Windows desktop compilation and `.msi` / `.exe` installer bundling run in G
 
 Before cutting or publishing any new release (`vX.Y.Z`):
 
-1. **Sync version numbers** across `Cargo.toml`, `package.json`, `src-tauri/tauri.conf.json`, `crates/outnote-core/src/providers/outline.rs` (`User-Agent`), `src/components/HeaderBar.tsx`, and `README.md`.
+1. **Sync version numbers & roadmaps** across `Cargo.toml`, `package.json`, `src-tauri/tauri.conf.json`, `crates/outnote-core/src/providers/outline.rs` (`User-Agent`), `crates/outnote-core/src/providers/todoist.rs` (`User-Agent`), `src/components/HeaderBar.tsx`, and `README.md` — and keep both `ROADMAP.md` and the `## Roadmap` section in `README.md` up to date so shipped milestones and upcoming phases never drift out of sync.
 2. **Refresh README screenshots** with clean-room sample data:
    ```bash
    pnpm build && pnpm screenshots
@@ -40,7 +40,7 @@ Before cutting or publishing any new release (`vX.Y.Z`):
 - **Generic & clean-room:** OutNote is a general-purpose community project. Never hardcode private/company domains, emails, credentials, or internal deployment details.
 - **Safe HTTP auth handling:** Disable automatic redirects on Outline RPC calls so proxy login redirects surface as `OutNoteError::AuthExpired`. Never send `Authorization` or `Cookie` headers to cross-origin URLs during attachment downloads or presigned uploads.
 - **Conflict safety:** Never silently overwrite an Outline document whose remote `revision` is greater than the local base `remote_revision`.
-- **Daily maintainer & roadmap workflow:** `ROADMAP.md` is the source of truth for daily engineering PRs. Keep UI changes strictly aligned with OutNote's Bear-inspired calm minimalist design (no noisy permanent toolbars or visual clutter).
+- **Daily maintainer & roadmap workflow:** `ROADMAP.md` is the source of truth for daily engineering PRs. Whenever a roadmap item or release ships, update **both** `ROADMAP.md` and the `## Roadmap` section in `README.md` so the public README always reflects shipped features and remaining phases accurately. Keep UI changes strictly aligned with OutNote's Bear-inspired calm minimalist design (no noisy permanent toolbars or visual clutter).
 - **Autonomous / AI maintainer safety guardrails:**
   - **Self-authored roadmap & bug-fix PRs:** Automated maintainer agents building work from `ROADMAP.md` (or agreed maintainer roadmap/instructions) should open a PR on a branch (never push directly to `main`), wait for all GitHub Actions CI checks (`rust-core`, `frontend`, `build-windows`) to pass, and **merge to `main` automatically** — no human approval is required for self-authored roadmap PRs.
   - **External contributors & bots (human review required):** Automated agents may triage issues, check upstream `outline/outline` releases, and review external PRs (adding labels and welcoming comments without executing untrusted code), but must **never** auto-merge PRs or auto-implement unvetted feature requests submitted by other people or external bots without explicit human review and approval.

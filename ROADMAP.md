@@ -31,9 +31,9 @@ Focus: complete Outline parity quietly without adding clutter, and make OutNote 
 - [x] **Bear Craft, Daily Notes & Keyboard-First Flow (v1.5.0):** Collapsible headings (`H1`–`H3`) & floating Table of Contents (`Ctrl+Shift+O`), Daily Note (`Ctrl+Shift+T`) with *Pull today's tasks ↓*, Note List checklist progress rings, drag notes to move/tag, Undo toast (`Ctrl+Z`), live Todoist pill refresh, Paragraph Spotlight, Global Quick Capture (`Ctrl+Alt+Space`), System Tray, and keyboard-first Things 3 task navigation
 - [x] **Connections Redesign, Personal Today & Tasks Density (v1.6.0):** Calm 3-step Connections modal (`Overview → Add Connection → Provider Setup` with Outline SSO/Token clearly scoped inside Outline & muted roadmap footer), personal `Today`/`Upcoming` filtering matching Todoist with quiet *Show team (N)* toggle and safe overdue reschedule, contextual Tasks Appearance (*Text Size*, *Task Density* with single-line Compact rows, *Task Width*), and paginated Todoist workspace/folder sync with orphan-project safety net
 - [x] **Outline Wave 3 (v1.7.0):** Document emoji icons, PDF/file attachment cards, and cross-workspace tag unification
+- [x] **Bear Context Menu, Independent Tasks Sidebar & Todoist Folder Polish (v1.7.1 – v1.7.4):** Bear-designed theme-aware context menu across Editor, Note List, Tasks, and canvas; decoupled Notes vs. Tasks sidebar visibility (`Ctrl+1`); Todoist Sync API v1 team workspace/folder loading & project subtitles; and persistent Todoist folder/workspace collapse state across mode switches and restarts
 - [ ] Drag-and-drop note moving across collections and sub-note reparenting
 - [ ] Image drag-and-drop, paste preview polish, and inline image width controls
-- [ ] Global quick-capture hotkey (`Ctrl+Alt+N`) and optional system tray
 - [ ] PDF and clean styled HTML export (alongside Markdown export)
 - [ ] macOS Universal binary (Apple Silicon + Intel)
 - [ ] Package manager distribution: **WinGet**, **Homebrew Cask**, and **Flatpak / AUR**
@@ -41,7 +41,7 @@ Focus: complete Outline parity quietly without adding clutter, and make OutNote 
 
 ---
 
-## Phase 2 — Any Markdown-Powered Site & Real-Time (v1.2)
+## Phase 2 — Any Markdown-Powered Site & Real-Time
 
 Focus: evolve `crates/outnote-core`'s `WorkspaceProvider` trait so OutNote becomes a universal, calm desktop editor for Markdown everywhere.
 
@@ -53,9 +53,10 @@ Focus: evolve `crates/outnote-core`'s `WorkspaceProvider` trait so OutNote becom
 
 ---
 
-## Phase 3 — Quiet Task Bridge & Mobile (v1.3 → v2.0)
+## Phase 3 — Expanded Task Connectors & Mobile (v2.0)
 
 Focus: selective, zero-clutter power features and taking the same Rust core to phones and tablets.
 
-- [x] **Opt-in Task Sync Bridge (Todoist shipped in v1.3.0):** two-way checkbox completion sync without turning OutNote into a noisy project manager (Linear / GitHub Issues next via `TaskProvider` trait)
+- [x] **Opt-in Task Sync Bridge — Todoist (v1.3 – v1.7):** two-way Note ↔ Todoist checkbox completion sync, personal Today/Upcoming, contextual Tasks density, and team folder support without turning OutNote into a noisy project manager
+- [ ] **Additional opt-in Task connectors:** **Linear** and **GitHub Issues** via `TaskProvider` trait
 - [ ] **Android & iOS mobile apps** via **Tauri v2 Mobile**, reusing `crates/outnote-core` (SQLite + FTS5 + providers + sync) with a touch-friendly responsive UI
