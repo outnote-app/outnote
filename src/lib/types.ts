@@ -250,6 +250,7 @@ export interface AppSettings {
   syncIntervalSecs: number;
   spellcheck: boolean;
   showSidebar: boolean;
+  showTasksSidebar?: boolean;
   showNoteList: boolean;
   lastWorkspaceId: string | null;
   lastNoteId: string | null;

@@ -345,9 +345,13 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </span>
         <button
           className="icon-btn"
-          data-active={appMode === "notes" && showSidebar}
+          data-active={showSidebar}
           onClick={onToggleSidebar}
-          title="Toggle Sidebar (Ctrl+1)"
+          title={
+            appMode === "tasks"
+              ? "Toggle Tasks Sidebar (Ctrl+1)"
+              : "Toggle Sidebar (Ctrl+1)"
+          }
           aria-label="Toggle Sidebar"
         >
           <PanelLeft size={15} strokeWidth={1.75} />
@@ -356,7 +360,11 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           className="icon-btn"
           data-active={appMode === "notes" && showNoteList}
           onClick={onToggleNoteList}
-          title="Toggle Note List (Ctrl+2)"
+          title={
+            appMode === "tasks"
+              ? "Back to Notes (Ctrl+2)"
+              : "Toggle Note List (Ctrl+2)"
+          }
           aria-label="Toggle Note List"
         >
           <Columns2 size={15} strokeWidth={1.75} />
@@ -1007,7 +1015,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.7.1</span>
+                  <span>OutNote v1.7.2</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"

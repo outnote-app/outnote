@@ -422,6 +422,8 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub show_sidebar: bool,
     #[serde(default = "default_true")]
+    pub show_tasks_sidebar: bool,
+    #[serde(default = "default_true")]
     pub show_note_list: bool,
     #[serde(default)]
     pub last_workspace_id: Option<String>,
@@ -689,6 +691,7 @@ impl Default for AppSettings {
             sync_interval_secs: default_sync_interval(),
             spellcheck: true,
             show_sidebar: true,
+            show_tasks_sidebar: true,
             show_note_list: true,
             last_workspace_id: None,
             last_note_id: None,

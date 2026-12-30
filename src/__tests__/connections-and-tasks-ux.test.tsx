@@ -271,4 +271,41 @@ describe("OutNote v1.6.0 Connections redesign, Today personal filter, Tasks dens
     expect(within(view2.container).getByText("Team / Operations")).toBeTruthy();
     expect(within(view2.container).queryByText("Personal project")).toBeNull();
   });
+
+  it("keeps Notes and Tasks sidebars independent and lets Toggle Sidebar control Tasks sidebar in place", async () => {
+    const app = render(<App />);
+    const toggleSidebarBtn = await app.findByLabelText("Toggle Sidebar");
+    const notesSidebar = await app.findByLabelText("Sidebar");
+    expect(notesSidebar.style.width).toBe("212px");
+
+    // Hide Notes sidebar
+    fireEvent.click(toggleSidebarBtn);
+    await waitFor(() => {
+      expect(notesSidebar.style.width).toBe("0px");
+    });
+
+    // Switch to Tasks — Tasks sidebar starts visible regardless of Notes sidebar state
+    fireEvent.click(app.getByLabelText("Toggle Tasks"));
+    const tasksSidebar = await app.findByLabelText("Tasks Sidebar");
+    expect(tasksSidebar.style.width).toBe("212px");
+    expect(tasksSidebar.style.opacity).toBe("1");
+
+    // Toggle Sidebar inside Tasks collapses Tasks sidebar in place without switching back to Notes
+    fireEvent.click(toggleSidebarBtn);
+    await waitFor(() => {
+      expect(tasksSidebar.style.width).toBe("0px");
+    });
+    expect(app.queryByLabelText("Tasks Sidebar")).toBeTruthy();
+
+    // Clicking Toggle Sidebar again reopens Tasks sidebar cleanly
+    fireEvent.click(toggleSidebarBtn);
+    await waitFor(() => {
+      expect(tasksSidebar.style.width).toBe("212px");
+    });
+
+    // Returning to Notes preserves the hidden Notes sidebar state
+    fireEvent.click(app.getByLabelText("Toggle Tasks"));
+    const notesSidebarAgain = await app.findByLabelText("Sidebar");
+    expect(notesSidebarAgain.style.width).toBe("0px");
+  });
 });

@@ -77,6 +77,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   syncIntervalSecs: 60,
   spellcheck: true,
   showSidebar: true,
+  showTasksSidebar: true,
   showNoteList: true,
   lastWorkspaceId: null,
   lastNoteId: null,
@@ -595,26 +596,45 @@ export default function App() {
       setSaveStatus("saving");
       if (localSaveTimerRef.current) window.clearTimeout(localSaveTimerRef.current);
       localSaveTimerRef.current = window.setTimeout(() => {
+        localSaveTimerRef.current = null;
         void (async () => {
           const pending = pendingSaveRef.current;
           pendingSaveRef.current = null;
           if (!pending) return;
-          const updated = await api.updateNote(pending.noteId, pending.title, pending.contentMd);
-          setActiveNote((curr) => (curr?.id === pending.noteId ? updated : curr));
-          setSaveStatus("dirty");
-          await refreshData(scope, filterQuery, sortBy);
-          const ws = workspaces.find((w) => w.id === updated.workspaceId);
-          if (settingsRef.current.autoSync && ws?.kind === "outline") {
-            if (bgSyncTimerRef.current) window.clearTimeout(bgSyncTimerRef.current);
-            bgSyncTimerRef.current = window.setTimeout(() => {
-              void handleSync(ws.id, true);
-            }, 3000);
+          try {
+            const updated = await api.updateNote(pending.noteId, pending.title, pending.contentMd);
+            setActiveNote((curr) => (curr?.id === pending.noteId ? updated : curr));
+            setSaveStatus("dirty");
+            await refreshData(scope, filterQuery, sortBy);
+            const ws = workspaces.find((w) => w.id === updated.workspaceId);
+            if (settingsRef.current.autoSync && ws?.kind === "outline") {
+              if (bgSyncTimerRef.current) window.clearTimeout(bgSyncTimerRef.current);
+              bgSyncTimerRef.current = window.setTimeout(() => {
+                bgSyncTimerRef.current = null;
+                void handleSync(ws.id, true);
+              }, 3000);
+            }
+          } catch {
+            // Note may have been deleted or test state reset before debounced save fired.
           }
         })();
       }, 320);
     },
     [refreshData, scope, filterQuery, sortBy, workspaces, handleSync],
   );
+
+  useEffect(() => {
+    return () => {
+      if (localSaveTimerRef.current) {
+        window.clearTimeout(localSaveTimerRef.current);
+        localSaveTimerRef.current = null;
+      }
+      if (bgSyncTimerRef.current) {
+        window.clearTimeout(bgSyncTimerRef.current);
+        bgSyncTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const flushPendingSave = useCallback(async () => {
     if (localSaveTimerRef.current) {
@@ -1454,8 +1474,10 @@ export default function App() {
 
   const toggleSidebar = useCallback(() => {
     if (appMode === "tasks") {
-      setAppMode("notes");
-      persistSettings({ ...settingsRef.current, lastAppMode: "notes", showSidebar: true });
+      persistSettings({
+        ...settingsRef.current,
+        showTasksSidebar: !(settingsRef.current.showTasksSidebar ?? true),
+      });
       return;
     }
     persistSettings({ ...settingsRef.current, showSidebar: !settingsRef.current.showSidebar });
@@ -2214,13 +2236,20 @@ export default function App() {
 
   const toggleFocusMode = useCallback(() => {
     const curr = settingsRef.current;
+    if (appMode === "tasks") {
+      persistSettings({
+        ...curr,
+        showTasksSidebar: !(curr.showTasksSidebar ?? true),
+      });
+      return;
+    }
     const anyVisible = curr.showSidebar || curr.showNoteList;
     persistSettings({
       ...curr,
       showSidebar: !anyVisible,
       showNoteList: !anyVisible,
     });
-  }, [persistSettings]);
+  }, [appMode, persistSettings]);
 
   // Global keyboard shortcuts & Ctrl+Wheel smooth zoom
   useEffect(() => {
@@ -2417,7 +2446,7 @@ export default function App() {
       style={{ border: "1px solid var(--border-subtle)" }}
     >
       <HeaderBar
-        showSidebar={settings.showSidebar}
+        showSidebar={appMode === "tasks" ? (settings.showTasksSidebar ?? true) : settings.showSidebar}
         showNoteList={settings.showNoteList}
         onToggleSidebar={toggleSidebar}
         onToggleNoteList={toggleNoteList}
@@ -2494,7 +2523,7 @@ export default function App() {
         {appMode === "tasks" ? (
           <>
             <TasksSidebar
-              visible={settings.showSidebar}
+              visible={settings.showTasksSidebar ?? true}
               account={activeTaskAccount}
               folders={tasksData.folders}
               projects={tasksData.projects}
