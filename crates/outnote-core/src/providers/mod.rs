@@ -21,6 +21,7 @@ pub struct RemoteNote {
     pub collection_remote_id: Option<String>,
     pub parent_remote_id: Option<String>,
     pub title: String,
+    pub icon: Option<String>,
     pub content_md: String,
     pub is_draft: bool,
     pub revision: i64,
@@ -62,6 +63,36 @@ pub trait WorkspaceProvider: Send + Sync {
         title: &str,
         content_md: &str,
     ) -> Result<RemoteNote>;
+    fn supports_remote_icons(&self) -> bool {
+        false
+    }
+    async fn create_note_with_icon(
+        &self,
+        collection_remote_id: Option<&str>,
+        parent_remote_id: Option<&str>,
+        title: &str,
+        content_md: &str,
+        is_draft: bool,
+        _icon: Option<&str>,
+    ) -> Result<RemoteNote> {
+        self.create_note(
+            collection_remote_id,
+            parent_remote_id,
+            title,
+            content_md,
+            is_draft,
+        )
+        .await
+    }
+    async fn update_note_with_icon(
+        &self,
+        remote_id: &str,
+        title: &str,
+        content_md: &str,
+        _icon: Option<&str>,
+    ) -> Result<RemoteNote> {
+        self.update_note(remote_id, title, content_md).await
+    }
     async fn move_note(
         &self,
         remote_id: &str,

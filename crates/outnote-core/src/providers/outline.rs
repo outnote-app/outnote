@@ -640,6 +640,31 @@ impl OutlineProvider {
         Ok(())
     }
 
+    pub async fn update_note_icon(
+        &self,
+        remote_id: &str,
+        icon: Option<&str>,
+    ) -> Result<RemoteNote> {
+        let icon_val = match icon.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => Value::String(s.to_string()),
+            None => Value::Null,
+        };
+        let resp = self
+            .rpc(
+                "documents.update",
+                json!({
+                    "id": remote_id,
+                    "icon": icon_val,
+                }),
+            )
+            .await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in documents.update".into()))?;
+        parse_document(data)
+            .ok_or_else(|| OutNoteError::Provider("Invalid document payload".into()))
+    }
+
     pub async fn publish_note(
         &self,
         remote_id: &str,
@@ -1333,6 +1358,12 @@ fn parse_document(v: &Value) -> Option<RemoteNote> {
             .and_then(|x| x.as_str())
             .map(|s| s.to_string()),
         title,
+        icon: v
+            .get("icon")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
         content_md: text,
         is_draft,
         revision,
@@ -1466,6 +1497,10 @@ impl WorkspaceProvider for OutlineProvider {
             .ok_or_else(|| OutNoteError::Provider("Invalid document payload".into()))
     }
 
+    fn supports_remote_icons(&self) -> bool {
+        true
+    }
+
     async fn create_note(
         &self,
         collection_remote_id: Option<&str>,
@@ -1473,6 +1508,26 @@ impl WorkspaceProvider for OutlineProvider {
         title: &str,
         content_md: &str,
         is_draft: bool,
+    ) -> Result<RemoteNote> {
+        self.create_note_with_icon(
+            collection_remote_id,
+            parent_remote_id,
+            title,
+            content_md,
+            is_draft,
+            None,
+        )
+        .await
+    }
+
+    async fn create_note_with_icon(
+        &self,
+        collection_remote_id: Option<&str>,
+        parent_remote_id: Option<&str>,
+        title: &str,
+        content_md: &str,
+        is_draft: bool,
+        icon: Option<&str>,
     ) -> Result<RemoteNote> {
         let mut payload = json!({
             "title": title,
@@ -1484,6 +1539,9 @@ impl WorkspaceProvider for OutlineProvider {
         }
         if let Some(pid) = parent_remote_id {
             payload["parentDocumentId"] = json!(pid);
+        }
+        if let Some(ic) = icon.map(str::trim).filter(|s| !s.is_empty()) {
+            payload["icon"] = json!(ic);
         }
         let resp = self.rpc("documents.create", payload).await?;
         let data = resp
@@ -1506,6 +1564,35 @@ impl WorkspaceProvider for OutlineProvider {
                     "id": remote_id,
                     "title": title,
                     "text": content_md,
+                }),
+            )
+            .await?;
+        let data = resp
+            .get("data")
+            .ok_or_else(|| OutNoteError::Provider("Missing data in documents.update".into()))?;
+        parse_document(data)
+            .ok_or_else(|| OutNoteError::Provider("Invalid document payload".into()))
+    }
+
+    async fn update_note_with_icon(
+        &self,
+        remote_id: &str,
+        title: &str,
+        content_md: &str,
+        icon: Option<&str>,
+    ) -> Result<RemoteNote> {
+        let icon_val = match icon.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => Value::String(s.to_string()),
+            None => Value::Null,
+        };
+        let resp = self
+            .rpc(
+                "documents.update",
+                json!({
+                    "id": remote_id,
+                    "title": title,
+                    "text": content_md,
+                    "icon": icon_val,
                 }),
             )
             .await?;
@@ -2510,5 +2597,50 @@ mod tests {
         assert_eq!(archived[0].title, "Legacy Spec");
         let restored = provider.restore_note("doc-old").await.unwrap();
         assert_eq!(restored.content_md, "Back!");
+    }
+
+    #[tokio::test]
+    async fn wave3_document_emoji_icon_parse_update_and_clear() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (_m, _path, _headers, raw_body) = read_http_request(&mut s).await;
+                let parsed: Value = serde_json::from_str(&raw_body).unwrap_or(json!({}));
+                let icon = parsed.get("icon").cloned().unwrap_or(Value::Null);
+                let resp = json!({
+                    "data": {
+                        "id": "doc-icon",
+                        "urlId": "icon-1",
+                        "title": "Launch Checklist",
+                        "icon": icon,
+                        "text": "Ready",
+                        "revision": 2,
+                        "publishedAt": "2026-12-30T00:00:00Z",
+                        "updatedAt": "2026-12-30T00:00:00Z"
+                    }
+                });
+                write_http_response(
+                    &mut s,
+                    "200 OK",
+                    "application/json",
+                    &[],
+                    resp.to_string().as_bytes(),
+                )
+                .await;
+            }
+        });
+
+        let provider = OutlineProvider::with_api_token(&format!("http://{addr}"), "tok-1").unwrap();
+        let with_icon = provider
+            .update_note_icon("doc-icon", Some("🚀"))
+            .await
+            .unwrap();
+        assert_eq!(with_icon.icon.as_deref(), Some("🚀"));
+
+        let cleared = provider.update_note_icon("doc-icon", None).await.unwrap();
+        assert!(cleared.icon.is_none());
     }
 }

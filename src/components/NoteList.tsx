@@ -1,7 +1,14 @@
 import React, { useMemo, useState } from "react";
 import { ArrowUpDown, CalendarDays, Check, ChevronDown, ChevronRight, Pin, Search, X } from "lucide-react";
 import { buildNoteTree } from "../lib/api";
-import type { NoteSummary } from "../lib/types";
+import { extractDisplayEmoji } from "../lib/emojiIcons";
+import type { NoteSummary, Workspace } from "../lib/types";
+
+export interface TagWorkspaceOption {
+  workspaceId: string;
+  name: string;
+  count: number;
+}
 
 interface NoteListProps {
   visible: boolean;
@@ -16,6 +23,11 @@ interface NoteListProps {
   onFilterQueryChange: (q: string) => void;
   sortBy: "updated" | "title" | "created";
   onSortByChange: (s: "updated" | "title" | "created") => void;
+  workspaces?: Workspace[];
+  showWorkspaceOrigin?: boolean;
+  tagWorkspaceOptions?: TagWorkspaceOption[];
+  selectedTagWorkspaceId?: string | null;
+  onSelectTagWorkspaceId?: (workspaceId: string | null) => void;
 }
 
 function formatRelativeTime(iso: string): string {
@@ -45,10 +57,20 @@ export const NoteList: React.FC<NoteListProps> = ({
   onFilterQueryChange,
   sortBy,
   onSortByChange,
+  workspaces = [],
+  showWorkspaceOrigin = false,
+  tagWorkspaceOptions = [],
+  selectedTagWorkspaceId = null,
+  onSelectTagWorkspaceId,
 }) => {
   const [filterOpen, setFilterOpen] = useState(false);
   const [sortOpen, setSortOpen] = useState(false);
   const [collapsedParents, setCollapsedParents] = useState<Set<string>>(() => new Set());
+
+  const wsNameById = useMemo(
+    () => new Map(workspaces.map((w) => [w.id, w.name])),
+    [workspaces],
+  );
 
   const treeItems = useMemo(
     () => (groupHierarchy ? buildNoteTree(notes) : notes.map((n) => ({ note: n, children: [] }))),
@@ -68,6 +90,11 @@ export const NoteList: React.FC<NoteListProps> = ({
   const renderCard = (n: NoteSummary, isChild = false, hasChildren = false) => {
     const active = n.id === activeNoteId;
     const isCollapsed = collapsedParents.has(n.id);
+    const displayEmoji = extractDisplayEmoji(n.icon);
+    const wsOrigin =
+      showWorkspaceOrigin && workspaces.length > 1
+        ? wsNameById.get(n.workspaceId) ?? null
+        : null;
     const statusDot = n.hasConflict
       ? "var(--accent)"
       : n.localDirty
@@ -115,6 +142,11 @@ export const NoteList: React.FC<NoteListProps> = ({
               {isCollapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
             </span>
           )}
+          {displayEmoji && (
+            <span className="shrink-0 text-[13px] leading-none" aria-hidden="true">
+              {displayEmoji}
+            </span>
+          )}
           <span
             className="min-w-0 flex-1 truncate text-[13.2px] font-semibold leading-snug"
             style={{ color: "var(--text-primary)" }}
@@ -147,10 +179,13 @@ export const NoteList: React.FC<NoteListProps> = ({
         )}
 
         <div
-          className="mt-1.5 flex items-center justify-between text-[10.8px] tabular-nums"
+          className="mt-1.5 flex items-center justify-between gap-2 text-[10.8px] tabular-nums"
           style={{ color: "var(--text-muted)" }}
         >
-          <span>{formatRelativeTime(n.updatedAt)}</span>
+          <span className="truncate">
+            {formatRelativeTime(n.updatedAt)}
+            {wsOrigin ? ` · ${wsOrigin}` : ""}
+          </span>
           {totalTasks > 0 && (
             <span
               className="inline-flex items-center gap-1"
@@ -324,6 +359,44 @@ export const NoteList: React.FC<NoteListProps> = ({
                 </button>
               )}
             </div>
+          </div>
+        )}
+
+        {/* Quiet workspace filter strip when a unified #tag spans multiple workspaces */}
+        {tagWorkspaceOptions.length > 1 && onSelectTagWorkspaceId && (
+          <div
+            role="group"
+            aria-label="Filter tag by workspace"
+            className="flex flex-wrap items-center gap-1 px-2.5 pb-2"
+          >
+            <button
+              type="button"
+              onClick={() => onSelectTagWorkspaceId(null)}
+              className="rounded-full px-2 py-0.5 text-[10.8px] font-medium transition-colors"
+              style={{
+                background: selectedTagWorkspaceId === null ? "var(--bg-active)" : "var(--bg-hover)",
+                color: selectedTagWorkspaceId === null ? "var(--accent)" : "var(--text-secondary)",
+              }}
+            >
+              All ({tagWorkspaceOptions.reduce((sum, o) => sum + o.count, 0)})
+            </button>
+            {tagWorkspaceOptions.map((opt) => {
+              const activeWs = selectedTagWorkspaceId === opt.workspaceId;
+              return (
+                <button
+                  key={opt.workspaceId}
+                  type="button"
+                  onClick={() => onSelectTagWorkspaceId(activeWs ? null : opt.workspaceId)}
+                  className="max-w-[116px] truncate rounded-full px-2 py-0.5 text-[10.8px] font-medium transition-colors"
+                  style={{
+                    background: activeWs ? "var(--bg-active)" : "var(--bg-hover)",
+                    color: activeWs ? "var(--accent)" : "var(--text-secondary)",
+                  }}
+                >
+                  {opt.name} ({opt.count})
+                </button>
+              );
+            })}
           </div>
         )}
 

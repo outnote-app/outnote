@@ -75,12 +75,18 @@ impl SyncEngine {
             remote_map.insert(rn.remote_id.clone(), rn.clone());
         }
 
+        let sync_icons = provider.supports_remote_icons();
         for rn in &remote_notes {
             let local_col_id = match rn.collection_remote_id.as_deref() {
                 Some(cid) => db
                     .find_collection_by_remote_id(workspace_id, cid)?
                     .map(|c| c.id),
                 None => None,
+            };
+            let icon_update = if sync_icons {
+                Some(rn.icon.as_deref())
+            } else {
+                None
             };
 
             if let Some(existing) = db.find_note_by_remote_id(workspace_id, &rn.remote_id)? {
@@ -95,8 +101,9 @@ impl SyncEngine {
                     || rn.title != existing.title
                     || rn.content_md != existing.content_md
                     || local_col_id != existing.collection_id
+                    || (sync_icons && rn.icon != existing.icon)
                 {
-                    db.upsert_remote_note(
+                    db.upsert_remote_note_with_icon(
                         workspace_id,
                         local_col_id.as_deref(),
                         None,
@@ -108,11 +115,12 @@ impl SyncEngine {
                         rn.revision,
                         rn.updated_at.as_deref(),
                         rn.created_at.as_deref(),
+                        icon_update,
                     )?;
                     result.notes_pulled += 1;
                 }
             } else {
-                db.upsert_remote_note(
+                db.upsert_remote_note_with_icon(
                     workspace_id,
                     local_col_id.as_deref(),
                     None,
@@ -124,6 +132,7 @@ impl SyncEngine {
                     rn.revision,
                     rn.updated_at.as_deref(),
                     rn.created_at.as_deref(),
+                    icon_update,
                 )?;
                 result.notes_pulled += 1;
             }
@@ -246,7 +255,12 @@ impl SyncEngine {
                 }
 
                 let updated = match provider
-                    .update_note(remote_id, &note.title, &note.content_md)
+                    .update_note_with_icon(
+                        remote_id,
+                        &note.title,
+                        &note.content_md,
+                        note.icon.as_deref(),
+                    )
                     .await
                 {
                     Ok(u) => u,
@@ -279,12 +293,13 @@ impl SyncEngine {
                         .or_else(|| db.get_note(pid).ok().and_then(|p| p.remote_id))
                 });
                 let created = match provider
-                    .create_note(
+                    .create_note_with_icon(
                         col_remote_id,
                         parent_remote_id.as_deref(),
                         &note.title,
                         &note.content_md,
                         note.is_draft,
+                        note.icon.as_deref(),
                     )
                     .await
                 {
@@ -327,7 +342,12 @@ impl SyncEngine {
         match resolution {
             ConflictResolution::KeepMine => {
                 let pushed = provider
-                    .update_note(&remote_id, &note.title, &note.content_md)
+                    .update_note_with_icon(
+                        &remote_id,
+                        &note.title,
+                        &note.content_md,
+                        note.icon.as_deref(),
+                    )
                     .await?;
                 db.apply_conflict_resolution_local(
                     note_id,
@@ -407,6 +427,7 @@ mod tests {
     struct MockDoc {
         id: String,
         title: String,
+        icon: Option<String>,
         text: String,
         revision: i64,
         parent_id: Option<String>,
@@ -472,6 +493,7 @@ mod tests {
                                     "collectionId": "col-1",
                                     "parentDocumentId": d.parent_id,
                                     "title": d.title,
+                                    "icon": d.icon,
                                     "text": d.text,
                                     "revision": d.revision,
                                     "publishedAt": "2026-12-01T00:00:00Z",
@@ -495,6 +517,7 @@ mod tests {
                                 "urlId": d.id,
                                 "collectionId": "col-1",
                                 "title": d.title,
+                                "icon": d.icon,
                                 "text": d.text,
                                 "revision": d.revision,
                                 "publishedAt": "2026-12-01T00:00:00Z",
@@ -508,6 +531,7 @@ mod tests {
                         let new_doc = MockDoc {
                             id: new_id.clone(),
                             title: body["title"].as_str().unwrap_or("Untitled").to_string(),
+                            icon: body["icon"].as_str().map(|s| s.to_string()),
                             text: body["text"].as_str().unwrap_or("").to_string(),
                             revision: 1,
                             parent_id: body["parentDocumentId"].as_str().map(|s| s.to_string()),
@@ -519,6 +543,7 @@ mod tests {
                                 "urlId": new_doc.id,
                                 "collectionId": "col-1",
                                 "title": new_doc.title,
+                                "icon": new_doc.icon,
                                 "text": new_doc.text,
                                 "revision": new_doc.revision,
                                 "publishedAt": null,
@@ -532,6 +557,9 @@ mod tests {
                         let d = docs.iter_mut().find(|x| x.id == id).unwrap();
                         d.title = body["title"].as_str().unwrap().to_string();
                         d.text = body["text"].as_str().unwrap().to_string();
+                        if body.get("icon").is_some() {
+                            d.icon = body["icon"].as_str().map(|s| s.to_string());
+                        }
                         d.revision += 1;
                         json!({
                             "data": {
@@ -539,6 +567,7 @@ mod tests {
                                 "urlId": d.id,
                                 "collectionId": "col-1",
                                 "title": d.title,
+                                "icon": d.icon,
                                 "text": d.text,
                                 "revision": d.revision,
                                 "publishedAt": "2026-12-01T00:00:00Z",
@@ -567,6 +596,7 @@ mod tests {
         let (url, state) = spawn_mock_outline(MockDoc {
             id: "doc-1".into(),
             title: "Runbook".into(),
+            icon: Some("🚀".into()),
             text: "v1".into(),
             revision: 1,
             parent_id: None,
@@ -634,6 +664,7 @@ mod tests {
         let (url, state) = spawn_mock_outline(MockDoc {
             id: "doc-2".into(),
             title: "Guide".into(),
+            icon: None,
             text: "v1".into(),
             revision: 1,
             parent_id: None,
@@ -710,6 +741,7 @@ mod tests {
         let (url, state) = spawn_mock_outline(MockDoc {
             id: "doc-root".into(),
             title: "Root".into(),
+            icon: None,
             text: "hello".into(),
             revision: 1,
             parent_id: None,
@@ -772,5 +804,59 @@ mod tests {
             .find(|d| Some(d.id.as_str()) == pushed_child.remote_id.as_deref())
             .unwrap();
         assert_eq!(remote_child.parent_id, pushed_parent.remote_id);
+    }
+
+    #[tokio::test]
+    async fn syncs_outline_document_emoji_icons_bidirectionally() {
+        let (url, state) = spawn_mock_outline(MockDoc {
+            id: "doc-emoji".into(),
+            title: "Spec".into(),
+            icon: Some("📋".into()),
+            text: "Initial".into(),
+            revision: 1,
+            parent_id: None,
+        })
+        .await;
+        let provider = OutlineProvider::with_api_token(&url, "tok").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Wiki",
+                WorkspaceKind::Outline,
+                Some(&url),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+
+        SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        let pulled = db
+            .find_note_by_remote_id(&ws.id, "doc-emoji")
+            .unwrap()
+            .unwrap();
+        assert_eq!(pulled.icon.as_deref(), Some("📋"));
+
+        // Local icon change marks dirty and pushes cleanly on next sync
+        db.set_note_icon(&pulled.id, Some("🚀"), true).unwrap();
+        let res = SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        assert_eq!(res.notes_pushed, 1);
+        assert_eq!(state.lock().unwrap()[0].icon.as_deref(), Some("🚀"));
+
+        // Remote icon removal propagates on pull
+        {
+            let mut docs = state.lock().unwrap();
+            docs[0].icon = None;
+            docs[0].revision += 1;
+        }
+        let res2 = SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        assert_eq!(res2.notes_pulled, 1);
+        let refreshed = db.get_note(&pulled.id).unwrap();
+        assert!(refreshed.icon.is_none());
     }
 }

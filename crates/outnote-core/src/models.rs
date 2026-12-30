@@ -221,6 +221,8 @@ pub struct Note {
     pub remote_id: Option<String>,
     pub remote_url_id: Option<String>,
     pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
     pub content_md: String,
     pub excerpt: String,
     pub pinned: bool,
@@ -245,6 +247,8 @@ pub struct NoteSummary {
     pub remote_id: Option<String>,
     pub remote_url_id: Option<String>,
     pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
     pub excerpt: String,
     pub pinned: bool,
     pub is_draft: bool,
@@ -271,6 +275,7 @@ impl From<&Note> for NoteSummary {
             remote_id: n.remote_id.clone(),
             remote_url_id: n.remote_url_id.clone(),
             title: n.title.clone(),
+            icon: n.icon.clone(),
             excerpt: n.excerpt.clone(),
             pinned: n.pinned,
             is_draft: n.is_draft,
@@ -306,6 +311,8 @@ pub struct SearchHit {
     pub workspace_id: String,
     pub collection_id: Option<String>,
     pub title: String,
+    #[serde(default)]
+    pub icon: Option<String>,
     pub snippet: String,
     pub updated_at: String,
     pub rank: f64,
@@ -316,6 +323,8 @@ pub struct SearchHit {
 pub struct TagCount {
     pub tag: String,
     pub count: i64,
+    #[serde(default)]
+    pub workspace_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

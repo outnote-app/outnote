@@ -8,10 +8,12 @@ import {
   Folder,
   Globe,
   Hash,
+  Pencil,
   Pin,
   Plus,
 } from "lucide-react";
 import { buildTagTree, type TagTreeNode } from "../lib/api";
+import { extractDisplayEmoji } from "../lib/emojiIcons";
 import type { ActiveScope, Collection, TagCount, Workspace } from "../lib/types";
 
 interface SidebarProps {
@@ -28,6 +30,7 @@ interface SidebarProps {
     collectionId: string,
   ) => Promise<void>;
   onDropNoteToTag?: (noteId: string, tag: string) => Promise<void>;
+  onRenameTag?: (oldTag: string, newTag: string) => Promise<void>;
   conflictCount: number;
   draftCount: number;
   pinnedCount: number;
@@ -44,6 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateCollection,
   onDropNoteToCollection,
   onDropNoteToTag,
+  onRenameTag,
   conflictCount,
   draftCount,
   pinnedCount,
@@ -53,9 +57,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [expandedTags, setExpandedTags] = useState<Set<string>>(() => new Set());
   const [addingColWsId, setAddingColWsId] = useState<string | null>(null);
   const [newColName, setNewColName] = useState("");
+  const [renamingTag, setRenamingTag] = useState<string | null>(null);
+  const [renameTagValue, setRenameTagValue] = useState("");
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
 
   const tagTree = useMemo(() => buildTagTree(tags), [tags]);
+  const wsNameById = useMemo(
+    () => new Map(workspaces.map((w) => [w.id, w.name])),
+    [workspaces],
+  );
 
   useEffect(() => {
     if (scope.kind !== "tag" || !scope.tag.includes("/")) return;
@@ -172,68 +182,155 @@ export const Sidebar: React.FC<SidebarProps> = ({
     );
   };
 
+  const submitRenameTag = async (e: React.FormEvent, oldTag: string) => {
+    e.preventDefault();
+    const target = renameTagValue.trim().replace(/^#+/, "");
+    setRenamingTag(null);
+    setRenameTagValue("");
+    if (!target || target.toLowerCase() === oldTag.toLowerCase() || !onRenameTag) return;
+    await onRenameTag(oldTag, target);
+  };
+
   const renderTagNode = (node: TagTreeNode, depth = 0) => {
     const isActive = scope.kind === "tag" && scope.tag === node.fullTag;
     const hasChildren = node.children.length > 0;
     const isExpanded = expandedTags.has(node.fullTag);
     const dropKey = `tag:${node.fullTag}`;
     const isDropTarget = dropTargetKey === dropKey;
+    const isRenaming = renamingTag === node.fullTag;
+    const wsNames = node.workspaceIds
+      .map((id) => wsNameById.get(id))
+      .filter((n): n is string => Boolean(n));
+    const tagTitle =
+      wsNames.length > 1
+        ? `#${node.fullTag} · Shared across ${wsNames.join(", ")}`
+        : `#${node.fullTag}`;
+
+    if (isRenaming) {
+      return (
+        <div key={node.fullTag}>
+          <form
+            onSubmit={(e) => void submitRenameTag(e, node.fullTag)}
+            className="px-1 py-0.5"
+            style={{ paddingLeft: `${10 + depth * 12}px` }}
+          >
+            <input
+              autoFocus
+              aria-label={`New name for tag #${node.fullTag}`}
+              value={renameTagValue}
+              onChange={(e) => setRenameTagValue(e.target.value)}
+              onBlur={() => setRenamingTag(null)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") {
+                  setRenamingTag(null);
+                  setRenameTagValue("");
+                }
+              }}
+              placeholder="new/tag-name"
+              className="w-full rounded-md px-2 py-1 text-[12px] outline-none"
+              style={{
+                background: "var(--bg-editor)",
+                border: "1px solid var(--accent)",
+                color: "var(--text-primary)",
+              }}
+            />
+          </form>
+          {hasChildren && isExpanded && (
+            <div>{node.children.map((child) => renderTagNode(child, depth + 1))}</div>
+          )}
+        </div>
+      );
+    }
+
     return (
       <div key={node.fullTag}>
-        <button
-          onClick={() => onSelectScope({ kind: "tag", tag: node.fullTag })}
-          onDragOver={
-            onDropNoteToTag
-              ? (e) => {
-                  if (!Array.from(e.dataTransfer?.types ?? []).includes("application/x-outnote-note-id")) {
-                    return;
+        <div className="group relative flex items-center">
+          <button
+            onClick={() => onSelectScope({ kind: "tag", tag: node.fullTag })}
+            onContextMenu={
+              onRenameTag
+                ? (e) => {
+                    e.preventDefault();
+                    setRenamingTag(node.fullTag);
+                    setRenameTagValue(node.fullTag);
                   }
-                  e.preventDefault();
-                  if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
-                  if (dropTargetKey !== dropKey) setDropTargetKey(dropKey);
-                }
-              : undefined
-          }
-          onDragLeave={
-            onDropNoteToTag
-              ? () => {
-                  setDropTargetKey((prev) => (prev === dropKey ? null : prev));
-                }
-              : undefined
-          }
-          onDrop={
-            onDropNoteToTag
-              ? (e) => {
-                  const nid = e.dataTransfer?.getData("application/x-outnote-note-id");
-                  setDropTargetKey(null);
-                  if (!nid) return;
-                  e.preventDefault();
-                  void onDropNoteToTag(nid, node.fullTag);
-                }
-              : undefined
-          }
-          className="flex w-full items-center gap-1.5 rounded-lg py-1 pr-2 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
-          style={{
-            paddingLeft: `${10 + depth * 12}px`,
-            background: isActive || isDropTarget ? "var(--bg-active)" : undefined,
-            color: isActive || isDropTarget ? "var(--accent)" : "var(--text-secondary)",
-            fontWeight: isActive ? 600 : 450,
-            boxShadow: isDropTarget ? "0 0 0 1.5px var(--accent)" : undefined,
-          }}
-        >
-          {hasChildren ? (
+                : undefined
+            }
+            title={tagTitle}
+            onDragOver={
+              onDropNoteToTag
+                ? (e) => {
+                    if (!Array.from(e.dataTransfer?.types ?? []).includes("application/x-outnote-note-id")) {
+                      return;
+                    }
+                    e.preventDefault();
+                    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+                    if (dropTargetKey !== dropKey) setDropTargetKey(dropKey);
+                  }
+                : undefined
+            }
+            onDragLeave={
+              onDropNoteToTag
+                ? () => {
+                    setDropTargetKey((prev) => (prev === dropKey ? null : prev));
+                  }
+                : undefined
+            }
+            onDrop={
+              onDropNoteToTag
+                ? (e) => {
+                    const nid = e.dataTransfer?.getData("application/x-outnote-note-id");
+                    setDropTargetKey(null);
+                    if (!nid) return;
+                    e.preventDefault();
+                    void onDropNoteToTag(nid, node.fullTag);
+                  }
+                : undefined
+            }
+            className="flex w-full items-center gap-1.5 rounded-lg py-1 pr-2 text-left text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
+            style={{
+              paddingLeft: `${10 + depth * 12}px`,
+              background: isActive || isDropTarget ? "var(--bg-active)" : undefined,
+              color: isActive || isDropTarget ? "var(--accent)" : "var(--text-secondary)",
+              fontWeight: isActive ? 600 : 450,
+              boxShadow: isDropTarget ? "0 0 0 1.5px var(--accent)" : undefined,
+            }}
+          >
+            {hasChildren ? (
+              <span
+                onClick={(e) => toggleTagExpand(node.fullTag, e)}
+                className="flex h-4 w-4 shrink-0 items-center justify-center opacity-55 hover:opacity-100"
+              >
+                {isExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              </span>
+            ) : (
+              <Hash size={12} className="shrink-0 opacity-50" />
+            )}
+            <span className="flex-1 truncate">{node.name}</span>
             <span
-              onClick={(e) => toggleTagExpand(node.fullTag, e)}
-              className="flex h-4 w-4 shrink-0 items-center justify-center opacity-55 hover:opacity-100"
+              className={`text-[10.5px] tabular-nums opacity-45 ${onRenameTag ? "group-hover:opacity-0" : ""}`}
             >
-              {isExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+              {node.count}
             </span>
-          ) : (
-            <Hash size={12} className="shrink-0 opacity-50" />
+          </button>
+          {onRenameTag && (
+            <button
+              type="button"
+              aria-label="Rename tag"
+              data-rename-tag={node.fullTag}
+              title={`Rename or merge #${node.fullTag} across all workspaces`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setRenamingTag(node.fullTag);
+                setRenameTagValue(node.fullTag);
+              }}
+              className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--bg-hover)] group-hover:opacity-70 hover:!opacity-100 focus:opacity-100"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <Pencil size={10.5} />
+            </button>
           )}
-          <span className="flex-1 truncate">{node.name}</span>
-          <span className="text-[10.5px] tabular-nums opacity-45">{node.count}</span>
-        </button>
+        </div>
         {hasChildren && isExpanded && (
           <div>{node.children.map((child) => renderTagNode(child, depth + 1))}</div>
         )}
@@ -346,15 +443,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
                 {!isCollapsed && (
                   <div className="space-y-0.5">
-                    {wsCols.map((col) =>
-                      renderNavItem(
+                    {wsCols.map((col) => {
+                      const colEmoji = extractDisplayEmoji(col.icon);
+                      return renderNavItem(
                         col.id,
                         scope.kind === "collection" && scope.collectionId === col.id,
                         col.name,
-                        <span
-                          className="inline-block h-[7px] w-[7px] rounded-full"
-                          style={{ background: col.color || "var(--text-faint)" }}
-                        />,
+                        colEmoji ? (
+                          <span className="text-[12.5px] leading-none">{colEmoji}</span>
+                        ) : (
+                          <span
+                            className="inline-block h-[7px] w-[7px] rounded-full"
+                            style={{ background: col.color || "var(--text-faint)" }}
+                          />
+                        ),
                         () =>
                           onSelectScope({
                             kind: "collection",
@@ -366,8 +468,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onDropNoteToCollection
                           ? (nid) => void onDropNoteToCollection(nid, ws.id, col.id)
                           : undefined,
-                      ),
-                    )}
+                      );
+                    })}
                     {addingColWsId === ws.id && (
                       <form onSubmit={(e) => void submitNewCollection(e, ws.id)} className="px-1 pt-0.5">
                         <input
