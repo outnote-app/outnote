@@ -6,6 +6,7 @@ export type FontFamilyId = "sans" | "serif" | "mono";
 export type EditorWidthId = "narrow" | "comfortable" | "wide" | "full";
 export type TaskDensityId = "compact" | "cozy" | "relaxed";
 export type NoteSortBy = "updated" | "title" | "created";
+export type TagSortBy = "name" | "count";
 
 export interface Workspace {
   id: string;
@@ -267,6 +268,12 @@ export interface AppSettings {
   taskWidth?: EditorWidthId;
   collapsedTaskFolders?: string[];
   collapsedWorkspaces?: string[];
+  tagsCollapsed?: boolean;
+  tagSortBy?: TagSortBy;
+  tagMinCount?: number;
+  pinnedTags?: string[];
+  hiddenTags?: string[];
+  collapsedTaskSections?: string[];
 }
 
 export interface PromoteTaskOptions {

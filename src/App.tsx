@@ -10,10 +10,12 @@ import {
   Copy,
   Download,
   ExternalLink,
+  EyeOff,
   FilePlus2,
   FolderInput,
   History,
   Maximize2,
+  Pencil,
   Pin,
   RefreshCw,
   Scissors,
@@ -116,6 +118,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   paragraphSpotlight: false,
   collapsedTaskFolders: [],
   collapsedWorkspaces: [],
+  tagsCollapsed: false,
+  tagSortBy: "name",
+  tagMinCount: 1,
+  pinnedTags: [],
+  hiddenTags: [],
+  collapsedTaskSections: [],
 };
 
 const EMPTY_TASKS_DATA: TaskWorkspaceData = {
@@ -831,15 +839,33 @@ export default function App() {
         const cleanOld = oldTag.replace(/^#+/, "").toLowerCase();
         const cleanNew = newTag.replace(/^#+/, "").replace(/^\/+|\/+$/g, "").toLowerCase();
         const count = await api.renameTag(cleanOld, cleanNew);
+        const mapTag = (t: string): string => {
+          const lower = t.toLowerCase();
+          if (lower === cleanOld) return cleanNew;
+          if (lower.startsWith(`${cleanOld}/`)) {
+            return `${cleanNew}/${lower.slice(cleanOld.length + 1)}`;
+          }
+          return lower;
+        };
+        const currSettings = settingsRef.current;
+        const nextPinned = Array.from(new Set((currSettings.pinnedTags ?? []).map(mapTag)));
+        const nextHidden = Array.from(new Set((currSettings.hiddenTags ?? []).map(mapTag)));
+        const pinnedChanged =
+          nextPinned.join(",") !== (currSettings.pinnedTags ?? []).join(",");
+        const hiddenChanged =
+          nextHidden.join(",") !== (currSettings.hiddenTags ?? []).join(",");
+        if (pinnedChanged || hiddenChanged) {
+          persistSettings({
+            ...currSettings,
+            pinnedTags: nextPinned,
+            hiddenTags: nextHidden,
+          });
+        }
         let nextScope = scope;
         if (scope.kind === "tag") {
-          if (scope.tag === cleanOld) {
-            nextScope = { kind: "tag", tag: cleanNew };
-          } else if (scope.tag.startsWith(`${cleanOld}/`)) {
-            nextScope = {
-              kind: "tag",
-              tag: `${cleanNew}/${scope.tag.slice(cleanOld.length + 1)}`,
-            };
+          const mapped = mapTag(scope.tag);
+          if (mapped !== scope.tag) {
+            nextScope = { kind: "tag", tag: mapped };
           }
         }
         if (nextScope !== scope) {
@@ -862,7 +888,7 @@ export default function App() {
         showToast(err instanceof Error ? err.message : "Could not rename tag");
       }
     },
-    [scope, handleSelectScope, refreshData, filterQuery, sortBy, activeNote, showToast],
+    [scope, handleSelectScope, refreshData, filterQuery, sortBy, activeNote, persistSettings, showToast],
   );
 
   // Load cached Outline directory (users/groups) when switching workspaces or after sync
@@ -1699,6 +1725,128 @@ export default function App() {
       persistSettings({ ...settingsRef.current, collapsedWorkspaces: next });
     },
     [persistSettings],
+  );
+
+  const handleToggleTaskSection = useCallback(
+    (sectionId: string) => {
+      const curr = settingsRef.current.collapsedTaskSections ?? [];
+      const next = curr.includes(sectionId)
+        ? curr.filter((id) => id !== sectionId)
+        : [...curr, sectionId];
+      persistSettings({ ...settingsRef.current, collapsedTaskSections: next });
+    },
+    [persistSettings],
+  );
+
+  const handleToggleTagsCollapsed = useCallback(() => {
+    persistSettings({
+      ...settingsRef.current,
+      tagsCollapsed: !settingsRef.current.tagsCollapsed,
+    });
+  }, [persistSettings]);
+
+  const handleChangeTagSortBy = useCallback(
+    (tagSortBy: "name" | "count") => {
+      persistSettings({ ...settingsRef.current, tagSortBy });
+    },
+    [persistSettings],
+  );
+
+  const handleChangeTagMinCount = useCallback(
+    (tagMinCount: number) => {
+      persistSettings({ ...settingsRef.current, tagMinCount });
+    },
+    [persistSettings],
+  );
+
+  const handleTogglePinTag = useCallback(
+    (rawTag: string) => {
+      const tag = rawTag.replace(/^#+/, "").toLowerCase();
+      const curr = (settingsRef.current.pinnedTags ?? []).map((t) => t.toLowerCase());
+      const pinned = curr.includes(tag);
+      const next = pinned ? curr.filter((t) => t !== tag) : [...curr, tag];
+      persistSettings({ ...settingsRef.current, pinnedTags: next });
+      showToast(pinned ? `Unpinned #${tag}` : `Pinned #${tag}`);
+    },
+    [persistSettings, showToast],
+  );
+
+  const handleHideTag = useCallback(
+    (rawTag: string) => {
+      const tag = rawTag.replace(/^#+/, "").toLowerCase();
+      const currHidden = (settingsRef.current.hiddenTags ?? []).map((t) => t.toLowerCase());
+      const nextHidden = currHidden.includes(tag) ? currHidden : [...currHidden, tag];
+      const nextPinned = (settingsRef.current.pinnedTags ?? [])
+        .map((t) => t.toLowerCase())
+        .filter((t) => t !== tag && !t.startsWith(`${tag}/`));
+      persistSettings({
+        ...settingsRef.current,
+        hiddenTags: nextHidden,
+        pinnedTags: nextPinned,
+      });
+      if (scope.kind === "tag") {
+        const activeLower = scope.tag.toLowerCase();
+        if (activeLower === tag || activeLower.startsWith(`${tag}/`)) {
+          handleSelectScope({ kind: "all" });
+        }
+      }
+      showToast(`Hidden #${tag} from sidebar`);
+    },
+    [persistSettings, scope, handleSelectScope, showToast],
+  );
+
+  const handleUnhideTag = useCallback(
+    (rawTag: string) => {
+      const tag = rawTag.replace(/^#+/, "").toLowerCase();
+      const nextHidden = (settingsRef.current.hiddenTags ?? []).filter(
+        (t) => t.toLowerCase() !== tag,
+      );
+      persistSettings({ ...settingsRef.current, hiddenTags: nextHidden });
+    },
+    [persistSettings],
+  );
+
+  const handleRestoreAllHiddenTags = useCallback(() => {
+    persistSettings({ ...settingsRef.current, hiddenTags: [] });
+    showToast("Restored hidden tags");
+  }, [persistSettings, showToast]);
+
+  const handleTagContextMenu = useCallback(
+    (e: React.MouseEvent, fullTag: string, startInlineRename: () => void) => {
+      const normalized = fullTag.toLowerCase();
+      const isPinned = (settingsRef.current.pinnedTags ?? []).some(
+        (t) => t.toLowerCase() === normalized,
+      );
+      setContextMenu({
+        x: e.clientX,
+        y: e.clientY,
+        entries: [
+          {
+            kind: "item",
+            id: "tag-pin",
+            label: isPinned ? "Unpin Tag" : "Pin Tag",
+            icon: <Pin size={13.5} />,
+            onSelect: () => handleTogglePinTag(normalized),
+          },
+          {
+            kind: "item",
+            id: "tag-rename",
+            label: "Rename Tag…",
+            icon: <Pencil size={13.5} />,
+            onSelect: startInlineRename,
+          },
+          { kind: "divider", id: "div-tag-hide" },
+          {
+            kind: "item",
+            id: "tag-hide",
+            label: "Hide from Sidebar",
+            icon: <EyeOff size={13.5} />,
+            onSelect: () => handleHideTag(normalized),
+          },
+        ],
+      });
+    },
+    [handleTogglePinTag, handleHideTag],
   );
 
   const handleToggleTodayDrawer = useCallback(() => {
@@ -3088,6 +3236,8 @@ export default function App() {
               onOpenIntegrations={() => setWorkspacesOpen(true)}
               collapsedFolderIds={settings.collapsedTaskFolders ?? []}
               onToggleFolder={handleToggleTaskFolder}
+              collapsedSectionIds={settings.collapsedTaskSections ?? []}
+              onToggleSection={handleToggleTaskSection}
             />
             <TaskSheet
               settings={settings}
@@ -3142,6 +3292,17 @@ export default function App() {
               onRenameTag={handleRenameTag}
               collapsedWorkspaceIds={settings.collapsedWorkspaces ?? []}
               onToggleWorkspaceCollapsed={handleToggleWorkspaceCollapsed}
+              tagsCollapsed={Boolean(settings.tagsCollapsed)}
+              onToggleTagsCollapsed={handleToggleTagsCollapsed}
+              tagSortBy={settings.tagSortBy ?? "name"}
+              onChangeTagSortBy={handleChangeTagSortBy}
+              tagMinCount={settings.tagMinCount ?? 1}
+              onChangeTagMinCount={handleChangeTagMinCount}
+              pinnedTags={settings.pinnedTags ?? []}
+              hiddenTags={settings.hiddenTags ?? []}
+              onUnhideTag={handleUnhideTag}
+              onRestoreAllHiddenTags={handleRestoreAllHiddenTags}
+              onTagContextMenu={handleTagContextMenu}
               conflictCount={conflictCount}
               draftCount={draftCount}
               pinnedCount={pinnedCount}

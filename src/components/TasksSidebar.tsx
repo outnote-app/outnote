@@ -40,6 +40,8 @@ interface TasksSidebarProps {
   onOpenIntegrations: () => void;
   collapsedFolderIds?: string[];
   onToggleFolder?: (folderId: string) => void;
+  collapsedSectionIds?: string[];
+  onToggleSection?: (sectionId: string) => void;
 }
 
 function isSameScope(a: TaskScope, b: TaskScope): boolean {
@@ -65,6 +67,8 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
   onOpenIntegrations,
   collapsedFolderIds,
   onToggleFolder,
+  collapsedSectionIds,
+  onToggleSection,
 }) => {
   const [localCollapsedFolders, setLocalCollapsedFolders] = useState<Set<string>>(
     () => new Set(),
@@ -73,6 +77,26 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
     () => (onToggleFolder ? new Set(collapsedFolderIds ?? []) : localCollapsedFolders),
     [onToggleFolder, collapsedFolderIds, localCollapsedFolders],
   );
+  const [localCollapsedSections, setLocalCollapsedSections] = useState<Set<string>>(
+    () => new Set(),
+  );
+  const collapsedSectionsSet = useMemo(
+    () => (onToggleSection ? new Set(collapsedSectionIds ?? []) : localCollapsedSections),
+    [onToggleSection, collapsedSectionIds, localCollapsedSections],
+  );
+
+  const toggleSection = (sectionId: string) => {
+    if (onToggleSection) {
+      onToggleSection(sectionId);
+      return;
+    }
+    setLocalCollapsedSections((prev) => {
+      const next = new Set(prev);
+      if (next.has(sectionId)) next.delete(sectionId);
+      else next.add(sectionId);
+      return next;
+    });
+  };
 
   const openByProject = useMemo(() => {
     const map = new Map<string, number>();
@@ -248,55 +272,97 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
         </div>
 
         {/* Favorites (Todoist saved filters & starred projects) */}
-        {(favFilters.length > 0 || favProjects.length > 0) && (
-          <div className="mt-5 space-y-0.5">
-            <div
-              className="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Favorites
+        {(favFilters.length > 0 || favProjects.length > 0) && (() => {
+          const collapsed = collapsedSectionsSet.has("favorites");
+          const favCount = favFilters.length + favProjects.length;
+          return (
+            <div className="mt-5 space-y-0.5">
+              <button
+                type="button"
+                aria-expanded={!collapsed}
+                onClick={() => toggleSection("favorites")}
+                className="flex w-full items-center gap-1.5 px-2 pb-1 text-left text-[10.5px] font-semibold uppercase tracking-[0.06em]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {collapsed ? (
+                  <ChevronRight size={11} className="shrink-0 opacity-65" />
+                ) : (
+                  <ChevronDown size={11} className="shrink-0 opacity-65" />
+                )}
+                <span className="truncate">Favorites</span>
+                {collapsed && favCount > 0 && (
+                  <span className="ml-auto shrink-0 text-[10px] font-normal tabular-nums opacity-65">
+                    {favCount}
+                  </span>
+                )}
+              </button>
+              {!collapsed && (
+                <>
+                  {favFilters.map((f) =>
+                    renderItem(
+                      f.id,
+                      { kind: "filter", filterId: f.id },
+                      f.name,
+                      <Droplet size={13} strokeWidth={1.7} />,
+                      filterCount(f.query),
+                    ),
+                  )}
+                  {favProjects.map((p) =>
+                    renderItem(
+                      `fav-${p.id}`,
+                      { kind: "project", projectId: p.id },
+                      p.name,
+                      <Hash size={13} strokeWidth={1.7} />,
+                      openByProject.get(p.id),
+                    ),
+                  )}
+                </>
+              )}
             </div>
-            {favFilters.map((f) =>
-              renderItem(
-                f.id,
-                { kind: "filter", filterId: f.id },
-                f.name,
-                <Droplet size={13} strokeWidth={1.7} />,
-                filterCount(f.query),
-              ),
-            )}
-            {favProjects.map((p) =>
-              renderItem(
-                `fav-${p.id}`,
-                { kind: "project", projectId: p.id },
-                p.name,
-                <Hash size={13} strokeWidth={1.7} />,
-                openByProject.get(p.id),
-              ),
-            )}
-          </div>
-        )}
+          );
+        })()}
 
         {/* Personal Projects */}
-        {personalProjects.length > 0 && (
-          <div className="mt-5 space-y-0.5">
-            <div
-              className="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              My Projects
+        {personalProjects.length > 0 && (() => {
+          const collapsed = collapsedSectionsSet.has("personal");
+          const personalOpenCount = personalProjects.reduce(
+            (acc, p) => acc + (openByProject.get(p.id) || 0),
+            0,
+          );
+          return (
+            <div className="mt-5 space-y-0.5">
+              <button
+                type="button"
+                aria-expanded={!collapsed}
+                onClick={() => toggleSection("personal")}
+                className="flex w-full items-center gap-1.5 px-2 pb-1 text-left text-[10.5px] font-semibold uppercase tracking-[0.06em]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {collapsed ? (
+                  <ChevronRight size={11} className="shrink-0 opacity-65" />
+                ) : (
+                  <ChevronDown size={11} className="shrink-0 opacity-65" />
+                )}
+                <span className="truncate">My Projects</span>
+                {collapsed && personalOpenCount > 0 && (
+                  <span className="ml-auto shrink-0 text-[10px] font-normal tabular-nums opacity-65">
+                    {personalOpenCount}
+                  </span>
+                )}
+              </button>
+              {!collapsed &&
+                personalProjects.map((p) =>
+                  renderItem(
+                    p.id,
+                    { kind: "project", projectId: p.id },
+                    p.name,
+                    <Hash size={13} strokeWidth={1.7} />,
+                    openByProject.get(p.id),
+                  ),
+                )}
             </div>
-            {personalProjects.map((p) =>
-              renderItem(
-                p.id,
-                { kind: "project", projectId: p.id },
-                p.name,
-                <Hash size={13} strokeWidth={1.7} />,
-                openByProject.get(p.id),
-              ),
-            )}
-          </div>
-        )}
+          );
+        })()}
 
         {/* Team / Company Workspaces & Folders */}
         {workspaceGroups.map((ws) => {
@@ -315,77 +381,100 @@ export const TasksSidebar: React.FC<TasksSidebarProps> = ({
           const rootProjects = sortedProjects.filter(
             (p) => !p.folderId || !matchedFolderIds.has(p.folderId),
           );
+          const sectionId = `ws:${ws.id}`;
+          const wsCollapsed = collapsedSectionsSet.has(sectionId);
+          const wsOpenCount = sortedProjects.reduce(
+            (acc, p) => acc + (openByProject.get(p.id) || 0),
+            0,
+          );
           return (
             <div key={ws.id} className="mt-5 space-y-0.5">
-              <div
-                className="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.06em]"
+              <button
+                type="button"
+                aria-expanded={!wsCollapsed}
+                onClick={() => toggleSection(sectionId)}
+                className="flex w-full items-center gap-1.5 px-2 pb-1 text-left text-[10.5px] font-semibold uppercase tracking-[0.06em]"
                 style={{ color: "var(--text-muted)" }}
               >
-                {ws.name}
-              </div>
-              {rootProjects.map((p) =>
-                renderItem(
-                  p.id,
-                  { kind: "project", projectId: p.id },
-                  p.name,
-                  <Hash size={13} strokeWidth={1.7} />,
-                  openByProject.get(p.id),
-                ),
-              )}
-              {sortedFolders.map((f) => {
-                const fProjects = sortedProjects.filter(
-                  (p) => p.folderId === f.remoteId || p.folderId === f.id,
-                );
-                const collapsed =
-                  collapsedSet.has(f.id) || collapsedSet.has(f.remoteId);
-                const folderOpenCount = fProjects.reduce(
-                  (acc, p) => acc + (openByProject.get(p.id) || 0),
-                  0,
-                );
-                return (
-                  <div key={f.id}>
-                    <button
-                      type="button"
-                      onClick={() => toggleFolder(f.id)}
-                      className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[12.2px] font-medium hover:bg-[var(--bg-hover)]"
-                      style={{ color: "var(--text-secondary)" }}
-                    >
-                      {collapsed ? (
-                        <ChevronRight size={11} className="shrink-0 opacity-60" />
-                      ) : (
-                        <ChevronDown size={11} className="shrink-0 opacity-60" />
-                      )}
-                      {collapsed ? (
-                        <Folder size={12.5} strokeWidth={1.7} className="shrink-0 opacity-70" />
-                      ) : (
-                        <FolderOpen size={12.5} strokeWidth={1.7} className="shrink-0 opacity-70" />
-                      )}
-                      <span className="flex-1 truncate">{f.name}</span>
-                      {collapsed && folderOpenCount > 0 && (
-                        <span
-                          className="text-[10.5px] font-normal tabular-nums"
-                          style={{ color: "var(--text-muted)" }}
+                {wsCollapsed ? (
+                  <ChevronRight size={11} className="shrink-0 opacity-65" />
+                ) : (
+                  <ChevronDown size={11} className="shrink-0 opacity-65" />
+                )}
+                <span className="truncate">{ws.name}</span>
+                {wsCollapsed && wsOpenCount > 0 && (
+                  <span className="ml-auto shrink-0 text-[10px] font-normal tabular-nums opacity-65">
+                    {wsOpenCount}
+                  </span>
+                )}
+              </button>
+              {!wsCollapsed && (
+                <>
+                  {rootProjects.map((p) =>
+                    renderItem(
+                      p.id,
+                      { kind: "project", projectId: p.id },
+                      p.name,
+                      <Hash size={13} strokeWidth={1.7} />,
+                      openByProject.get(p.id),
+                    ),
+                  )}
+                  {sortedFolders.map((f) => {
+                    const fProjects = sortedProjects.filter(
+                      (p) => p.folderId === f.remoteId || p.folderId === f.id,
+                    );
+                    const collapsed =
+                      collapsedSet.has(f.id) || collapsedSet.has(f.remoteId);
+                    const folderOpenCount = fProjects.reduce(
+                      (acc, p) => acc + (openByProject.get(p.id) || 0),
+                      0,
+                    );
+                    return (
+                      <div key={f.id}>
+                        <button
+                          type="button"
+                          onClick={() => toggleFolder(f.id)}
+                          className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1 text-left text-[12.2px] font-medium hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-secondary)" }}
                         >
-                          {folderOpenCount}
-                        </span>
-                      )}
-                    </button>
-                    {!collapsed && (
-                      <div className="pl-3.5 space-y-0.5">
-                        {fProjects.map((p) =>
-                          renderItem(
-                            p.id,
-                            { kind: "project", projectId: p.id },
-                            p.name,
-                            <Hash size={12.5} strokeWidth={1.7} />,
-                            openByProject.get(p.id),
-                          ),
+                          {collapsed ? (
+                            <ChevronRight size={11} className="shrink-0 opacity-60" />
+                          ) : (
+                            <ChevronDown size={11} className="shrink-0 opacity-60" />
+                          )}
+                          {collapsed ? (
+                            <Folder size={12.5} strokeWidth={1.7} className="shrink-0 opacity-70" />
+                          ) : (
+                            <FolderOpen size={12.5} strokeWidth={1.7} className="shrink-0 opacity-70" />
+                          )}
+                          <span className="flex-1 truncate">{f.name}</span>
+                          {collapsed && folderOpenCount > 0 && (
+                            <span
+                              className="text-[10.5px] font-normal tabular-nums"
+                              style={{ color: "var(--text-muted)" }}
+                            >
+                              {folderOpenCount}
+                            </span>
+                          )}
+                        </button>
+                        {!collapsed && (
+                          <div className="pl-3.5 space-y-0.5">
+                            {fProjects.map((p) =>
+                              renderItem(
+                                p.id,
+                                { kind: "project", projectId: p.id },
+                                p.name,
+                                <Hash size={12.5} strokeWidth={1.7} />,
+                                openByProject.get(p.id),
+                              ),
+                            )}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                );
-              })}
+                    );
+                  })}
+                </>
+              )}
             </div>
           );
         })}

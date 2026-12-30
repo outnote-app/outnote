@@ -152,6 +152,42 @@ export function updateLinkedTodoistPillInMd(
 // Pure helpers (shared by UI, demo mode, and unit tests)
 // ───────────────────────────────────────────────────────────────────────────
 
+export function isHexColorToken(token: string): boolean {
+  if (token.includes("/")) return false;
+  const lower = token.toLowerCase();
+  if (lower.length === 3) {
+    return /^[0-9a-f]{3}$/.test(lower) && lower[0] === lower[1] && lower[1] === lower[2];
+  }
+  if (lower.length === 6 || lower.length === 8) {
+    if (!/^[0-9a-f]+$/.test(lower)) return false;
+    const hasDigit = /[0-9]/.test(lower);
+    const allSame = /^([0-9a-f])\1+$/.test(lower);
+    return hasDigit || allSame;
+  }
+  return false;
+}
+
+function stripMarkdownLinkDestinations(line: string): string {
+  let out = "";
+  let i = 0;
+  while (i < line.length) {
+    if (line[i] === "]" && line[i + 1] === "(") {
+      out += "] ";
+      i += 2;
+      let depth = 1;
+      while (i < line.length && depth > 0) {
+        if (line[i] === "(") depth += 1;
+        else if (line[i] === ")") depth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+    out += line[i];
+    i += 1;
+  }
+  return out;
+}
+
 export function extractTagsClient(md: string): string[] {
   const tags = new Set<string>();
   let fence: string | null = null;
@@ -169,10 +205,15 @@ export function extractTagsClient(md: string): string[] {
     }
     if (/^#{1,6}\s/.test(trimmed)) continue;
     const withoutCode = rawLine.replace(/`[^`]*`/g, " ");
-    const matches = withoutCode.matchAll(/(?:^|[\s(\[{"',;:])#([a-zA-Z][\w\-/]*)/g);
+    const withoutLinks = stripMarkdownLinkDestinations(withoutCode);
+    const withoutUrls = withoutLinks.replace(/(?:^|[\s(\[{"',;:])(?:https?:\/\/|mailto:)[^\s)\]>"]+/gi, " ");
+    const withoutEscaped = withoutUrls.replace(/\\#/g, "  ");
+    const matches = withoutEscaped.matchAll(/(?:^|[\s(\[{"',;:])#([a-zA-Z][\w\-/]*)/g);
     for (const m of matches) {
       const cleaned = m[1].replace(/^\/+|\/+$/g, "").toLowerCase();
-      if (cleaned && !cleaned.includes("//")) tags.add(cleaned);
+      if (cleaned && !cleaned.includes("//") && !isHexColorToken(cleaned)) {
+        tags.add(cleaned);
+      }
     }
   }
   return Array.from(tags).sort();
@@ -662,6 +703,12 @@ Tagged #ops/releases #eng/docs.`,
     taskWidth: "comfortable",
     collapsedTaskFolders: [],
     collapsedWorkspaces: [],
+    tagsCollapsed: false,
+    tagSortBy: "name",
+    tagMinCount: 1,
+    pinnedTags: [],
+    hiddenTags: [],
+    collapsedTaskSections: [],
   };
 
   const comments: OutlineComment[] = [

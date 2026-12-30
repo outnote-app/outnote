@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
@@ -11,10 +11,13 @@ import {
   Pencil,
   Pin,
   Plus,
+  SlidersHorizontal,
+  X,
 } from "lucide-react";
 import { buildTagTree, type TagTreeNode } from "../lib/api";
 import { extractDisplayEmoji } from "../lib/emojiIcons";
-import type { ActiveScope, Collection, TagCount, Workspace } from "../lib/types";
+import { useOutsideDismiss } from "../lib/useOutsideDismiss";
+import type { ActiveScope, Collection, TagCount, TagSortBy, Workspace } from "../lib/types";
 
 interface SidebarProps {
   visible: boolean;
@@ -33,11 +36,33 @@ interface SidebarProps {
   onRenameTag?: (oldTag: string, newTag: string) => Promise<void>;
   collapsedWorkspaceIds?: string[];
   onToggleWorkspaceCollapsed?: (workspaceId: string) => void;
+  tagsCollapsed?: boolean;
+  onToggleTagsCollapsed?: () => void;
+  tagSortBy?: TagSortBy;
+  onChangeTagSortBy?: (sort: TagSortBy) => void;
+  tagMinCount?: number;
+  onChangeTagMinCount?: (minCount: number) => void;
+  pinnedTags?: string[];
+  hiddenTags?: string[];
+  onUnhideTag?: (tag: string) => void;
+  onRestoreAllHiddenTags?: () => void;
+  onTagContextMenu?: (
+    e: React.MouseEvent,
+    fullTag: string,
+    startInlineRename: () => void,
+  ) => void;
   conflictCount: number;
   draftCount: number;
   pinnedCount: number;
   totalCount: number;
 }
+
+const MIN_TAG_COUNTS = [
+  { value: 1, label: "All" },
+  { value: 2, label: "2+" },
+  { value: 3, label: "3+" },
+  { value: 5, label: "5+" },
+] as const;
 
 export const Sidebar: React.FC<SidebarProps> = ({
   visible,
@@ -52,6 +77,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRenameTag,
   collapsedWorkspaceIds,
   onToggleWorkspaceCollapsed,
+  tagsCollapsed,
+  onToggleTagsCollapsed,
+  tagSortBy = "name",
+  onChangeTagSortBy,
+  tagMinCount = 1,
+  onChangeTagMinCount,
+  pinnedTags = [],
+  hiddenTags = [],
+  onUnhideTag,
+  onRestoreAllHiddenTags,
+  onTagContextMenu,
   conflictCount,
   draftCount,
   pinnedCount,
@@ -62,6 +98,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
     () => (onToggleWorkspaceCollapsed ? new Set(collapsedWorkspaceIds ?? []) : localCollapsedWs),
     [onToggleWorkspaceCollapsed, collapsedWorkspaceIds, localCollapsedWs],
   );
+  const [localTagsCollapsed, setLocalTagsCollapsed] = useState(false);
+  const isTagsCollapsed = onToggleTagsCollapsed ? Boolean(tagsCollapsed) : localTagsCollapsed;
+  const [localTagSortBy, setLocalTagSortBy] = useState<TagSortBy>(tagSortBy);
+  const effectiveTagSort: TagSortBy = onChangeTagSortBy ? tagSortBy : localTagSortBy;
+  const [localTagMinCount, setLocalTagMinCount] = useState<number>(tagMinCount);
+  const effectiveMinCount = Math.max(1, onChangeTagMinCount ? tagMinCount : localTagMinCount);
+  const [tagOptionsOpen, setTagOptionsOpen] = useState(false);
+  const tagOptionsRef = useRef<HTMLDivElement | null>(null);
+  useOutsideDismiss(tagOptionsRef, tagOptionsOpen, () => setTagOptionsOpen(false));
+
   const [expandedTags, setExpandedTags] = useState<Set<string>>(() => new Set());
   const [addingColWsId, setAddingColWsId] = useState<string | null>(null);
   const [newColName, setNewColName] = useState("");
@@ -69,7 +115,66 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [renameTagValue, setRenameTagValue] = useState("");
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
 
-  const tagTree = useMemo(() => buildTagTree(tags), [tags]);
+  const rawTagTree = useMemo(() => buildTagTree(tags), [tags]);
+  const pinnedSet = useMemo(
+    () => new Set(pinnedTags.map((t) => t.toLowerCase())),
+    [pinnedTags],
+  );
+  const normalizedHidden = useMemo(
+    () => Array.from(new Set(hiddenTags.map((t) => t.toLowerCase()))),
+    [hiddenTags],
+  );
+  const hiddenSet = useMemo(() => new Set(normalizedHidden), [normalizedHidden]);
+  const activeTag = scope.kind === "tag" ? scope.tag.toLowerCase() : null;
+
+  const { visibleTagTree, visibleCount, totalNonHiddenCount, filteredOutCount } = useMemo(() => {
+    let nonHidden = 0;
+    let shown = 0;
+
+    const filterNodes = (nodes: TagTreeNode[]): TagTreeNode[] => {
+      const kept: TagTreeNode[] = [];
+      for (const node of nodes) {
+        if (hiddenSet.has(node.fullTag)) continue;
+        nonHidden += 1;
+        const filteredChildren = filterNodes(node.children);
+        const isPinned = pinnedSet.has(node.fullTag);
+        const isActiveNode =
+          activeTag !== null &&
+          (activeTag === node.fullTag || activeTag.startsWith(`${node.fullTag}/`));
+        if (
+          isPinned ||
+          isActiveNode ||
+          node.count >= effectiveMinCount ||
+          filteredChildren.length > 0
+        ) {
+          shown += 1;
+          kept.push({ ...node, children: filteredChildren });
+        }
+      }
+      kept.sort((a, b) => {
+        const pinDiff = Number(pinnedSet.has(b.fullTag)) - Number(pinnedSet.has(a.fullTag));
+        if (pinDiff !== 0) return pinDiff;
+        if (effectiveTagSort === "count") {
+          const countDiff = b.count - a.count;
+          if (countDiff !== 0) return countDiff;
+        }
+        return a.name.localeCompare(b.name);
+      });
+      return kept;
+    };
+
+    const tree = filterNodes(rawTagTree);
+    return {
+      visibleTagTree: tree,
+      visibleCount: shown,
+      totalNonHiddenCount: nonHidden,
+      filteredOutCount: effectiveMinCount > 1 ? Math.max(0, nonHidden - shown) : 0,
+    };
+  }, [rawTagTree, hiddenSet, pinnedSet, activeTag, effectiveMinCount, effectiveTagSort]);
+
+  const hasNonDefaultTagOptions =
+    effectiveTagSort !== "name" || effectiveMinCount > 1 || normalizedHidden.length > 0;
+
   const wsNameById = useMemo(
     () => new Map(workspaces.map((w) => [w.id, w.name])),
     [workspaces],
@@ -103,6 +208,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
       else next.add(wsId);
       return next;
     });
+  };
+
+  const toggleTagsSection = () => {
+    if (onToggleTagsCollapsed) {
+      onToggleTagsCollapsed();
+      return;
+    }
+    setLocalTagsCollapsed((v) => !v);
+  };
+
+  const setTagSort = (sort: TagSortBy) => {
+    if (onChangeTagSortBy) onChangeTagSortBy(sort);
+    else setLocalTagSortBy(sort);
+  };
+
+  const setMinCount = (count: number) => {
+    if (onChangeTagMinCount) onChangeTagMinCount(count);
+    else setLocalTagMinCount(count);
   };
 
   const toggleTagExpand = (fullTag: string, e: React.MouseEvent) => {
@@ -205,6 +328,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const renderTagNode = (node: TagTreeNode, depth = 0) => {
     const isActive = scope.kind === "tag" && scope.tag === node.fullTag;
+    const isPinned = pinnedSet.has(node.fullTag);
     const hasChildren = node.children.length > 0;
     const isExpanded = expandedTags.has(node.fullTag);
     const dropKey = `tag:${node.fullTag}`;
@@ -217,6 +341,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       wsNames.length > 1
         ? `#${node.fullTag} · Shared across ${wsNames.join(", ")}`
         : `#${node.fullTag}`;
+
+    const startInlineRename = () => {
+      setRenamingTag(node.fullTag);
+      setRenameTagValue(node.fullTag);
+    };
 
     if (isRenaming) {
       return (
@@ -260,14 +389,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             onClick={() => onSelectScope({ kind: "tag", tag: node.fullTag })}
             onContextMenu={
-              onRenameTag
+              onTagContextMenu
                 ? (e) => {
+                    if (e.shiftKey) return;
                     e.preventDefault();
                     e.stopPropagation();
-                    setRenamingTag(node.fullTag);
-                    setRenameTagValue(node.fullTag);
+                    onTagContextMenu(e, node.fullTag, startInlineRename);
                   }
-                : undefined
+                : onRenameTag
+                  ? (e) => {
+                      if (e.shiftKey) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      startInlineRename();
+                    }
+                  : undefined
             }
             title={tagTitle}
             onDragOver={
@@ -320,6 +456,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <Hash size={12} className="shrink-0 opacity-50" />
             )}
             <span className="flex-1 truncate">{node.name}</span>
+            {isPinned && (
+              <Pin
+                size={9.5}
+                className="shrink-0 opacity-75"
+                style={{ color: "var(--accent)" }}
+                aria-hidden="true"
+              />
+            )}
             <span
               className={`text-[10.5px] tabular-nums opacity-45 ${onRenameTag ? "group-hover:opacity-0" : ""}`}
             >
@@ -334,8 +478,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title={`Rename or merge #${node.fullTag} across all workspaces`}
               onClick={(e) => {
                 e.stopPropagation();
-                setRenamingTag(node.fullTag);
-                setRenameTagValue(node.fullTag);
+                startInlineRename();
               }}
               className="absolute right-1.5 flex h-5 w-5 items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--bg-hover)] group-hover:opacity-70 hover:!opacity-100 focus:opacity-100"
               style={{ color: "var(--text-muted)" }}
@@ -411,32 +554,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
             return (
               <div key={ws.id}>
-                <div className="group flex items-center justify-between px-2 pb-1">
+                <div className="group flex items-center justify-between gap-1 px-2 pb-1">
                   <button
-                    onClick={() => (showGroupHeader ? toggleWs(ws.id) : undefined)}
-                    className="flex min-w-0 items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em]"
-                    style={{
-                      color: "var(--text-muted)",
-                      cursor: showGroupHeader ? "pointer" : "default",
-                    }}
+                    type="button"
+                    aria-expanded={!isCollapsed}
+                    onClick={() => toggleWs(ws.id)}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[10.5px] font-semibold uppercase tracking-[0.06em] hover:opacity-100"
+                    style={{ color: "var(--text-muted)" }}
                   >
-                    {showGroupHeader &&
-                      (isCollapsed ? (
-                        <ChevronRight size={11} className="opacity-65" />
-                      ) : (
-                        <ChevronDown size={11} className="opacity-65" />
-                      ))}
+                    {isCollapsed ? (
+                      <ChevronRight size={11} className="shrink-0 opacity-65" />
+                    ) : (
+                      <ChevronDown size={11} className="shrink-0 opacity-65" />
+                    )}
                     {showGroupHeader &&
                       (ws.kind === "outline" ? (
-                        <Globe size={10} className="opacity-60" />
+                        <Globe size={10} className="shrink-0 opacity-60" />
                       ) : (
-                        <Folder size={10} className="opacity-60" />
+                        <Folder size={10} className="shrink-0 opacity-60" />
                       ))}
                     <span className="truncate">
                       {showGroupHeader ? ws.name : "Notebooks"}
                     </span>
+                    {isCollapsed && wsCols.length > 0 && (
+                      <span className="ml-auto shrink-0 text-[10px] font-normal tabular-nums opacity-65">
+                        {wsCols.length}
+                      </span>
+                    )}
                   </button>
                   <button
+                    type="button"
                     onClick={() => {
                       if (collapsedWsSet.has(ws.id)) {
                         if (onToggleWorkspaceCollapsed) {
@@ -453,7 +600,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       setNewColName("");
                     }}
                     title={`New collection in ${ws.name}`}
-                    className="flex h-4 w-4 items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--bg-hover)] group-hover:opacity-75"
+                    className="flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-0 transition-opacity hover:bg-[var(--bg-hover)] group-hover:opacity-75"
                     style={{ color: "var(--text-muted)" }}
                   >
                     <Plus size={12} />
@@ -516,18 +663,235 @@ export const Sidebar: React.FC<SidebarProps> = ({
           })}
         </div>
 
-        {/* Nested #Tags */}
-        {tagTree.length > 0 && (
+        {/* Collapsible Nested #Tags with quiet Bear sort/filter controls */}
+        {tags.length > 0 && (
           <div className="mt-5">
-            <div
-              className="px-2 pb-1 text-[10.5px] font-semibold uppercase tracking-[0.06em]"
-              style={{ color: "var(--text-muted)" }}
-            >
-              Tags
+            <div className="group relative flex items-center justify-between gap-1 px-2 pb-1">
+              <button
+                type="button"
+                aria-expanded={!isTagsCollapsed}
+                onClick={toggleTagsSection}
+                className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[10.5px] font-semibold uppercase tracking-[0.06em]"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {isTagsCollapsed ? (
+                  <ChevronRight size={11} className="shrink-0 opacity-65" />
+                ) : (
+                  <ChevronDown size={11} className="shrink-0 opacity-65" />
+                )}
+                <span className="truncate">Tags</span>
+                {effectiveMinCount > 1 && (
+                  <span
+                    className="rounded px-1 py-px text-[9.5px] font-semibold tracking-normal"
+                    style={{
+                      background: "var(--bg-active)",
+                      color: "var(--accent)",
+                    }}
+                  >
+                    {effectiveMinCount}+
+                  </span>
+                )}
+                {isTagsCollapsed && visibleCount > 0 && (
+                  <span className="ml-auto shrink-0 text-[10px] font-normal tabular-nums opacity-65">
+                    {visibleCount}
+                  </span>
+                )}
+              </button>
+
+              <div ref={tagOptionsRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  aria-label="Tag options"
+                  title="Sort & filter tags"
+                  aria-expanded={tagOptionsOpen}
+                  onClick={() => setTagOptionsOpen((v) => !v)}
+                  className={`flex h-4 w-4 items-center justify-center rounded transition-opacity hover:bg-[var(--bg-hover)] ${
+                    tagOptionsOpen || hasNonDefaultTagOptions
+                      ? "opacity-75 hover:opacity-100"
+                      : "opacity-0 group-hover:opacity-75 hover:!opacity-100 focus:opacity-100"
+                  }`}
+                  style={{
+                    color: tagOptionsOpen || hasNonDefaultTagOptions ? "var(--accent)" : "var(--text-muted)",
+                  }}
+                >
+                  <SlidersHorizontal size={11.5} strokeWidth={1.75} />
+                </button>
+
+                {tagOptionsOpen && (
+                  <div
+                    role="dialog"
+                    aria-label="Tag options"
+                    className="absolute right-0 top-[22px] z-40 w-[204px] rounded-xl p-2.5"
+                    style={{
+                      background: "var(--bg-elevated)",
+                      border: "1px solid var(--border-strong)",
+                      boxShadow: "var(--shadow-menu)",
+                    }}
+                  >
+                    <div
+                      className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Sort
+                    </div>
+                    <div className="mb-2.5 grid grid-cols-2 gap-1">
+                      {(
+                        [
+                          ["name", "A–Z"],
+                          ["count", "Most used"],
+                        ] as const
+                      ).map(([id, label]) => {
+                        const active = effectiveTagSort === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => setTagSort(id)}
+                            className="rounded-lg px-2 py-1 text-[11.5px] transition-colors"
+                            style={{
+                              background: active ? "var(--bg-active)" : "var(--bg-sidebar)",
+                              color: active ? "var(--accent)" : "var(--text-secondary)",
+                              fontWeight: active ? 600 : 450,
+                            }}
+                          >
+                            {label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div
+                      className="mb-1.5 text-[10px] font-semibold uppercase tracking-[0.06em]"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      Minimum notes
+                    </div>
+                    <div className="grid grid-cols-4 gap-1">
+                      {MIN_TAG_COUNTS.map((opt) => {
+                        const active = effectiveMinCount === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => setMinCount(opt.value)}
+                            className="rounded-lg px-1.5 py-1 text-[11px] tabular-nums transition-colors"
+                            style={{
+                              background: active ? "var(--bg-active)" : "var(--bg-sidebar)",
+                              color: active ? "var(--accent)" : "var(--text-secondary)",
+                              fontWeight: active ? 600 : 450,
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {normalizedHidden.length > 0 && (
+                      <div
+                        className="mt-2.5 pt-2"
+                        style={{ borderTop: "1px solid var(--border-subtle)" }}
+                      >
+                        <div className="mb-1.5 flex items-center justify-between">
+                          <span
+                            className="text-[10px] font-semibold uppercase tracking-[0.06em]"
+                            style={{ color: "var(--text-muted)" }}
+                          >
+                            Hidden ({normalizedHidden.length})
+                          </span>
+                          {onRestoreAllHiddenTags && (
+                            <button
+                              type="button"
+                              onClick={onRestoreAllHiddenTags}
+                              className="text-[10.5px] font-medium hover:underline"
+                              style={{ color: "var(--accent)" }}
+                            >
+                              Restore all
+                            </button>
+                          )}
+                        </div>
+                        <div className="flex max-h-[96px] flex-wrap gap-1 overflow-y-auto">
+                          {normalizedHidden.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => onUnhideTag?.(tag)}
+                              title={`Restore #${tag}`}
+                              className="inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.8px] transition-colors hover:bg-[var(--bg-hover)]"
+                              style={{
+                                background: "var(--bg-sidebar)",
+                                color: "var(--text-secondary)",
+                              }}
+                            >
+                              <span className="truncate">#{tag}</span>
+                              <X size={9.5} className="shrink-0 opacity-60" />
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
-            <div className="space-y-0.5">
-              {tagTree.map((node) => renderTagNode(node))}
-            </div>
+
+            {!isTagsCollapsed && (
+              <div className="space-y-0.5">
+                {visibleTagTree.length === 0 ? (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-1 px-2 py-1.5 text-[11.5px]"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <span>
+                      {totalNonHiddenCount === 0
+                        ? "All tags hidden"
+                        : `No tags match ${effectiveMinCount}+`}
+                    </span>
+                    {totalNonHiddenCount === 0 ? (
+                      onRestoreAllHiddenTags && (
+                        <button
+                          type="button"
+                          onClick={onRestoreAllHiddenTags}
+                          className="font-medium hover:underline"
+                          style={{ color: "var(--accent)" }}
+                        >
+                          Restore all
+                        </button>
+                      )
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setMinCount(1)}
+                        className="font-medium hover:underline"
+                        style={{ color: "var(--accent)" }}
+                      >
+                        Show all
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {visibleTagTree.map((node) => renderTagNode(node))}
+                    {filteredOutCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setMinCount(1)}
+                        className="mt-1 flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-[11px] transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <span>
+                          {filteredOutCount} {filteredOutCount === 1 ? "tag" : "tags"} under{" "}
+                          {effectiveMinCount}+
+                        </span>
+                        <span className="font-medium" style={{ color: "var(--accent)" }}>
+                          Show all
+                        </span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

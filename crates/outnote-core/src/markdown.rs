@@ -105,6 +105,50 @@ fn is_tag_boundary_before(c: char) -> bool {
     c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | ',' | ';' | ':')
 }
 
+/// Returns true for CSS hex color tokens (lowercase, without leading `#`) that should not be treated as tags.
+/// Preserves short business acronyms/words (`b2b`, `b2c`, `add`, `bad`, `facade`, `decade`).
+pub fn is_hex_color_token(token: &str) -> bool {
+    if token.contains('/') {
+        return false;
+    }
+    let bytes = token.as_bytes();
+    match bytes.len() {
+        3 => {
+            bytes.iter().all(|b| b.is_ascii_hexdigit())
+                && bytes[0] == bytes[1]
+                && bytes[1] == bytes[2]
+        }
+        6 | 8 => {
+            if !bytes.iter().all(|b| b.is_ascii_hexdigit()) {
+                return false;
+            }
+            let has_digit = bytes.iter().any(|b| b.is_ascii_digit());
+            let all_same = bytes.iter().all(|&b| b == bytes[0]);
+            has_digit || all_same
+        }
+        _ => false,
+    }
+}
+
+fn match_bare_url_len(chars: &[char], start: usize) -> Option<usize> {
+    let rest: String = chars[start..].iter().take(8).collect();
+    let lower = rest.to_ascii_lowercase();
+    if !(lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:"))
+    {
+        return None;
+    }
+    let mut end = start;
+    while end < chars.len()
+        && !chars[end].is_whitespace()
+        && !matches!(chars[end], ')' | ']' | '>' | '"' | '\'')
+    {
+        end += 1;
+    }
+    Some(end - start)
+}
+
 /// Normalize and validate a user-supplied tag name (without leading `#`).
 pub fn normalize_tag_name(raw: &str) -> Option<String> {
     let cleaned = raw
@@ -260,8 +304,9 @@ fn rename_tags_in_line(line: &str, old_norm: &str, old_prefix: &str, new_norm: &
         }
 
         if chars[i] == '#' {
+            let escaped = i > 0 && chars[i - 1] == '\\';
             let prev_ok = i == 0 || is_tag_boundary_before(chars[i - 1]);
-            if prev_ok && i + 1 < chars.len() && chars[i + 1].is_alphabetic() {
+            if !escaped && prev_ok && i + 1 < chars.len() && chars[i + 1].is_alphabetic() {
                 let start = i + 1;
                 let mut end = start;
                 while end < chars.len() && is_tag_char(chars[end]) {
@@ -308,13 +353,36 @@ fn extract_tags_from_line(line: &str, out: &mut BTreeSet<String>) {
     let mut i = 0;
 
     while i < chars.len() {
+        // Skip Markdown link destinations `](...)` so URL anchors (`#section`) and heading links are ignored.
+        if chars[i] == ']' && i + 1 < chars.len() && chars[i + 1] == '(' {
+            i += 2;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '(' {
+                    depth += 1;
+                } else if chars[i] == ')' {
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // Skip bare URLs (`http://`, `https://`, `mailto:`) including `#fragments`.
+        if (chars[i] == 'h' || chars[i] == 'H' || chars[i] == 'm' || chars[i] == 'M')
+            && (i == 0 || is_tag_boundary_before(chars[i - 1]))
+        {
+            if let Some(url_len) = match_bare_url_len(&chars, i) {
+                i += url_len;
+                continue;
+            }
+        }
+
         if chars[i] == '#' {
+            let escaped = i > 0 && chars[i - 1] == '\\';
             let prev_ok = i == 0 || is_tag_boundary_before(chars[i - 1]);
-            // Make sure we're not inside a markdown link destination like `(https://example.com#frag)`
-            // or preceded directly by `:` / `/` / alphanumeric / `=` / `?` / `&`.
-            if prev_ok && i + 1 < chars.len() {
-                // Skip hex color codes preceded by `:`? Those have `:` before, wait CSS `#fff` isn't a tag if only preceded by space —
-                // require first char to be alphabetic so `#123` or `#1` isn't treated as a tag.
+            if !escaped && prev_ok && i + 1 < chars.len() {
+                // Require first char to be alphabetic so `#123` or `#1` isn't treated as a tag.
                 let next = chars[i + 1];
                 if next.is_alphabetic() {
                     let start = i + 1;
@@ -327,6 +395,7 @@ fn extract_tags_from_line(line: &str, out: &mut BTreeSet<String>) {
                     if !cleaned.is_empty()
                         && !cleaned.contains("//")
                         && cleaned.chars().any(|c| c.is_alphabetic())
+                        && !is_hex_color_token(&cleaned)
                     {
                         out.insert(cleaned);
                     }
@@ -919,8 +988,10 @@ mod tests {
 ## Subheading
 
 Working on #Product/Roadmap and #design-system today!
-Also check https://example.com/page#section-anchor and [link](https://example.org/docs#intro).
-Inline `#not-a-tag` and `#also/skipped` should be ignored.
+Also check https://example.com/page#section-anchor, [link](https://example.org/docs#intro), and [jump](#local-heading).
+Inline `#not-a-tag` and `#also/skipped` and escaped \#literal should be ignored.
+Colors #b80404, #d61d45, #ffffff, #fff, #e0e0e0, #aabbcc80 must be skipped.
+Real tags #b2b, #b2c, #facade, #decade, and #q1 must be preserved.
 
 ```rust
 let comment = "#inside-code-block";
@@ -938,10 +1009,15 @@ List item (#q4/launch) and #12345 numeric skip plus #café trailing/slash/ #ops/
         assert_eq!(
             tags,
             vec![
+                "b2b",
+                "b2c",
                 "café",
+                "decade",
                 "design-system",
+                "facade",
                 "ops",
                 "product/roadmap",
+                "q1",
                 "q4/launch"
             ]
         );

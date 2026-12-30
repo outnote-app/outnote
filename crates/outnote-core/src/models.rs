@@ -455,6 +455,148 @@ pub struct AppSettings {
     pub collapsed_task_folders: Vec<String>,
     #[serde(default)]
     pub collapsed_workspaces: Vec<String>,
+    #[serde(default)]
+    pub tags_collapsed: bool,
+    #[serde(default = "default_tag_sort_by")]
+    pub tag_sort_by: String,
+    #[serde(default = "default_tag_min_count")]
+    pub tag_min_count: u32,
+    #[serde(default)]
+    pub pinned_tags: Vec<String>,
+    #[serde(default)]
+    pub hidden_tags: Vec<String>,
+    #[serde(default)]
+    pub collapsed_task_sections: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowState {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MonitorRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RestoredWindowGeometry {
+    pub position: Option<(i32, i32)>,
+    pub width: u32,
+    pub height: u32,
+    pub maximized: bool,
+}
+
+/// Validates and clamps a persisted `WindowState` against currently connected monitors.
+/// Returns `None` if dimensions are implausibly small, and returns `position: None` when
+/// the window would otherwise open off-screen (e.g., Windows `-32000` minimized sentinel
+/// or disconnected external display) so the caller can center it safely.
+pub fn resolve_restored_window_state(
+    saved: &WindowState,
+    monitors: &[MonitorRect],
+) -> Option<RestoredWindowGeometry> {
+    const MIN_W: u32 = 840;
+    const MIN_H: u32 = 540;
+
+    if saved.width < 400 || saved.height < 300 {
+        return None;
+    }
+
+    let is_sentinel = saved.x <= -30_000 || saved.y <= -30_000;
+
+    if monitors.is_empty() {
+        return Some(RestoredWindowGeometry {
+            position: if is_sentinel {
+                None
+            } else {
+                Some((saved.x, saved.y))
+            },
+            width: saved.width.max(MIN_W),
+            height: saved.height.max(MIN_H),
+            maximized: saved.maximized,
+        });
+    }
+
+    let intersect = |ax1: i64, ay1: i64, ax2: i64, ay2: i64, m: &MonitorRect| -> (i64, i64) {
+        let bx1 = m.x as i64;
+        let by1 = m.y as i64;
+        let bx2 = bx1 + m.width as i64;
+        let by2 = by1 + m.height as i64;
+        let w = (ax2.min(bx2) - ax1.max(bx1)).max(0);
+        let h = (ay2.min(by2) - ay1.max(by1)).max(0);
+        (w, h)
+    };
+
+    if !is_sentinel {
+        let sx1 = saved.x as i64;
+        let sy1 = saved.y as i64;
+        let sx2 = sx1 + saved.width as i64;
+        let sy2 = sy1 + saved.height as i64;
+        let grab_y2 = sy1 + 80;
+
+        let best = monitors
+            .iter()
+            .filter_map(|m| {
+                let (gw, gh) = intersect(sx1, sy1, sx2, grab_y2, m);
+                if gw >= 100 && gh >= 24 {
+                    let (fw, fh) = intersect(sx1, sy1, sx2, sy2, m);
+                    Some((fw * fh, *m))
+                } else {
+                    None
+                }
+            })
+            .max_by_key(|(area, _)| *area)
+            .map(|(_, m)| m);
+
+        if let Some(m) = best {
+            let width = saved.width.clamp(MIN_W.min(m.width), m.width);
+            let height = saved.height.clamp(MIN_H.min(m.height), m.height);
+
+            let min_x = m.x as i64 - width as i64 + 120;
+            let max_x = m.x as i64 + m.width as i64 - 120;
+            let x = if min_x <= max_x {
+                (saved.x as i64).clamp(min_x, max_x) as i32
+            } else {
+                m.x
+            };
+
+            let min_y = m.y as i64;
+            let max_y = m.y as i64 + m.height as i64 - 60;
+            let y = if min_y <= max_y {
+                (saved.y as i64).clamp(min_y, max_y) as i32
+            } else {
+                m.y
+            };
+
+            return Some(RestoredWindowGeometry {
+                position: Some((x, y)),
+                width,
+                height,
+                maximized: saved.maximized,
+            });
+        }
+    }
+
+    let primary = monitors[0];
+    let width = saved.width.clamp(MIN_W.min(primary.width), primary.width);
+    let height = saved
+        .height
+        .clamp(MIN_H.min(primary.height), primary.height);
+    Some(RestoredWindowGeometry {
+        position: None,
+        width,
+        height,
+        maximized: saved.maximized,
+    })
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -679,6 +821,14 @@ fn default_sync_interval() -> u64 {
     60
 }
 
+fn default_tag_sort_by() -> String {
+    "name".to_string()
+}
+
+fn default_tag_min_count() -> u32 {
+    1
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -712,6 +862,126 @@ impl Default for AppSettings {
             task_width: default_width(),
             collapsed_task_folders: Vec::new(),
             collapsed_workspaces: Vec::new(),
+            tags_collapsed: false,
+            tag_sort_by: default_tag_sort_by(),
+            tag_min_count: default_tag_min_count(),
+            pinned_tags: Vec::new(),
+            hidden_tags: Vec::new(),
+            collapsed_task_sections: Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_restored_window_state_handles_monitors_sentinels_and_clamping() {
+        let primary = MonitorRect {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let secondary = MonitorRect {
+            x: 1920,
+            y: 0,
+            width: 2560,
+            height: 1440,
+        };
+
+        // Valid primary window
+        let saved = WindowState {
+            x: 120,
+            y: 80,
+            width: 1400,
+            height: 900,
+            maximized: false,
+        };
+        assert_eq!(
+            resolve_restored_window_state(&saved, &[primary, secondary]),
+            Some(RestoredWindowGeometry {
+                position: Some((120, 80)),
+                width: 1400,
+                height: 900,
+                maximized: false,
+            })
+        );
+
+        // Valid secondary monitor window
+        let saved_sec = WindowState {
+            x: 2100,
+            y: 120,
+            width: 1500,
+            height: 1000,
+            maximized: true,
+        };
+        assert_eq!(
+            resolve_restored_window_state(&saved_sec, &[primary, secondary]),
+            Some(RestoredWindowGeometry {
+                position: Some((2100, 120)),
+                width: 1500,
+                height: 1000,
+                maximized: true,
+            })
+        );
+
+        // Disconnected external monitor falls back to centered on primary
+        assert_eq!(
+            resolve_restored_window_state(&saved_sec, &[primary]),
+            Some(RestoredWindowGeometry {
+                position: None,
+                width: 1500,
+                height: 1000,
+                maximized: true,
+            })
+        );
+
+        // Windows minimized sentinel (-32000, -32000) centers safely
+        let sentinel = WindowState {
+            x: -32_000,
+            y: -32_000,
+            width: 1280,
+            height: 820,
+            maximized: false,
+        };
+        assert_eq!(
+            resolve_restored_window_state(&sentinel, &[primary]),
+            Some(RestoredWindowGeometry {
+                position: None,
+                width: 1280,
+                height: 820,
+                maximized: false,
+            })
+        );
+
+        // Oversized dimensions clamp to target monitor
+        let oversized = WindowState {
+            x: 50,
+            y: 40,
+            width: 3200,
+            height: 1800,
+            maximized: false,
+        };
+        assert_eq!(
+            resolve_restored_window_state(&oversized, &[primary]),
+            Some(RestoredWindowGeometry {
+                position: Some((50, 40)),
+                width: 1920,
+                height: 1080,
+                maximized: false,
+            })
+        );
+
+        // Implausibly small saved window rejected
+        let tiny = WindowState {
+            x: 10,
+            y: 10,
+            width: 160,
+            height: 40,
+            maximized: false,
+        };
+        assert_eq!(resolve_restored_window_state(&tiny, &[primary]), None);
     }
 }

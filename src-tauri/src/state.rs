@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicU64;
 use std::sync::Mutex;
 
-use outnote_core::Database;
+use outnote_core::{Database, WindowState};
 
 use crate::secrets::SecretStore;
 
@@ -19,6 +20,8 @@ pub struct AppState {
     pub data_dir: PathBuf,
     pub secrets: SecretStore,
     pub pending_sso: Mutex<HashMap<String, PendingSsoSession>>,
+    pub window_state: Mutex<Option<WindowState>>,
+    pub window_save_gen: AtomicU64,
 }
 
 impl AppState {
@@ -29,6 +32,8 @@ impl AppState {
             data_dir,
             secrets,
             pending_sso: Mutex::new(HashMap::new()),
+            window_state: Mutex::new(None),
+            window_save_gen: AtomicU64::new(0),
         }
     }
 

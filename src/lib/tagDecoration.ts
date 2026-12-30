@@ -1,10 +1,12 @@
 import { Extension } from "@tiptap/core";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
+import { isHexColorToken } from "./api";
 
 const tagDecoKey = new PluginKey<DecorationSet>("outnoteTagHighlight");
 const TAG_RE = /(?:^|[\s(\[{"',;:])(#[a-zA-Z][\w\-/]*)/g;
 const WIKI_LINK_RE = /\[\[([^\]\n]+)\]\]/g;
+const BARE_URL_RE = /(?:https?:\/\/|mailto:)[^\s)\]>"]+/gi;
 
 function buildTagDecorations(doc: Parameters<typeof DecorationSet.create>[0]): DecorationSet {
   const decos: Decoration[] = [];
@@ -40,15 +42,25 @@ function buildTagDecorations(doc: Parameters<typeof DecorationSet.create>[0]): D
       return;
     }
 
+    const urlRanges: Array<[number, number]> = [];
+    BARE_URL_RE.lastIndex = 0;
+    let urlMatch: RegExpExecArray | null;
+    while ((urlMatch = BARE_URL_RE.exec(node.text)) !== null) {
+      urlRanges.push([urlMatch.index, urlMatch.index + urlMatch[0].length]);
+    }
+
     TAG_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = TAG_RE.exec(node.text)) !== null) {
       const token = match[1];
       const offsetInMatch = match[0].indexOf(token);
-      const start = pos + match.index + offsetInMatch;
+      const localStart = match.index + offsetInMatch;
+      if (localStart > 0 && node.text[localStart - 1] === "\\") continue;
+      if (urlRanges.some(([u0, u1]) => localStart >= u0 && localStart < u1)) continue;
+      const start = pos + localStart;
       const end = start + token.length;
       const cleaned = token.slice(1).replace(/^\/+|\/+$/g, "").toLowerCase();
-      if (!cleaned || cleaned.includes("//")) continue;
+      if (!cleaned || cleaned.includes("//") || isHexColorToken(cleaned)) continue;
       decos.push(
         Decoration.inline(start, end, {
           class: "outnote-inline-tag",

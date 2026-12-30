@@ -14,7 +14,7 @@ use crate::models::{
     AppSettings, AuthMode, CachedAttachment, Collection, ConflictInfo, ConflictResolution, Note,
     NoteFilter, NoteSummary, NoteTaskItem, SearchHit, TagCount, TaskAccount, TaskCollaborator,
     TaskComment, TaskFilter, TaskFolder, TaskItem, TaskProject, TaskSection, TaskWorkspaceData,
-    Workspace, WorkspaceGroup, WorkspaceKind, WorkspaceUser,
+    WindowState, Workspace, WorkspaceGroup, WorkspaceKind, WorkspaceUser,
 };
 use crate::providers::todoist::{RemoteTaskComment, RemoteTaskItem, TaskSyncSnapshot};
 
@@ -274,7 +274,7 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id);
             "#,
         )?;
-        let conn = self.conn()?;
+        let mut conn = self.conn()?;
         ensure_column(
             &conn,
             "notes",
@@ -299,6 +299,7 @@ impl Database {
             "remote_user_name",
             "ALTER TABLE workspaces ADD COLUMN remote_user_name TEXT",
         )?;
+        reindex_all_note_tags_if_needed(&mut conn)?;
         Ok(())
     }
 
@@ -1665,6 +1666,27 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_window_state(&self) -> Result<Option<WindowState>> {
+        let raw: Option<String> = self
+            .conn()?
+            .query_row(
+                "SELECT value FROM kv_settings WHERE key = 'window_state'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(raw.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
+    pub fn save_window_state(&self, state: &WindowState) -> Result<()> {
+        let json = serde_json::to_string(state)?;
+        self.conn()?.execute(
+            "INSERT OR REPLACE INTO kv_settings (key, value) VALUES ('window_state', ?1)",
+            params![json],
+        )?;
+        Ok(())
+    }
+
     // ── Task Accounts & Sync ────────────────────────────────────────────────
 
     pub fn upsert_task_account(
@@ -2490,6 +2512,37 @@ pub fn sanitize_fts_query(raw: &str) -> Option<String> {
     } else {
         Some(terms.join(" AND "))
     }
+}
+
+fn reindex_all_note_tags_if_needed(conn: &mut Connection) -> Result<()> {
+    const TARGET_VERSION: &str = "2";
+    let curr: Option<String> = conn
+        .query_row(
+            "SELECT value FROM kv_settings WHERE key = 'tags_index_version'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if curr.as_deref() == Some(TARGET_VERSION) {
+        return Ok(());
+    }
+
+    let tx = conn.transaction()?;
+    let rows: Vec<(String, String, String, String)> = {
+        let mut stmt = tx.prepare("SELECT id, workspace_id, title, content_md FROM notes")?;
+        let mapped = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
+        mapped.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    for (id, workspace_id, title, content_md) in rows {
+        let tags = extract_tags(&content_md);
+        sync_note_indexes(&tx, &id, &workspace_id, &title, &content_md, &tags)?;
+    }
+    tx.execute(
+        "INSERT OR REPLACE INTO kv_settings (key, value) VALUES ('tags_index_version', ?1)",
+        params![TARGET_VERSION],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn ensure_column(conn: &Connection, table: &str, column: &str, alter_sql: &str) -> Result<()> {
@@ -3500,5 +3553,118 @@ mod tests {
             )
             .unwrap();
         assert!(cleared.icon.is_none());
+    }
+
+    #[test]
+    fn reindexes_legacy_note_tags_on_open() {
+        let dir = std::env::temp_dir().join(format!("outnote-reindex-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("test.db");
+
+        {
+            let db = Database::open(&db_path).unwrap();
+            let ws = db
+                .create_workspace(
+                    "Personal",
+                    WorkspaceKind::LocalFolder,
+                    None,
+                    None,
+                    AuthMode::None,
+                )
+                .unwrap();
+            let note = db
+                .create_note(
+                    &ws.id,
+                    None,
+                    None,
+                    "Colors",
+                    "Brand red #b80404 and white #ffffff and real #ops plus #b2b",
+                    false,
+                )
+                .unwrap();
+            // Simulate legacy DB before tags_index_version=2 with bogus hex tag rows
+            let conn = db.conn().unwrap();
+            conn.execute(
+                "INSERT OR IGNORE INTO note_tags (note_id, tag) VALUES (?1, 'b80404'), (?1, 'ffffff')",
+                params![note.id],
+            )
+            .unwrap();
+            conn.execute(
+                "DELETE FROM kv_settings WHERE key = 'tags_index_version'",
+                [],
+            )
+            .unwrap();
+        }
+
+        let reopened = Database::open(&db_path).unwrap();
+        let tags: Vec<String> = reopened
+            .list_tags(None)
+            .unwrap()
+            .into_iter()
+            .map(|t| t.tag)
+            .collect();
+        assert_eq!(tags, vec!["b2b", "ops"]);
+
+        let version: Option<String> = reopened
+            .conn()
+            .unwrap()
+            .query_row(
+                "SELECT value FROM kv_settings WHERE key = 'tags_index_version'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(version.as_deref(), Some("2"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn window_state_and_tag_settings_round_trip_with_legacy_defaults() {
+        let db = Database::open_in_memory().unwrap();
+        assert!(db.get_window_state().unwrap().is_none());
+
+        let ws = WindowState {
+            x: 140,
+            y: 90,
+            width: 1360,
+            height: 860,
+            maximized: true,
+        };
+        db.save_window_state(&ws).unwrap();
+        assert_eq!(db.get_window_state().unwrap(), Some(ws));
+
+        // Legacy settings JSON without new tag/section keys deserializes safely
+        let legacy: AppSettings = serde_json::from_value(serde_json::json!({
+            "theme": "warm-sepia"
+        }))
+        .unwrap();
+        assert!(!legacy.tags_collapsed);
+        assert_eq!(legacy.tag_sort_by, "name");
+        assert_eq!(legacy.tag_min_count, 1);
+        assert!(legacy.pinned_tags.is_empty());
+        assert!(legacy.hidden_tags.is_empty());
+        assert!(legacy.collapsed_task_sections.is_empty());
+
+        let mut s = db.get_settings().unwrap();
+        s.tags_collapsed = true;
+        s.tag_sort_by = "count".into();
+        s.tag_min_count = 3;
+        s.pinned_tags = vec!["ops".into()];
+        s.hidden_tags = vec!["announcements".into()];
+        s.collapsed_task_sections = vec!["favorites".into(), "personal".into()];
+        db.save_settings(&s).unwrap();
+
+        let loaded = db.get_settings().unwrap();
+        assert!(loaded.tags_collapsed);
+        assert_eq!(loaded.tag_sort_by, "count");
+        assert_eq!(loaded.tag_min_count, 3);
+        assert_eq!(loaded.pinned_tags, vec!["ops"]);
+        assert_eq!(loaded.hidden_tags, vec!["announcements"]);
+        assert_eq!(
+            loaded.collapsed_task_sections,
+            vec!["favorites", "personal"]
+        );
     }
 }

@@ -4,11 +4,13 @@ mod secrets;
 mod state;
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
-use outnote_core::Database;
+use outnote_core::{resolve_restored_window_state, Database, MonitorRect, WindowState};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, WindowEvent};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
 use crate::secrets::SecretStore;
@@ -28,6 +30,145 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
+fn capture_window_state(win: &tauri::WebviewWindow, state: &AppState) {
+    if win.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let is_max = win.is_maximized().unwrap_or(false);
+    let Ok(mut slot) = state.window_state.lock() else {
+        return;
+    };
+    if is_max {
+        if let Some(prev) = slot.as_mut() {
+            prev.maximized = true;
+            return;
+        }
+    }
+    let (Ok(pos), Ok(size)) = (win.outer_position(), win.inner_size()) else {
+        return;
+    };
+    if size.width >= 400 && size.height >= 300 && pos.x > -30_000 && pos.y > -30_000 {
+        *slot = Some(WindowState {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            maximized: is_max,
+        });
+    }
+}
+
+fn flush_window_state(handle: &tauri::AppHandle) {
+    let Some(state) = handle.try_state::<AppState>() else {
+        return;
+    };
+    let snapshot = state.window_state.lock().ok().and_then(|g| g.clone());
+    let Some(ws) = snapshot else {
+        return;
+    };
+    if let Ok(db) = state.db.lock() {
+        let _ = db.save_window_state(&ws);
+    }
+}
+
+fn schedule_debounced_window_save(handle: tauri::AppHandle) {
+    let gen = {
+        let Some(state) = handle.try_state::<AppState>() else {
+            return;
+        };
+        state.window_save_gen.fetch_add(1, Ordering::SeqCst) + 1
+    };
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let current = handle
+            .try_state::<AppState>()
+            .map(|s| s.window_save_gen.load(Ordering::SeqCst));
+        if current == Some(gen) {
+            flush_window_state(&handle);
+        }
+    });
+}
+
+fn restore_main_window(app: &tauri::App) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let saved = app
+        .try_state::<AppState>()
+        .and_then(|state| {
+            state
+                .db
+                .lock()
+                .ok()
+                .and_then(|db| db.get_window_state().ok())
+        })
+        .flatten();
+    let monitors: Vec<MonitorRect> = win
+        .available_monitors()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let pos = m.position();
+            let size = m.size();
+            MonitorRect {
+                x: pos.x,
+                y: pos.y,
+                width: size.width,
+                height: size.height,
+            }
+        })
+        .collect();
+
+    if let Some(saved_ws) = saved {
+        if let Some(geom) = resolve_restored_window_state(&saved_ws, &monitors) {
+            if let Some(state) = app.try_state::<AppState>() {
+                if let Ok(mut slot) = state.window_state.lock() {
+                    *slot = Some(WindowState {
+                        x: geom.position.map(|p| p.0).unwrap_or(saved_ws.x),
+                        y: geom.position.map(|p| p.1).unwrap_or(saved_ws.y),
+                        width: geom.width,
+                        height: geom.height,
+                        maximized: geom.maximized,
+                    });
+                }
+            }
+            // Set position first so Windows applies target monitor DPI before resizing.
+            if let Some((x, y)) = geom.position {
+                let _ = win.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+            } else {
+                let _ = win.center();
+            }
+            let _ = win.set_size(Size::Physical(PhysicalSize::new(geom.width, geom.height)));
+            if geom.maximized {
+                let _ = win.maximize();
+            }
+        }
+    }
+
+    let _ = win.show();
+
+    let handle = app.handle().clone();
+    let win_for_events = win.clone();
+    win.on_window_event(move |event| match event {
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            if let Some(state) = handle.try_state::<AppState>() {
+                capture_window_state(&win_for_events, &state);
+            }
+            schedule_debounced_window_save(handle.clone());
+        }
+        WindowEvent::Focused(false) | WindowEvent::CloseRequested { .. } => {
+            if let Some(state) = handle.try_state::<AppState>() {
+                capture_window_state(&win_for_events, &state);
+            }
+            flush_window_state(&handle);
+        }
+        WindowEvent::Destroyed => {
+            flush_window_state(&handle);
+        }
+        _ => {}
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -43,6 +184,7 @@ pub fn run() {
             let db = Database::open(&db_path)?;
             let secrets = SecretStore::new(data_dir.join("secrets.json"));
             app.manage(AppState::new(db, db_path, data_dir, secrets));
+            restore_main_window(app);
 
             // Best-effort global Quick Capture hotkey (never panic if already bound or headless)
             let _ = app.global_shortcut().on_shortcut(
@@ -81,7 +223,16 @@ pub fn run() {
                                 show_main_window(handle);
                                 let _ = handle.emit("outnote-open-daily-note", ());
                             }
-                            "quit" => handle.exit(0),
+                            "quit" => {
+                                if let (Some(win), Some(state)) = (
+                                    handle.get_webview_window("main"),
+                                    handle.try_state::<AppState>(),
+                                ) {
+                                    capture_window_state(&win, &state);
+                                }
+                                flush_window_state(handle);
+                                handle.exit(0);
+                            }
                             _ => {}
                         })
                         .on_tray_icon_event(|tray, event| {
