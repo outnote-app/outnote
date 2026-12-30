@@ -7,6 +7,7 @@ import type {
   Note,
   NoteFilter,
   NoteSummary,
+  NoteTaskItem,
   OutlineCollaborator,
   OutlineComment,
   OutlineNotificationsPage,
@@ -17,6 +18,17 @@ import type {
   SsoReadyPayload,
   SyncResult,
   TagCount,
+  TaskAccount,
+  TaskCollaborator,
+  TaskComment,
+  TaskFilter,
+  TaskFolder,
+  TaskItem,
+  TaskProject,
+  TaskSection,
+  TaskSyncResult,
+  TaskWorkspaceData,
+  UpdateTaskPatch,
   Workspace,
   WorkspaceGroup,
   WorkspaceUser,
@@ -431,7 +443,7 @@ All releases are built cleanly via CI before publishing. Verify checksums prior 
 :::
 
 - [x] Verify CI is green on \`main\`
-- [ ] Run migration dry-run check
+- [ ] Run migration dry-run check [✓ Ops](todoist://task/td-runbook-1)
 - [ ] Monitor p95 latency for 15 minutes
 
 Tagged #ops/releases #eng/docs.`,
@@ -531,6 +543,9 @@ Tagged #ops/releases #eng/docs.`,
     lastNoteId: null,
     lastScope: null,
     sortBy: "updated",
+    lastAppMode: "notes",
+    lastTaskScope: { kind: "today" },
+    showTodayDrawer: false,
   };
 
   const comments: OutlineComment[] = [
@@ -672,6 +687,398 @@ Tagged #ops/releases #eng/docs.`,
     deleted: [],
   };
 
+  const isoOffset = (days: number) => {
+    const d = new Date(Date.now() + days * 86_400_000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  };
+
+  const taskAccounts: TaskAccount[] = [
+    {
+      id: "ta-demo",
+      provider: "todoist",
+      name: "Todoist",
+      remoteUserId: "td-u-alex",
+      remoteUserName: "Alex Rivera",
+      remoteUserEmail: "alex@example.org",
+      lastSyncedAt: earlier,
+      createdAt: yesterday,
+    },
+  ];
+
+  const taskFolders: TaskFolder[] = [
+    {
+      id: "tf-ops",
+      accountId: "ta-demo",
+      remoteId: "f-ops",
+      workspaceId: "tw-team",
+      workspaceName: "Company",
+      name: "Operations",
+      sortOrder: 0,
+    },
+    {
+      id: "tf-tech",
+      accountId: "ta-demo",
+      remoteId: "f-tech",
+      workspaceId: "tw-team",
+      workspaceName: "Company",
+      name: "Technology",
+      sortOrder: 1,
+    },
+    {
+      id: "tf-fin",
+      accountId: "ta-demo",
+      remoteId: "f-fin",
+      workspaceId: "tw-team",
+      workspaceName: "Company",
+      name: "Finance",
+      sortOrder: 2,
+    },
+  ];
+
+  const taskProjects: TaskProject[] = [
+    {
+      id: "tp-inbox",
+      accountId: "ta-demo",
+      remoteId: "p-inbox",
+      folderId: null,
+      workspaceId: null,
+      workspaceName: null,
+      name: "Inbox",
+      color: null,
+      isInbox: true,
+      isFavorite: false,
+      isShared: false,
+      sortOrder: 0,
+    },
+    {
+      id: "tp-personal",
+      accountId: "ta-demo",
+      remoteId: "p-personal",
+      folderId: null,
+      workspaceId: null,
+      workspaceName: null,
+      name: "Personal",
+      color: "#d44d49",
+      isInbox: false,
+      isFavorite: false,
+      isShared: false,
+      sortOrder: 1,
+    },
+    {
+      id: "tp-auction",
+      accountId: "ta-demo",
+      remoteId: "p-auction",
+      folderId: "f-ops",
+      workspaceId: "tw-team",
+      workspaceName: "Company",
+      name: "Auction Ops",
+      color: "#4e7ab5",
+      isInbox: false,
+      isFavorite: false,
+      isShared: true,
+      sortOrder: 2,
+    },
+    {
+      id: "tp-support",
+      accountId: "ta-demo",
+      remoteId: "p-support",
+      folderId: "f-ops",
+      workspaceId: "tw-team",
+      workspaceName: "Company",
+      name: "Customer Support",
+      color: "#4d9170",
+      isInbox: false,
+      isFavorite: false,
+      isShared: true,
+      sortOrder: 3,
+    },
+    {
+      id: "tp-trust",
+      accountId: "ta-demo",
+      remoteId: "p-trust",
+      folderId: "f-ops",
+      workspaceId: "tw-team",
+      workspaceName: "Company",
+      name: "Trust & Safety",
+      color: "#c28c45",
+      isInbox: false,
+      isFavorite: false,
+      isShared: true,
+      sortOrder: 4,
+    },
+    {
+      id: "tp-market",
+      accountId: "ta-demo",
+      remoteId: "p-market",
+      folderId: "f-tech",
+      workspaceId: "tw-team",
+      workspaceName: "Company",
+      name: "Marketplace",
+      color: "#7a63a8",
+      isInbox: false,
+      isFavorite: false,
+      isShared: true,
+      sortOrder: 5,
+    },
+    {
+      id: "tp-monthend",
+      accountId: "ta-demo",
+      remoteId: "p-monthend",
+      folderId: "f-fin",
+      workspaceId: "tw-team",
+      workspaceName: "Company",
+      name: "Month End",
+      color: "#3b8491",
+      isInbox: false,
+      isFavorite: false,
+      isShared: true,
+      sortOrder: 6,
+    },
+  ];
+
+  const taskSections: TaskSection[] = [
+    { id: "ts-acquisitions", accountId: "ta-demo", remoteId: "s-acq", projectId: "tp-personal", name: "Reading & Strategy", sortOrder: 0 },
+    { id: "ts-ops-today", accountId: "ta-demo", remoteId: "s-ops-1", projectId: "tp-auction", name: "Cataloging & Fulfillment", sortOrder: 0 },
+    { id: "ts-ops-fac", accountId: "ta-demo", remoteId: "s-ops-2", projectId: "tp-auction", name: "Facilities", sortOrder: 1 },
+  ];
+
+  const taskCollaborators: TaskCollaborator[] = [
+    { id: "tc-alex", accountId: "ta-demo", remoteId: "td-u-alex", name: "Alex Rivera", email: "alex@example.org", avatarUrl: null },
+    { id: "tc-priya", accountId: "ta-demo", remoteId: "td-u-priya", name: "Priya Nair", email: "priya@example.org", avatarUrl: null },
+    { id: "tc-sam", accountId: "ta-demo", remoteId: "td-u-sam", name: "Sam Chen", email: "sam@example.org", avatarUrl: null },
+  ];
+
+  const taskFilters: TaskFilter[] = [
+    {
+      id: "tflt-team",
+      accountId: "ta-demo",
+      remoteId: "flt-team",
+      name: "Team Assignments",
+      query: "assigned to: others",
+      color: "#4e7ab5",
+      isFavorite: true,
+      sortOrder: 0,
+    },
+  ];
+
+  const taskItems: TaskItem[] = [
+    {
+      id: "ti-overdue-1",
+      accountId: "ta-demo",
+      remoteId: "td-101",
+      projectId: "tp-auction",
+      sectionId: "ts-ops-today",
+      parentTaskId: null,
+      title: "Review shipping status vs label created",
+      descriptionMd: "Check carriers with 48h+ scan delays before the weekly ops standup.",
+      dueDate: isoOffset(-2),
+      dueString: "2 days ago",
+      isRecurring: false,
+      deadline: null,
+      priority: 1,
+      assigneeId: "td-u-alex",
+      labels: ["shipping"],
+      commentCount: 1,
+      completed: false,
+      remoteUrl: "https://app.todoist.com/app/task/td-101",
+      linkedNoteId: null,
+      sortOrder: 0,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+    {
+      id: "ti-today-1",
+      accountId: "ta-demo",
+      remoteId: "td-runbook-1",
+      projectId: "tp-market",
+      sectionId: null,
+      parentTaskId: null,
+      title: "Run migration dry-run check",
+      descriptionMd: "Linked directly from Deployment Runbook.",
+      dueDate: isoOffset(0),
+      dueString: "today",
+      isRecurring: false,
+      deadline: null,
+      priority: 2,
+      assigneeId: "td-u-alex",
+      labels: ["release"],
+      commentCount: 0,
+      completed: false,
+      remoteUrl: "https://app.todoist.com/app/task/td-runbook-1",
+      linkedNoteId: "note-runbook",
+      sortOrder: 1,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+    {
+      id: "ti-today-2",
+      accountId: "ta-demo",
+      remoteId: "td-102",
+      projectId: "tp-personal",
+      sectionId: null,
+      parentTaskId: null,
+      title: "Draft Q1 roadmap outline",
+      descriptionMd: "Align milestones across desktop and mobile apps.",
+      dueDate: isoOffset(0),
+      dueString: "today",
+      isRecurring: false,
+      deadline: null,
+      priority: 3,
+      assigneeId: "td-u-alex",
+      labels: [],
+      commentCount: 0,
+      completed: false,
+      remoteUrl: "https://app.todoist.com/app/task/td-102",
+      linkedNoteId: null,
+      sortOrder: 2,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+    {
+      id: "ti-upcoming-1",
+      accountId: "ta-demo",
+      remoteId: "td-103",
+      projectId: "tp-personal",
+      sectionId: "ts-acquisitions",
+      parentTaskId: null,
+      title: "Weekly architecture review",
+      descriptionMd: "",
+      dueDate: isoOffset(1),
+      dueString: "every Wednesday",
+      isRecurring: true,
+      deadline: null,
+      priority: 4,
+      assigneeId: null,
+      labels: ["planning"],
+      commentCount: 0,
+      completed: false,
+      remoteUrl: "https://app.todoist.com/app/task/td-103",
+      linkedNoteId: null,
+      sortOrder: 3,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+    {
+      id: "ti-team-1",
+      accountId: "ta-demo",
+      remoteId: "td-104",
+      projectId: "tp-auction",
+      sectionId: "ts-ops-fac",
+      parentTaskId: null,
+      title: "Refresh warehouse shelf labels",
+      descriptionMd: "High-contrast labels for aisles A–F.",
+      dueDate: isoOffset(3),
+      dueString: isoOffset(3),
+      isRecurring: false,
+      deadline: null,
+      priority: 3,
+      assigneeId: "td-u-priya",
+      labels: ["warehouse"],
+      commentCount: 1,
+      completed: false,
+      remoteUrl: "https://app.todoist.com/app/task/td-104",
+      linkedNoteId: null,
+      sortOrder: 4,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+    {
+      id: "ti-inbox-1",
+      accountId: "ta-demo",
+      remoteId: "td-105",
+      projectId: "tp-inbox",
+      sectionId: null,
+      parentTaskId: null,
+      title: "Evaluate local-first backup schedule",
+      descriptionMd: "",
+      dueDate: null,
+      dueString: null,
+      isRecurring: false,
+      deadline: null,
+      priority: 4,
+      assigneeId: null,
+      labels: [],
+      commentCount: 0,
+      completed: false,
+      remoteUrl: "https://app.todoist.com/app/task/td-105",
+      linkedNoteId: null,
+      sortOrder: 5,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+    {
+      id: "ti-fin-1",
+      accountId: "ta-demo",
+      remoteId: "td-106",
+      projectId: "tp-monthend",
+      sectionId: null,
+      parentTaskId: null,
+      title: "Close monthly vendor reconciliation",
+      descriptionMd: "",
+      dueDate: isoOffset(5),
+      dueString: isoOffset(5),
+      isRecurring: false,
+      deadline: isoOffset(7),
+      priority: 2,
+      assigneeId: "td-u-sam",
+      labels: ["finance"],
+      commentCount: 0,
+      completed: false,
+      remoteUrl: "https://app.todoist.com/app/task/td-106",
+      linkedNoteId: null,
+      sortOrder: 6,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+    {
+      id: "ti-sub-1",
+      accountId: "ta-demo",
+      remoteId: "td-107",
+      projectId: "tp-auction",
+      sectionId: "ts-ops-today",
+      parentTaskId: "ti-overdue-1",
+      title: "Export stalled shipment CSV",
+      descriptionMd: "",
+      dueDate: null,
+      dueString: null,
+      isRecurring: false,
+      deadline: null,
+      priority: 4,
+      assigneeId: "td-u-alex",
+      labels: [],
+      commentCount: 0,
+      completed: false,
+      remoteUrl: null,
+      linkedNoteId: null,
+      sortOrder: 7,
+      createdAt: yesterday,
+      updatedAt: earlier,
+    },
+  ];
+
+  const taskComments: TaskComment[] = [
+    {
+      id: "tcm-1",
+      accountId: "ta-demo",
+      remoteId: "rcm-1",
+      taskId: "ti-overdue-1",
+      authorRemoteId: "td-u-priya",
+      authorName: "Priya Nair",
+      contentMd: "Carrier API shows 3 packages still waiting on first scan.",
+      postedAt: earlier,
+    },
+    {
+      id: "tcm-2",
+      accountId: "ta-demo",
+      remoteId: "rcm-2",
+      taskId: "ti-team-1",
+      authorRemoteId: "td-u-sam",
+      authorName: "Sam Chen",
+      contentMd: "Printed samples look sharp — ready for aisle A.",
+      postedAt: earlier,
+    },
+  ];
+
   return {
     workspaces,
     workspaceUsers,
@@ -686,6 +1093,14 @@ Tagged #ops/releases #eng/docs.`,
     shares,
     collaborators,
     archivedDocs,
+    taskAccounts,
+    taskFolders,
+    taskProjects,
+    taskSections,
+    taskCollaborators,
+    taskFilters,
+    taskItems,
+    taskComments,
   };
 }
 
@@ -753,6 +1168,80 @@ function filterDemoNotes(filter: NoteFilter): Note[] {
 // ───────────────────────────────────────────────────────────────────────────
 // Unified API surface
 // ───────────────────────────────────────────────────────────────────────────
+
+function extractDemoNoteTasks(): NoteTaskItem[] {
+  const out: NoteTaskItem[] = [];
+  for (const n of demo.notes) {
+    const lines = n.contentMd.split(/\r?\n/);
+    let inFence = false;
+    lines.forEach((line, idx) => {
+      const t = line.trimStart();
+      if (t.startsWith("```") || t.startsWith("~~~")) {
+        inFence = !inFence;
+        return;
+      }
+      if (inFence) return;
+      const m = /^[ \t]*[-*+]\s+\[([ xX])\]\s*(.*)$/.exec(line);
+      if (!m) return;
+      const checked = m[1].toLowerCase() === "x";
+      const body = m[2];
+      const mentionedUserIds: string[] = [];
+      const mentionedNames: string[] = [];
+      for (const mm of body.matchAll(/@\[([^\]]+)\]\(mention:\/\/[^/]+\/user\/([^)/]+)\)/g)) {
+        if (!mentionedUserIds.includes(mm[2])) mentionedUserIds.push(mm[2]);
+        if (!mentionedNames.includes(mm[1])) mentionedNames.push(mm[1]);
+      }
+      const tdMatch = /\]\(todoist:\/\/task\/([^)\s]+)\)/.exec(body);
+      const cleanText = body
+        .replace(/\[[^\]]+\]\(todoist:\/\/task\/[^)\s]+\)/g, "")
+        .replace(/@\[([^\]]+)\]\(mention:\/\/[^)]+\)/g, "@$1")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (cleanText) {
+        out.push({
+          noteId: n.id,
+          noteTitle: n.title,
+          workspaceId: n.workspaceId,
+          lineIndex: idx,
+          text: cleanText,
+          checked,
+          mentionedUserIds,
+          mentionedNames,
+          linkedTodoistRemoteId: tdMatch?.[1] ?? null,
+        });
+      }
+    });
+  }
+  return out;
+}
+
+function demoTodayIso(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function flipDemoNoteTodoistCheckbox(remoteId: string, checked: boolean) {
+  const needle = `](todoist://task/${remoteId})`;
+  for (const n of demo.notes) {
+    if (!n.contentMd.includes(needle)) continue;
+    const lines = n.contentMd.split(/\r?\n/);
+    let changed = false;
+    const nextLines = lines.map((line) => {
+      if (!line.includes(needle)) return line;
+      const updated = line.replace(
+        /^([ \t]*[-*+]\s+\[)[ xX](\])/,
+        `$1${checked ? "x" : " "}$2`,
+      );
+      if (updated !== line) changed = true;
+      return updated;
+    });
+    if (changed) {
+      n.contentMd = nextLines.join("\n");
+      n.excerpt = buildExcerpt(n.contentMd, n.title);
+      n.updatedAt = new Date().toISOString();
+    }
+  }
+}
 
 export const api = {
   async listWorkspaces(): Promise<Workspace[]> {
@@ -1547,5 +2036,274 @@ export const api = {
       false,
       null,
     );
+  },
+
+  // ── Todoist & Tasks (v1.3.0) ───────────────────────────────────────────
+
+  async listTaskAccounts(): Promise<TaskAccount[]> {
+    if (isTauri) return tauriInvoke("list_task_accounts");
+    return demo.taskAccounts.map((a) => ({ ...a }));
+  },
+
+  async connectTodoistAccount(apiToken: string, name?: string): Promise<TaskAccount> {
+    if (isTauri) {
+      return tauriInvoke("connect_todoist_account", {
+        apiToken,
+        name: name ?? null,
+      });
+    }
+    if (!apiToken.trim()) throw new Error("Todoist API token is required.");
+    const acc: TaskAccount = {
+      id: `ta-${Date.now()}`,
+      provider: "todoist",
+      name: name?.trim() || "Todoist",
+      remoteUserId: "td-u-alex",
+      remoteUserName: "Alex Rivera",
+      remoteUserEmail: "alex@example.org",
+      lastSyncedAt: new Date().toISOString(),
+      createdAt: new Date().toISOString(),
+    };
+    demo.taskAccounts = [acc];
+    return { ...acc };
+  },
+
+  async deleteTaskAccount(accountId: string): Promise<void> {
+    if (isTauri) return tauriInvoke("delete_task_account", { accountId });
+    demo.taskAccounts = demo.taskAccounts.filter((a) => a.id !== accountId);
+    demo.taskItems = demo.taskItems.filter((t) => t.accountId !== accountId);
+    demo.taskProjects = demo.taskProjects.filter((p) => p.accountId !== accountId);
+  },
+
+  async syncTaskAccount(accountId: string): Promise<TaskSyncResult> {
+    if (isTauri) return tauriInvoke("sync_task_account", { accountId });
+    const acc = demo.taskAccounts.find((a) => a.id === accountId);
+    const now = new Date().toISOString();
+    if (acc) acc.lastSyncedAt = now;
+    return {
+      accountId,
+      projectsSynced: demo.taskProjects.length,
+      tasksSynced: demo.taskItems.filter((t) => !t.completed).length,
+      notesUpdated: 0,
+      authExpired: false,
+      message: "Todoist up to date",
+      syncedAt: now,
+    };
+  },
+
+  async getTasksWorkspaceData(accountId?: string | null): Promise<TaskWorkspaceData> {
+    if (isTauri) {
+      return tauriInvoke("get_tasks_workspace_data", {
+        accountId: accountId ?? null,
+      });
+    }
+    return {
+      accounts: demo.taskAccounts.map((a) => ({ ...a })),
+      folders: demo.taskFolders.map((f) => ({ ...f })),
+      projects: demo.taskProjects.map((p) => ({ ...p })),
+      sections: demo.taskSections.map((s) => ({ ...s })),
+      collaborators: demo.taskCollaborators.map((c) => ({ ...c })),
+      filters: demo.taskFilters.map((f) => ({ ...f })),
+      tasks: demo.taskItems.map((t) => ({ ...t })),
+      noteTasks: extractDemoNoteTasks(),
+    };
+  },
+
+  async quickAddTask(
+    text: string,
+    projectId: string | null,
+    sectionId: string | null = null,
+    parentTaskId: string | null = null,
+    parsedHint?: {
+      title?: string;
+      dueDate?: string | null;
+      dueString?: string | null;
+      isRecurring?: boolean;
+      priority?: 1 | 2 | 3 | 4;
+      assigneeId?: string | null;
+      labels?: string[];
+    },
+  ): Promise<TaskItem> {
+    if (isTauri) {
+      return tauriInvoke("quick_add_task", {
+        accountId: null,
+        text,
+        projectId,
+        sectionId,
+        parentTaskId,
+      });
+    }
+    const acc = demo.taskAccounts[0];
+    if (!acc) throw new Error("Connect a Todoist account first.");
+    const now = new Date().toISOString();
+    const inbox = demo.taskProjects.find((p) => p.isInbox) ?? demo.taskProjects[0] ?? null;
+    const item: TaskItem = {
+      id: `ti-${Date.now()}`,
+      accountId: acc.id,
+      remoteId: `td-${Date.now()}`,
+      projectId: projectId ?? inbox?.id ?? null,
+      sectionId,
+      parentTaskId,
+      title: parsedHint?.title?.trim() || text.trim(),
+      descriptionMd: "",
+      dueDate: parsedHint?.dueDate ?? null,
+      dueString: parsedHint?.dueString ?? null,
+      isRecurring: Boolean(parsedHint?.isRecurring),
+      deadline: null,
+      priority: parsedHint?.priority ?? 4,
+      assigneeId: parsedHint?.assigneeId ?? null,
+      labels: parsedHint?.labels ?? [],
+      commentCount: 0,
+      completed: false,
+      remoteUrl: null,
+      linkedNoteId: null,
+      sortOrder: demo.taskItems.length,
+      createdAt: now,
+      updatedAt: now,
+    };
+    demo.taskItems.push(item);
+    return { ...item };
+  },
+
+  async updateTask(taskId: string, patch: UpdateTaskPatch): Promise<TaskItem> {
+    if (isTauri) return tauriInvoke("update_task", { taskId, patch });
+    const t = demo.taskItems.find((x) => x.id === taskId);
+    if (!t) throw new Error("Task not found");
+    if (patch.title !== undefined) t.title = patch.title;
+    if (patch.descriptionMd !== undefined) t.descriptionMd = patch.descriptionMd;
+    if (patch.clearDue) {
+      t.dueDate = null;
+      t.dueString = null;
+    } else if (patch.dueString !== undefined) {
+      t.dueString = patch.dueString;
+      if (patch.dueString.toLowerCase() === "today") t.dueDate = demoTodayIso();
+      else if (patch.dueString.toLowerCase() === "tomorrow") {
+        const d = new Date(Date.now() + 86_400_000);
+        t.dueDate = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      } else if (/^\d{4}-\d{2}-\d{2}/.test(patch.dueString)) {
+        t.dueDate = patch.dueString.slice(0, 10);
+      }
+    }
+    if (patch.priority !== undefined) t.priority = patch.priority;
+    if (patch.clearAssignee) t.assigneeId = null;
+    else if (patch.assigneeRemoteId !== undefined) t.assigneeId = patch.assigneeRemoteId;
+    if (patch.labels !== undefined) t.labels = patch.labels;
+    t.updatedAt = new Date().toISOString();
+    return { ...t };
+  },
+
+  async setTaskCompleted(taskId: string, completed: boolean): Promise<TaskItem> {
+    if (isTauri) return tauriInvoke("set_task_completed", { taskId, completed });
+    const t = demo.taskItems.find((x) => x.id === taskId);
+    if (!t) throw new Error("Task not found");
+    t.completed = completed;
+    t.updatedAt = new Date().toISOString();
+    flipDemoNoteTodoistCheckbox(t.remoteId, completed);
+    return { ...t };
+  },
+
+  async deleteTask(taskId: string): Promise<void> {
+    if (isTauri) return tauriInvoke("delete_task", { taskId });
+    demo.taskItems = demo.taskItems.filter((x) => x.id !== taskId && x.parentTaskId !== taskId);
+  },
+
+  async rescheduleOverdueToToday(): Promise<number> {
+    if (isTauri) return tauriInvoke("reschedule_overdue_to_today", { accountId: null });
+    const today = demoTodayIso();
+    let count = 0;
+    for (const t of demo.taskItems) {
+      if (!t.completed && t.dueDate && t.dueDate.slice(0, 10) < today) {
+        t.dueDate = today;
+        t.dueString = "today";
+        count += 1;
+      }
+    }
+    return count;
+  },
+
+  async listTaskComments(taskId: string): Promise<TaskComment[]> {
+    if (isTauri) return tauriInvoke("list_task_comments", { taskId });
+    return demo.taskComments.filter((c) => c.taskId === taskId);
+  },
+
+  async createTaskComment(taskId: string, content: string): Promise<TaskComment> {
+    if (isTauri) return tauriInvoke("create_task_comment", { taskId, content });
+    const acc = demo.taskAccounts[0];
+    const comment: TaskComment = {
+      id: `tcm-${Date.now()}`,
+      accountId: acc?.id ?? "ta-demo",
+      remoteId: `rcm-${Date.now()}`,
+      taskId,
+      authorRemoteId: acc?.remoteUserId ?? null,
+      authorName: acc?.remoteUserName ?? "Me",
+      contentMd: content,
+      postedAt: new Date().toISOString(),
+    };
+    demo.taskComments.push(comment);
+    const task = demo.taskItems.find((x) => x.id === taskId);
+    if (task) task.commentCount += 1;
+    return { ...comment };
+  },
+
+  async toggleNoteTask(
+    noteId: string,
+    lineIndex: number,
+    checked: boolean,
+  ): Promise<Note> {
+    if (isTauri) return tauriInvoke("toggle_note_task", { noteId, lineIndex, checked });
+    const n = demo.notes.find((x) => x.id === noteId);
+    if (!n) throw new Error("Note not found");
+    const lines = n.contentMd.split(/\r?\n/);
+    if (lines[lineIndex] !== undefined) {
+      const tdMatch = /\]\(todoist:\/\/task\/([^)\s]+)\)/.exec(lines[lineIndex]);
+      lines[lineIndex] = lines[lineIndex].replace(
+        /^([ \t]*[-*+]\s+\[)[ xX](\])/,
+        `$1${checked ? "x" : " "}$2`,
+      );
+      if (tdMatch?.[1]) {
+        const linked = demo.taskItems.find((t) => t.remoteId === tdMatch[1]);
+        if (linked) linked.completed = checked;
+      }
+    }
+    n.contentMd = lines.join("\n");
+    n.excerpt = buildExcerpt(n.contentMd, n.title);
+    n.updatedAt = new Date().toISOString();
+    return { ...n };
+  },
+
+  async promoteNoteTaskToTodoist(
+    noteId: string,
+    lineIndex: number,
+    projectId: string | null = null,
+  ): Promise<[Note, TaskItem]> {
+    if (isTauri) {
+      return tauriInvoke("promote_note_task_to_todoist", {
+        noteId,
+        lineIndex,
+        projectId,
+      });
+    }
+    const n = demo.notes.find((x) => x.id === noteId);
+    if (!n) throw new Error("Note not found");
+    const lines = n.contentMd.split(/\r?\n/);
+    const rawLine = lines[lineIndex] ?? "";
+    const text = rawLine
+      .replace(/^[ \t]*[-*+]\s+\[[ xX]\]\s*/, "")
+      .replace(/@\[([^\]]+)\]\(mention:\/\/[^)]+\)/g, "@$1")
+      .trim();
+    const proj =
+      (projectId ? demo.taskProjects.find((p) => p.id === projectId) : null) ??
+      demo.taskProjects.find((p) => p.isInbox) ??
+      demo.taskProjects[0] ??
+      null;
+    const task = await api.quickAddTask(text || "Task", proj?.id ?? null, null, null, {
+      title: text || "Task",
+    });
+    task.linkedNoteId = noteId;
+    const badge = `✓ ${proj?.name ?? "Todoist"}`;
+    lines[lineIndex] = `${rawLine.trimEnd()} [${badge}](todoist://task/${task.remoteId})`;
+    n.contentMd = lines.join("\n");
+    n.excerpt = buildExcerpt(n.contentMd, n.title);
+    n.updatedAt = new Date().toISOString();
+    return [{ ...n }, { ...task }];
   },
 };

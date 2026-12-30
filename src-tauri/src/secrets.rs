@@ -72,6 +72,31 @@ impl SecretStore {
         }
     }
 
+    pub fn set_named_secret(&self, namespace: &str, id: &str, value: &str) -> Result<(), String> {
+        let key = format!("{namespace}:{id}");
+        if self.set_os_keyring(&key, value).is_ok() {
+            let _ = self.delete_fallback(&key);
+            return Ok(());
+        }
+        let _ = self.delete_os_keyring(&key);
+        self.set_fallback(&key, value)
+    }
+
+    pub fn get_named_secret(&self, namespace: &str, id: &str) -> Result<String, String> {
+        let key = format!("{namespace}:{id}");
+        self.get_os_keyring(&key)
+            .ok()
+            .flatten()
+            .or_else(|| self.get_fallback(&key).ok().flatten())
+            .ok_or_else(|| "Missing credentials for task account — reconnect Todoist".to_string())
+    }
+
+    pub fn delete_named_secret(&self, namespace: &str, id: &str) {
+        let key = format!("{namespace}:{id}");
+        let _ = self.delete_os_keyring(&key);
+        let _ = self.delete_fallback(&key);
+    }
+
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     fn set_os_keyring(&self, key: &str, value: &str) -> Result<(), String> {
         let entry = keyring::Entry::new(SERVICE_NAME, key).map_err(|e| e.to_string())?;

@@ -4,6 +4,8 @@ import {
   ArrowUpCircle,
   Bell,
   Calculator,
+  CalendarCheck2,
+  CheckSquare,
   ChevronRight,
   Columns2,
   Copy,
@@ -33,6 +35,7 @@ import {
 import { isTauri } from "../lib/api";
 import type { UpdateState } from "../lib/updater";
 import type {
+  AppMode,
   AppSettings,
   Collection,
   EditorWidthId,
@@ -92,6 +95,15 @@ interface HeaderBarProps {
   onOpenShare: () => void;
   onSaveAsTemplate: () => void;
   onArchiveNote: () => void;
+  appMode: AppMode;
+  hasTaskAccount: boolean;
+  todayTaskCount: number;
+  tasksBreadcrumb: string | null;
+  todayDrawerOpen: boolean;
+  onToggleTasksMode: () => void;
+  onToggleTodayDrawer: () => void;
+  onQuickAddTask: () => void;
+  onSyncTasks: () => void;
 }
 
 const THEMES: Array<{ id: ThemeId; label: string; bg: string; accent: string }> = [
@@ -154,6 +166,15 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onOpenShare,
   onSaveAsTemplate,
   onArchiveNote,
+  appMode,
+  hasTaskAccount,
+  todayTaskCount,
+  tasksBreadcrumb,
+  todayDrawerOpen,
+  onToggleTasksMode,
+  onToggleTodayDrawer,
+  onQuickAddTask,
+  onSyncTasks,
 }) => {
   const [openMenu, setOpenMenu] = useState<"appearance" | "more" | "notifications" | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
@@ -317,7 +338,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </span>
         <button
           className="icon-btn"
-          data-active={showSidebar}
+          data-active={appMode === "notes" && showSidebar}
           onClick={onToggleSidebar}
           title="Toggle Sidebar (Ctrl+1)"
           aria-label="Toggle Sidebar"
@@ -326,15 +347,54 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </button>
         <button
           className="icon-btn"
-          data-active={showNoteList}
+          data-active={appMode === "notes" && showNoteList}
           onClick={onToggleNoteList}
           title="Toggle Note List (Ctrl+2)"
           aria-label="Toggle Note List"
         >
           <Columns2 size={15} strokeWidth={1.75} />
         </button>
+        {hasTaskAccount && (
+          <button
+            className="icon-btn relative"
+            data-active={appMode === "tasks"}
+            data-accent={appMode === "tasks"}
+            onClick={onToggleTasksMode}
+            title="Tasks (Ctrl+3)"
+            aria-label="Toggle Tasks"
+          >
+            <CheckSquare size={15} strokeWidth={1.75} />
+            {todayTaskCount > 0 && appMode !== "tasks" && (
+              <span
+                className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full"
+                style={{ background: "var(--accent)" }}
+              />
+            )}
+          </button>
+        )}
 
-        {activeWorkspace && (
+        {appMode === "tasks" ? (
+          <>
+            <span
+              className="mx-1.5 h-3.5 w-[1px]"
+              style={{ background: "var(--border-strong)" }}
+            />
+            <span
+              className="flex min-w-0 items-center gap-1 px-1.5 py-1 text-[12.5px]"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <span className="truncate font-medium" style={{ color: "var(--text-secondary)" }}>
+                Todoist
+              </span>
+              {tasksBreadcrumb && (
+                <>
+                  <ChevronRight size={12} className="shrink-0 opacity-50" />
+                  <span className="truncate">{tasksBreadcrumb}</span>
+                </>
+              )}
+            </span>
+          </>
+        ) : activeWorkspace ? (
           <>
             <span
               className="mx-1.5 h-3.5 w-[1px]"
@@ -357,7 +417,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
               )}
             </button>
           </>
-        )}
+        ) : null}
       </div>
 
       {/* Middle: frameless window drag region */}
@@ -410,31 +470,37 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </button>
         <button
           className="icon-btn"
-          onClick={onCreateNote}
-          title="New Note (Ctrl+N)"
-          aria-label="New Note"
+          onClick={appMode === "tasks" ? onQuickAddTask : onCreateNote}
+          title={appMode === "tasks" ? "Quick Add Task (Ctrl+Shift+A)" : "New Note (Ctrl+N)"}
+          aria-label={appMode === "tasks" ? "Quick Add Task" : "New Note"}
         >
-          <SquarePen size={15} strokeWidth={1.75} />
+          {appMode === "tasks" ? (
+            <Plus size={15} strokeWidth={1.9} />
+          ) : (
+            <SquarePen size={15} strokeWidth={1.75} />
+          )}
         </button>
         <button
           className="icon-btn relative"
-          onClick={onSync}
-          disabled={syncing || !activeWorkspace}
+          onClick={appMode === "tasks" ? onSyncTasks : onSync}
+          disabled={syncing || (appMode === "notes" && !activeWorkspace)}
           title={
             syncing
               ? "Syncing…"
-              : saveStatus === "dirty"
-                ? "Unsynced changes — Sync now (Ctrl+Shift+S)"
-                : "Sync Workspace (Ctrl+Shift+S)"
+              : appMode === "tasks"
+                ? "Sync Todoist"
+                : saveStatus === "dirty"
+                  ? "Unsynced changes — Sync now (Ctrl+Shift+S)"
+                  : "Sync Workspace (Ctrl+Shift+S)"
           }
-          aria-label="Sync Workspace"
+          aria-label={appMode === "tasks" ? "Sync Todoist" : "Sync Workspace"}
         >
           <RefreshCw
             size={14}
             strokeWidth={1.75}
             className={syncing ? "animate-spin" : ""}
           />
-          {syncDotColor && !syncing && (
+          {appMode === "notes" && syncDotColor && !syncing && (
             <span
               className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full"
               style={{ background: syncDotColor }}
@@ -442,7 +508,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           )}
         </button>
 
-        {activeNote?.isDraft && (
+        {appMode === "notes" && activeNote?.isDraft && (
           <button
             type="button"
             onClick={onTogglePublished}
@@ -463,17 +529,37 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           style={{ background: "var(--border-strong)" }}
         />
 
-        <button
-          className="icon-btn"
-          data-accent={Boolean(settings.showCalculator)}
-          onClick={onToggleCalculator}
-          title="Calculator Gutter (Ctrl+Shift+M)"
-          aria-label="Toggle Calculator"
-        >
-          <Calculator size={14} strokeWidth={1.75} />
-        </button>
+        {appMode === "notes" && (
+          <button
+            className="icon-btn"
+            data-accent={Boolean(settings.showCalculator)}
+            onClick={onToggleCalculator}
+            title="Calculator Gutter (Ctrl+Shift+M)"
+            aria-label="Toggle Calculator"
+          >
+            <Calculator size={14} strokeWidth={1.75} />
+          </button>
+        )}
 
-        {isOutlineWorkspace && activeNote && (
+        {appMode === "notes" && hasTaskAccount && (
+          <button
+            className="icon-btn relative"
+            data-accent={todayDrawerOpen}
+            onClick={onToggleTodayDrawer}
+            title="Today Tasks Drawer (Ctrl+Shift+J)"
+            aria-label="Toggle Today Drawer"
+          >
+            <CalendarCheck2 size={14} strokeWidth={1.75} />
+            {todayTaskCount > 0 && !todayDrawerOpen && (
+              <span
+                className="absolute right-1 top-1 h-[5.5px] w-[5.5px] rounded-full"
+                style={{ background: "var(--accent)" }}
+              />
+            )}
+          </button>
+        )}
+
+        {appMode === "notes" && isOutlineWorkspace && activeNote && (
           <button
             className="icon-btn relative"
             data-accent={commentsOpen}
@@ -493,7 +579,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </button>
         )}
 
-        {isOutlineWorkspace && (
+        {appMode === "notes" && isOutlineWorkspace && (
           <div className="relative">
             <button
               className="icon-btn relative"
@@ -529,7 +615,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
           </div>
         )}
 
-        {activeNote && (
+        {appMode === "notes" && activeNote && (
           <button
             className="icon-btn"
             data-accent={activeNote.pinned}
@@ -822,7 +908,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                   className="mt-2.5 pt-2 text-[10.5px] flex items-center justify-between gap-2"
                   style={{ borderTop: "1px solid var(--border-subtle)", color: "var(--text-muted)" }}
                 >
-                  <span>OutNote v1.2.0</span>
+                  <span>OutNote v1.3.0</span>
                   {renderUpdateStatusButton()}
                   <button
                     type="button"
@@ -843,7 +929,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
         </div>
 
         {/* Note Info & Actions Popover */}
-        {activeNote && (
+        {appMode === "notes" && activeNote && (
           <div className="relative">
             <button
               className="icon-btn"

@@ -246,6 +246,169 @@ export interface AppSettings {
   lastNoteId: string | null;
   lastScope: ActiveScope | null;
   sortBy: NoteSortBy;
+  lastAppMode?: AppMode;
+  lastTaskScope?: TaskScope | null;
+  showTodayDrawer?: boolean;
+}
+
+export type AppMode = "notes" | "tasks";
+
+export type TaskScope =
+  | { kind: "today" }
+  | { kind: "upcoming" }
+  | { kind: "inbox" }
+  | { kind: "assigned" }
+  | { kind: "from_notes" }
+  | { kind: "project"; projectId: string }
+  | { kind: "filter"; filterId: string };
+
+export interface TaskAccount {
+  id: string;
+  provider: string;
+  name: string;
+  remoteUserId: string | null;
+  remoteUserName: string | null;
+  remoteUserEmail: string | null;
+  lastSyncedAt: string | null;
+  createdAt: string;
+}
+
+export interface TaskFolder {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  name: string;
+  sortOrder: number;
+}
+
+export interface TaskProject {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  folderId: string | null;
+  workspaceId: string | null;
+  workspaceName: string | null;
+  name: string;
+  color: string | null;
+  isInbox: boolean;
+  isFavorite: boolean;
+  isShared: boolean;
+  sortOrder: number;
+}
+
+export interface TaskSection {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  projectId: string;
+  name: string;
+  sortOrder: number;
+}
+
+export interface TaskCollaborator {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  name: string;
+  email: string | null;
+  avatarUrl: string | null;
+}
+
+export interface TaskFilter {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  name: string;
+  query: string;
+  color: string | null;
+  isFavorite: boolean;
+  sortOrder: number;
+}
+
+export interface TaskItem {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  projectId: string | null;
+  sectionId: string | null;
+  parentTaskId: string | null;
+  title: string;
+  descriptionMd: string;
+  dueDate: string | null;
+  dueString: string | null;
+  isRecurring: boolean;
+  deadline: string | null;
+  priority: 1 | 2 | 3 | 4;
+  assigneeId: string | null;
+  labels: string[];
+  commentCount: number;
+  completed: boolean;
+  remoteUrl: string | null;
+  linkedNoteId: string | null;
+  sortOrder: number;
+  createdAt: string | null;
+  updatedAt: string;
+}
+
+export interface TaskComment {
+  id: string;
+  accountId: string;
+  remoteId: string;
+  taskId: string;
+  authorRemoteId: string | null;
+  authorName: string;
+  contentMd: string;
+  postedAt: string | null;
+}
+
+export interface NoteTaskItem {
+  noteId: string;
+  noteTitle: string;
+  workspaceId: string;
+  lineIndex: number;
+  text: string;
+  checked: boolean;
+  mentionedUserIds: string[];
+  mentionedNames: string[];
+  linkedTodoistRemoteId: string | null;
+}
+
+export interface TaskWorkspaceData {
+  accounts: TaskAccount[];
+  folders: TaskFolder[];
+  projects: TaskProject[];
+  sections: TaskSection[];
+  collaborators: TaskCollaborator[];
+  filters: TaskFilter[];
+  tasks: TaskItem[];
+  noteTasks: NoteTaskItem[];
+}
+
+export interface TaskSyncResult {
+  accountId: string;
+  projectsSynced: number;
+  tasksSynced: number;
+  notesUpdated: number;
+  authExpired: boolean;
+  message: string | null;
+  syncedAt: string;
+}
+
+export interface UpdateTaskPatch {
+  title?: string;
+  descriptionMd?: string;
+  projectRemoteId?: string;
+  sectionRemoteId?: string;
+  dueDate?: string;
+  dueString?: string;
+  clearDue?: boolean;
+  deadline?: string;
+  priority?: 1 | 2 | 3 | 4;
+  assigneeRemoteId?: string;
+  clearAssignee?: boolean;
+  labels?: string[];
 }
 
 export interface SsoReadyPayload {

@@ -6,12 +6,16 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 use uuid::Uuid;
 
 use crate::error::{OutNoteError, Result};
-use crate::markdown::{extract_tags, generate_excerpt_for_title};
+use crate::markdown::{
+    extract_note_tasks, extract_tags, generate_excerpt_for_title, update_linked_todoist_checkbox,
+};
 use crate::models::{
     AppSettings, AuthMode, CachedAttachment, Collection, ConflictInfo, ConflictResolution, Note,
-    NoteFilter, NoteSummary, SearchHit, TagCount, Workspace, WorkspaceGroup, WorkspaceKind,
-    WorkspaceUser,
+    NoteFilter, NoteSummary, NoteTaskItem, SearchHit, TagCount, TaskAccount, TaskCollaborator,
+    TaskComment, TaskFilter, TaskFolder, TaskItem, TaskProject, TaskSection, TaskWorkspaceData,
+    Workspace, WorkspaceGroup, WorkspaceKind, WorkspaceUser,
 };
+use crate::providers::todoist::{RemoteTaskComment, RemoteTaskItem, TaskSyncSnapshot};
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -154,6 +158,118 @@ impl Database {
                 tags,
                 tokenize = 'unicode61'
             );
+
+            CREATE TABLE IF NOT EXISTS task_accounts (
+                id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                name TEXT NOT NULL,
+                remote_user_id TEXT,
+                remote_user_name TEXT,
+                remote_user_email TEXT,
+                sync_token TEXT,
+                last_synced_at TEXT,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS task_folders (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES task_accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                workspace_id TEXT,
+                workspace_name TEXT,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(account_id, remote_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS task_projects (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES task_accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                folder_id TEXT,
+                workspace_id TEXT,
+                workspace_name TEXT,
+                name TEXT NOT NULL,
+                color TEXT,
+                is_inbox INTEGER NOT NULL DEFAULT 0,
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                is_shared INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(account_id, remote_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS task_sections (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES task_accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                project_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(account_id, remote_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS task_collaborators (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES task_accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                email TEXT,
+                avatar_url TEXT,
+                UNIQUE(account_id, remote_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS task_filters (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES task_accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                query TEXT NOT NULL,
+                color TEXT,
+                is_favorite INTEGER NOT NULL DEFAULT 0,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(account_id, remote_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS task_items (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES task_accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                project_id TEXT,
+                section_id TEXT,
+                parent_task_id TEXT,
+                title TEXT NOT NULL,
+                description_md TEXT NOT NULL DEFAULT '',
+                due_date TEXT,
+                due_string TEXT,
+                is_recurring INTEGER NOT NULL DEFAULT 0,
+                deadline TEXT,
+                priority INTEGER NOT NULL DEFAULT 4,
+                assignee_id TEXT,
+                labels_json TEXT NOT NULL DEFAULT '[]',
+                comment_count INTEGER NOT NULL DEFAULT 0,
+                completed INTEGER NOT NULL DEFAULT 0,
+                remote_url TEXT,
+                linked_note_id TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT,
+                updated_at TEXT NOT NULL,
+                UNIQUE(account_id, remote_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_items_account ON task_items(account_id);
+            CREATE INDEX IF NOT EXISTS idx_task_items_project ON task_items(project_id);
+
+            CREATE TABLE IF NOT EXISTS task_comments (
+                id TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL REFERENCES task_accounts(id) ON DELETE CASCADE,
+                remote_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                author_remote_id TEXT,
+                author_name TEXT NOT NULL DEFAULT 'Teammate',
+                content_md TEXT NOT NULL,
+                posted_at TEXT,
+                UNIQUE(account_id, remote_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_task_comments_task ON task_comments(task_id);
             "#,
         )?;
         let conn = self.conn()?;
@@ -1346,6 +1462,775 @@ impl Database {
         )?;
         Ok(())
     }
+
+    // ── Task Accounts & Sync ────────────────────────────────────────────────
+
+    pub fn upsert_task_account(
+        &self,
+        provider: &str,
+        name: &str,
+        remote_user_id: Option<&str>,
+        remote_user_name: Option<&str>,
+        remote_user_email: Option<&str>,
+    ) -> Result<TaskAccount> {
+        let now = Utc::now().to_rfc3339();
+        let conn = self.conn()?;
+        let existing_id: Option<String> = if let Some(uid) = remote_user_id {
+            conn.query_row(
+                "SELECT id FROM task_accounts WHERE provider = ?1 AND remote_user_id = ?2",
+                params![provider, uid],
+                |r| r.get(0),
+            )
+            .optional()?
+        } else {
+            None
+        };
+        let id = existing_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+        conn.execute(
+            "INSERT INTO task_accounts (id, provider, name, remote_user_id, remote_user_name, remote_user_email, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               name = excluded.name,
+               remote_user_name = excluded.remote_user_name,
+               remote_user_email = excluded.remote_user_email",
+            params![
+                id,
+                provider,
+                name.trim(),
+                remote_user_id,
+                remote_user_name,
+                remote_user_email,
+                now
+            ],
+        )?;
+        drop(conn);
+        self.get_task_account(&id)
+    }
+
+    pub fn list_task_accounts(&self) -> Result<Vec<TaskAccount>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, provider, name, remote_user_id, remote_user_name, remote_user_email, last_synced_at, created_at
+             FROM task_accounts ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_task_account)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn get_task_account(&self, id: &str) -> Result<TaskAccount> {
+        self.conn()?
+            .query_row(
+                "SELECT id, provider, name, remote_user_id, remote_user_name, remote_user_email, last_synced_at, created_at
+                 FROM task_accounts WHERE id = ?1",
+                params![id],
+                row_to_task_account,
+            )
+            .optional()?
+            .ok_or_else(|| OutNoteError::NotFound(format!("task account {id}")))
+    }
+
+    pub fn delete_task_account(&self, id: &str) -> Result<()> {
+        self.conn()?
+            .execute("DELETE FROM task_accounts WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    pub fn apply_todoist_snapshot(
+        &self,
+        account_id: &str,
+        snapshot: &TaskSyncSnapshot,
+    ) -> Result<(usize, usize, usize)> {
+        let now = Utc::now().to_rfc3339();
+        let mut completed_remote_links: Vec<(String, String)> = Vec::new();
+        let mut open_remote_links: Vec<(String, String)> = Vec::new();
+        let project_id_for = |rid: &str| format!("{account_id}:p:{rid}");
+        let section_id_for = |rid: &str| format!("{account_id}:s:{rid}");
+        let task_id_for = |rid: &str| format!("{account_id}:t:{rid}");
+
+        {
+            let conn = self.conn()?;
+            let mut existing_links: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            {
+                let mut stmt = conn.prepare(
+                    "SELECT remote_id, linked_note_id FROM task_items
+                     WHERE account_id = ?1 AND linked_note_id IS NOT NULL",
+                )?;
+                let rows = stmt.query_map(params![account_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })?;
+                for row in rows.flatten() {
+                    existing_links.insert(row.0, row.1);
+                }
+            }
+
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "DELETE FROM task_folders WHERE account_id = ?1",
+                params![account_id],
+            )?;
+            for f in &snapshot.folders {
+                tx.execute(
+                    "INSERT INTO task_folders (id, account_id, remote_id, workspace_id, workspace_name, name, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        format!("{account_id}:f:{}", f.remote_id),
+                        account_id,
+                        f.remote_id,
+                        f.workspace_id,
+                        f.workspace_name,
+                        f.name,
+                        f.sort_order
+                    ],
+                )?;
+            }
+
+            tx.execute(
+                "DELETE FROM task_projects WHERE account_id = ?1",
+                params![account_id],
+            )?;
+            for p in &snapshot.projects {
+                tx.execute(
+                    "INSERT INTO task_projects (
+                        id, account_id, remote_id, folder_id, workspace_id, workspace_name,
+                        name, color, is_inbox, is_favorite, is_shared, sort_order
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                    params![
+                        project_id_for(&p.remote_id),
+                        account_id,
+                        p.remote_id,
+                        p.folder_id,
+                        p.workspace_id,
+                        p.workspace_name,
+                        p.name,
+                        p.color,
+                        p.is_inbox as i32,
+                        p.is_favorite as i32,
+                        p.is_shared as i32,
+                        p.sort_order
+                    ],
+                )?;
+            }
+
+            tx.execute(
+                "DELETE FROM task_sections WHERE account_id = ?1",
+                params![account_id],
+            )?;
+            for s in &snapshot.sections {
+                tx.execute(
+                    "INSERT INTO task_sections (id, account_id, remote_id, project_id, name, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        section_id_for(&s.remote_id),
+                        account_id,
+                        s.remote_id,
+                        project_id_for(&s.project_remote_id),
+                        s.name,
+                        s.sort_order
+                    ],
+                )?;
+            }
+
+            tx.execute(
+                "DELETE FROM task_collaborators WHERE account_id = ?1",
+                params![account_id],
+            )?;
+            let mut author_names = std::collections::HashMap::new();
+            for c in &snapshot.collaborators {
+                author_names.insert(c.remote_id.clone(), c.name.clone());
+                tx.execute(
+                    "INSERT INTO task_collaborators (id, account_id, remote_id, name, email, avatar_url)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        format!("{account_id}:c:{}", c.remote_id),
+                        account_id,
+                        c.remote_id,
+                        c.name,
+                        c.email,
+                        c.avatar_url
+                    ],
+                )?;
+            }
+            if let Some(u) = &snapshot.user {
+                author_names.insert(u.id.clone(), u.name.clone());
+            }
+
+            tx.execute(
+                "DELETE FROM task_filters WHERE account_id = ?1",
+                params![account_id],
+            )?;
+            for flt in &snapshot.filters {
+                tx.execute(
+                    "INSERT INTO task_filters (id, account_id, remote_id, name, query, color, is_favorite, sort_order)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        format!("{account_id}:flt:{}", flt.remote_id),
+                        account_id,
+                        flt.remote_id,
+                        flt.name,
+                        flt.query,
+                        flt.color,
+                        flt.is_favorite as i32,
+                        flt.sort_order
+                    ],
+                )?;
+            }
+
+            let present_remote_ids: std::collections::HashSet<&str> = snapshot
+                .items
+                .iter()
+                .map(|i| i.remote_id.as_str())
+                .collect();
+            for (rid, note_id) in &existing_links {
+                if !present_remote_ids.contains(rid.as_str()) {
+                    // Task vanished from open sync snapshot => completed remotely in Todoist.
+                    completed_remote_links.push((rid.clone(), note_id.clone()));
+                }
+            }
+
+            tx.execute(
+                "DELETE FROM task_items WHERE account_id = ?1",
+                params![account_id],
+            )?;
+            for item in &snapshot.items {
+                let linked_note = existing_links.get(&item.remote_id).cloned();
+                if let Some(ref nid) = linked_note {
+                    if item.completed {
+                        completed_remote_links.push((item.remote_id.clone(), nid.clone()));
+                    } else {
+                        open_remote_links.push((item.remote_id.clone(), nid.clone()));
+                    }
+                }
+                let labels_json =
+                    serde_json::to_string(&item.labels).unwrap_or_else(|_| "[]".into());
+                tx.execute(
+                    "INSERT INTO task_items (
+                        id, account_id, remote_id, project_id, section_id, parent_task_id,
+                        title, description_md, due_date, due_string, is_recurring, deadline,
+                        priority, assignee_id, labels_json, comment_count, completed,
+                        remote_url, linked_note_id, sort_order, created_at, updated_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                    params![
+                        task_id_for(&item.remote_id),
+                        account_id,
+                        item.remote_id,
+                        item.project_remote_id.as_deref().map(project_id_for),
+                        item.section_remote_id.as_deref().map(section_id_for),
+                        item.parent_remote_id.as_deref().map(task_id_for),
+                        item.title,
+                        item.description_md,
+                        item.due_date,
+                        item.due_string,
+                        item.is_recurring as i32,
+                        item.deadline,
+                        item.priority as i32,
+                        item.assignee_remote_id,
+                        labels_json,
+                        item.comment_count,
+                        item.completed as i32,
+                        item.remote_url,
+                        linked_note,
+                        item.sort_order,
+                        item.created_at,
+                        now
+                    ],
+                )?;
+            }
+
+            tx.execute(
+                "DELETE FROM task_comments WHERE account_id = ?1",
+                params![account_id],
+            )?;
+            for c in &snapshot.comments {
+                let author = c
+                    .author_remote_id
+                    .as_deref()
+                    .and_then(|aid| author_names.get(aid))
+                    .cloned()
+                    .unwrap_or_else(|| "Teammate".into());
+                tx.execute(
+                    "INSERT INTO task_comments (
+                        id, account_id, remote_id, task_id, author_remote_id, author_name, content_md, posted_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        format!("{account_id}:cm:{}", c.remote_id),
+                        account_id,
+                        c.remote_id,
+                        task_id_for(&c.task_remote_id),
+                        c.author_remote_id,
+                        author,
+                        c.content_md,
+                        c.posted_at
+                    ],
+                )?;
+            }
+
+            tx.execute(
+                "UPDATE task_accounts SET
+                    remote_user_id = COALESCE(?1, remote_user_id),
+                    remote_user_name = COALESCE(?2, remote_user_name),
+                    remote_user_email = COALESCE(?3, remote_user_email),
+                    sync_token = COALESCE(?4, sync_token),
+                    last_synced_at = ?5
+                 WHERE id = ?6",
+                params![
+                    snapshot.user.as_ref().map(|u| u.id.as_str()),
+                    snapshot.user.as_ref().map(|u| u.name.as_str()),
+                    snapshot.user.as_ref().and_then(|u| u.email.as_deref()),
+                    snapshot.sync_token.as_deref(),
+                    now,
+                    account_id
+                ],
+            )?;
+            tx.commit()?;
+        }
+
+        let mut notes_updated = 0;
+        for (rid, note_id) in completed_remote_links {
+            if let Ok(note) = self.get_note(&note_id) {
+                let (new_md, changed) =
+                    update_linked_todoist_checkbox(&note.content_md, &rid, true);
+                if changed {
+                    let _ = self.update_note_content(&note.id, &note.title, &new_md);
+                    notes_updated += 1;
+                }
+            }
+        }
+        for (rid, note_id) in open_remote_links {
+            if let Ok(note) = self.get_note(&note_id) {
+                let (new_md, changed) =
+                    update_linked_todoist_checkbox(&note.content_md, &rid, false);
+                if changed {
+                    let _ = self.update_note_content(&note.id, &note.title, &new_md);
+                    notes_updated += 1;
+                }
+            }
+        }
+
+        Ok((snapshot.projects.len(), snapshot.items.len(), notes_updated))
+    }
+
+    pub fn upsert_task_item(
+        &self,
+        account_id: &str,
+        item: &RemoteTaskItem,
+        linked_note_id: Option<&str>,
+    ) -> Result<TaskItem> {
+        let now = Utc::now().to_rfc3339();
+        let id = format!("{account_id}:t:{}", item.remote_id);
+        let project_id = item
+            .project_remote_id
+            .as_deref()
+            .map(|r| format!("{account_id}:p:{r}"));
+        let section_id = item
+            .section_remote_id
+            .as_deref()
+            .map(|r| format!("{account_id}:s:{r}"));
+        let parent_task_id = item
+            .parent_remote_id
+            .as_deref()
+            .map(|r| format!("{account_id}:t:{r}"));
+        let labels_json = serde_json::to_string(&item.labels).unwrap_or_else(|_| "[]".into());
+        self.conn()?.execute(
+            "INSERT INTO task_items (
+                id, account_id, remote_id, project_id, section_id, parent_task_id,
+                title, description_md, due_date, due_string, is_recurring, deadline,
+                priority, assignee_id, labels_json, comment_count, completed,
+                remote_url, linked_note_id, sort_order, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+             ON CONFLICT(account_id, remote_id) DO UPDATE SET
+                project_id = COALESCE(excluded.project_id, task_items.project_id),
+                section_id = COALESCE(excluded.section_id, task_items.section_id),
+                parent_task_id = COALESCE(excluded.parent_task_id, task_items.parent_task_id),
+                title = excluded.title,
+                description_md = excluded.description_md,
+                due_date = excluded.due_date,
+                due_string = excluded.due_string,
+                is_recurring = excluded.is_recurring,
+                deadline = excluded.deadline,
+                priority = excluded.priority,
+                assignee_id = excluded.assignee_id,
+                labels_json = excluded.labels_json,
+                comment_count = excluded.comment_count,
+                completed = excluded.completed,
+                remote_url = COALESCE(excluded.remote_url, task_items.remote_url),
+                linked_note_id = COALESCE(excluded.linked_note_id, task_items.linked_note_id),
+                updated_at = excluded.updated_at",
+            params![
+                id,
+                account_id,
+                item.remote_id,
+                project_id,
+                section_id,
+                parent_task_id,
+                item.title,
+                item.description_md,
+                item.due_date,
+                item.due_string,
+                item.is_recurring as i32,
+                item.deadline,
+                item.priority as i32,
+                item.assignee_remote_id,
+                labels_json,
+                item.comment_count,
+                item.completed as i32,
+                item.remote_url,
+                linked_note_id,
+                item.sort_order,
+                item.created_at,
+                now
+            ],
+        )?;
+        self.get_task_item(&id)
+    }
+
+    pub fn get_task_item(&self, task_id: &str) -> Result<TaskItem> {
+        self.conn()?
+            .query_row(
+                "SELECT id, account_id, remote_id, project_id, section_id, parent_task_id,
+                        title, description_md, due_date, due_string, is_recurring, deadline,
+                        priority, assignee_id, labels_json, comment_count, completed,
+                        remote_url, linked_note_id, sort_order, created_at, updated_at
+                 FROM task_items WHERE id = ?1",
+                params![task_id],
+                row_to_task_item,
+            )
+            .optional()?
+            .ok_or_else(|| OutNoteError::NotFound(format!("task {task_id}")))
+    }
+
+    pub fn find_task_item_by_remote_id(&self, remote_id: &str) -> Result<Option<TaskItem>> {
+        Ok(self
+            .conn()?
+            .query_row(
+                "SELECT id, account_id, remote_id, project_id, section_id, parent_task_id,
+                        title, description_md, due_date, due_string, is_recurring, deadline,
+                        priority, assignee_id, labels_json, comment_count, completed,
+                        remote_url, linked_note_id, sort_order, created_at, updated_at
+                 FROM task_items WHERE remote_id = ?1 LIMIT 1",
+                params![remote_id],
+                row_to_task_item,
+            )
+            .optional()?)
+    }
+
+    pub fn get_task_project(&self, project_id: &str) -> Result<TaskProject> {
+        self.conn()?
+            .query_row(
+                "SELECT id, account_id, remote_id, folder_id, workspace_id, workspace_name,
+                        name, color, is_inbox, is_favorite, is_shared, sort_order
+                 FROM task_projects WHERE id = ?1",
+                params![project_id],
+                row_to_task_project,
+            )
+            .optional()?
+            .ok_or_else(|| OutNoteError::NotFound(format!("task project {project_id}")))
+    }
+
+    pub fn get_task_section(&self, section_id: &str) -> Result<TaskSection> {
+        self.conn()?
+            .query_row(
+                "SELECT id, account_id, remote_id, project_id, name, sort_order
+                 FROM task_sections WHERE id = ?1",
+                params![section_id],
+                row_to_task_section,
+            )
+            .optional()?
+            .ok_or_else(|| OutNoteError::NotFound(format!("task section {section_id}")))
+    }
+
+    pub fn set_task_item_completed(&self, task_id: &str, completed: bool) -> Result<TaskItem> {
+        let now = Utc::now().to_rfc3339();
+        self.conn()?.execute(
+            "UPDATE task_items SET completed = ?1, updated_at = ?2 WHERE id = ?3",
+            params![completed as i32, now, task_id],
+        )?;
+        self.get_task_item(task_id)
+    }
+
+    pub fn delete_task_item(&self, task_id: &str) -> Result<()> {
+        let conn = self.conn()?;
+        conn.execute(
+            "DELETE FROM task_comments WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        conn.execute("DELETE FROM task_items WHERE id = ?1", params![task_id])?;
+        Ok(())
+    }
+
+    pub fn replace_task_comments(
+        &self,
+        account_id: &str,
+        task_id: &str,
+        comments: &[RemoteTaskComment],
+    ) -> Result<Vec<TaskComment>> {
+        let conn = self.conn()?;
+        let mut names = std::collections::HashMap::new();
+        {
+            let mut stmt = conn
+                .prepare("SELECT remote_id, name FROM task_collaborators WHERE account_id = ?1")?;
+            let rows = stmt.query_map(params![account_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?;
+            for row in rows.flatten() {
+                names.insert(row.0, row.1);
+            }
+        }
+        if let Ok(Some((Some(uid), Some(uname)))) = conn
+            .query_row(
+                "SELECT remote_user_id, remote_user_name FROM task_accounts WHERE id = ?1",
+                params![account_id],
+                |r| {
+                    Ok((
+                        r.get::<_, Option<String>>(0)?,
+                        r.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .optional()
+        {
+            names.insert(uid, uname);
+        }
+
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM task_comments WHERE task_id = ?1",
+            params![task_id],
+        )?;
+        for c in comments {
+            let author = c
+                .author_remote_id
+                .as_deref()
+                .and_then(|aid| names.get(aid))
+                .cloned()
+                .unwrap_or_else(|| "Teammate".into());
+            tx.execute(
+                "INSERT INTO task_comments (
+                    id, account_id, remote_id, task_id, author_remote_id, author_name, content_md, posted_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    format!("{account_id}:cm:{}", c.remote_id),
+                    account_id,
+                    c.remote_id,
+                    task_id,
+                    c.author_remote_id,
+                    author,
+                    c.content_md,
+                    c.posted_at
+                ],
+            )?;
+        }
+        tx.execute(
+            "UPDATE task_items SET comment_count = ?1 WHERE id = ?2",
+            params![comments.len() as i64, task_id],
+        )?;
+        tx.commit()?;
+        drop(conn);
+        self.list_task_comments(task_id)
+    }
+
+    pub fn list_task_comments(&self, task_id: &str) -> Result<Vec<TaskComment>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, account_id, remote_id, task_id, author_remote_id, author_name, content_md, posted_at
+             FROM task_comments WHERE task_id = ?1 ORDER BY posted_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![task_id], |r| {
+            Ok(TaskComment {
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                remote_id: r.get(2)?,
+                task_id: r.get(3)?,
+                author_remote_id: r.get(4)?,
+                author_name: r.get(5)?,
+                content_md: r.get(6)?,
+                posted_at: r.get(7)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn add_task_comment(
+        &self,
+        account_id: &str,
+        task_id: &str,
+        comment: &RemoteTaskComment,
+        author_name: &str,
+    ) -> Result<TaskComment> {
+        let id = format!("{account_id}:cm:{}", comment.remote_id);
+        let conn = self.conn()?;
+        conn.execute(
+            "INSERT INTO task_comments (
+                id, account_id, remote_id, task_id, author_remote_id, author_name, content_md, posted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(account_id, remote_id) DO UPDATE SET content_md = excluded.content_md",
+            params![
+                id,
+                account_id,
+                comment.remote_id,
+                task_id,
+                comment.author_remote_id,
+                author_name,
+                comment.content_md,
+                comment.posted_at
+            ],
+        )?;
+        conn.execute(
+            "UPDATE task_items SET comment_count = (SELECT COUNT(*) FROM task_comments WHERE task_id = ?1) WHERE id = ?1",
+            params![task_id],
+        )?;
+        Ok(TaskComment {
+            id,
+            account_id: account_id.to_string(),
+            remote_id: comment.remote_id.clone(),
+            task_id: task_id.to_string(),
+            author_remote_id: comment.author_remote_id.clone(),
+            author_name: author_name.to_string(),
+            content_md: comment.content_md.clone(),
+            posted_at: comment.posted_at.clone(),
+        })
+    }
+
+    pub fn list_note_tasks(&self) -> Result<Vec<NoteTaskItem>> {
+        let conn = self.conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, workspace_id, title, content_md FROM notes ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        })?;
+        let mut items = Vec::new();
+        for row in rows {
+            let (note_id, workspace_id, note_title, content_md) = row?;
+            for t in extract_note_tasks(&content_md) {
+                items.push(NoteTaskItem {
+                    note_id: note_id.clone(),
+                    note_title: note_title.clone(),
+                    workspace_id: workspace_id.clone(),
+                    line_index: t.line_index,
+                    text: t.text,
+                    checked: t.checked,
+                    mentioned_user_ids: t.mentioned_user_ids,
+                    mentioned_names: t.mentioned_names,
+                    linked_todoist_remote_id: t.linked_todoist_remote_id,
+                });
+            }
+        }
+        Ok(items)
+    }
+
+    pub fn get_tasks_workspace_data(&self, account_id: Option<&str>) -> Result<TaskWorkspaceData> {
+        let accounts = self.list_task_accounts()?;
+        let active_id = account_id
+            .map(|s| s.to_string())
+            .or_else(|| accounts.first().map(|a| a.id.clone()));
+        let note_tasks = self.list_note_tasks()?;
+        let Some(aid) = active_id else {
+            return Ok(TaskWorkspaceData {
+                accounts,
+                note_tasks,
+                ..Default::default()
+            });
+        };
+        let conn = self.conn()?;
+        let folders = {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, remote_id, workspace_id, workspace_name, name, sort_order
+                 FROM task_folders WHERE account_id = ?1 ORDER BY sort_order ASC, LOWER(name) ASC",
+            )?;
+            let rows = stmt.query_map(params![aid], |r| {
+                Ok(TaskFolder {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    remote_id: r.get(2)?,
+                    workspace_id: r.get(3)?,
+                    workspace_name: r.get(4)?,
+                    name: r.get(5)?,
+                    sort_order: r.get(6)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let projects = {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, remote_id, folder_id, workspace_id, workspace_name,
+                        name, color, is_inbox, is_favorite, is_shared, sort_order
+                 FROM task_projects WHERE account_id = ?1 ORDER BY sort_order ASC, LOWER(name) ASC",
+            )?;
+            let rows = stmt.query_map(params![aid], row_to_task_project)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let sections = {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, remote_id, project_id, name, sort_order
+                 FROM task_sections WHERE account_id = ?1 ORDER BY sort_order ASC, LOWER(name) ASC",
+            )?;
+            let rows = stmt.query_map(params![aid], row_to_task_section)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let collaborators = {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, remote_id, name, email, avatar_url
+                 FROM task_collaborators WHERE account_id = ?1 ORDER BY LOWER(name) ASC",
+            )?;
+            let rows = stmt.query_map(params![aid], |r| {
+                Ok(TaskCollaborator {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    remote_id: r.get(2)?,
+                    name: r.get(3)?,
+                    email: r.get(4)?,
+                    avatar_url: r.get(5)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let filters = {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, remote_id, name, query, color, is_favorite, sort_order
+                 FROM task_filters WHERE account_id = ?1 ORDER BY sort_order ASC, LOWER(name) ASC",
+            )?;
+            let rows = stmt.query_map(params![aid], |r| {
+                Ok(TaskFilter {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    remote_id: r.get(2)?,
+                    name: r.get(3)?,
+                    query: r.get(4)?,
+                    color: r.get(5)?,
+                    is_favorite: r.get::<_, i32>(6)? != 0,
+                    sort_order: r.get(7)?,
+                })
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let tasks = {
+            let mut stmt = conn.prepare(
+                "SELECT id, account_id, remote_id, project_id, section_id, parent_task_id,
+                        title, description_md, due_date, due_string, is_recurring, deadline,
+                        priority, assignee_id, labels_json, comment_count, completed,
+                        remote_url, linked_note_id, sort_order, created_at, updated_at
+                 FROM task_items WHERE account_id = ?1 ORDER BY sort_order ASC, created_at ASC",
+            )?;
+            let rows = stmt.query_map(params![aid], row_to_task_item)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        Ok(TaskWorkspaceData {
+            accounts,
+            folders,
+            projects,
+            sections,
+            collaborators,
+            filters,
+            tasks,
+            note_tasks,
+        })
+    }
 }
 
 fn get_note_tags_with(conn: &Connection, note_id: &str) -> Result<Vec<String>> {
@@ -1473,6 +2358,76 @@ fn row_to_search_hit(r: &Row<'_>) -> rusqlite::Result<SearchHit> {
         snippet: r.get(4)?,
         updated_at: r.get(5)?,
         rank: r.get(6)?,
+    })
+}
+
+fn row_to_task_account(r: &Row<'_>) -> rusqlite::Result<TaskAccount> {
+    Ok(TaskAccount {
+        id: r.get(0)?,
+        provider: r.get(1)?,
+        name: r.get(2)?,
+        remote_user_id: r.get(3)?,
+        remote_user_name: r.get(4)?,
+        remote_user_email: r.get(5)?,
+        last_synced_at: r.get(6)?,
+        created_at: r.get(7)?,
+    })
+}
+
+fn row_to_task_project(r: &Row<'_>) -> rusqlite::Result<TaskProject> {
+    Ok(TaskProject {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        remote_id: r.get(2)?,
+        folder_id: r.get(3)?,
+        workspace_id: r.get(4)?,
+        workspace_name: r.get(5)?,
+        name: r.get(6)?,
+        color: r.get(7)?,
+        is_inbox: r.get::<_, i32>(8)? != 0,
+        is_favorite: r.get::<_, i32>(9)? != 0,
+        is_shared: r.get::<_, i32>(10)? != 0,
+        sort_order: r.get(11)?,
+    })
+}
+
+fn row_to_task_section(r: &Row<'_>) -> rusqlite::Result<TaskSection> {
+    Ok(TaskSection {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        remote_id: r.get(2)?,
+        project_id: r.get(3)?,
+        name: r.get(4)?,
+        sort_order: r.get(5)?,
+    })
+}
+
+fn row_to_task_item(r: &Row<'_>) -> rusqlite::Result<TaskItem> {
+    let labels_raw: String = r.get(14)?;
+    let labels: Vec<String> = serde_json::from_str(&labels_raw).unwrap_or_default();
+    Ok(TaskItem {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        remote_id: r.get(2)?,
+        project_id: r.get(3)?,
+        section_id: r.get(4)?,
+        parent_task_id: r.get(5)?,
+        title: r.get(6)?,
+        description_md: r.get(7)?,
+        due_date: r.get(8)?,
+        due_string: r.get(9)?,
+        is_recurring: r.get::<_, i32>(10)? != 0,
+        deadline: r.get(11)?,
+        priority: r.get::<_, i32>(12)? as u8,
+        assignee_id: r.get(13)?,
+        labels,
+        comment_count: r.get(15)?,
+        completed: r.get::<_, i32>(16)? != 0,
+        remote_url: r.get(17)?,
+        linked_note_id: r.get(18)?,
+        sort_order: r.get(19)?,
+        created_at: r.get(20)?,
+        updated_at: r.get(21)?,
     })
 }
 
@@ -1943,5 +2898,144 @@ mod tests {
         assert!(ids.contains(&by_doc_link.id));
         assert!(ids.contains(&by_wiki.id));
         assert!(ids.contains(&by_remote_extra.id));
+    }
+
+    #[test]
+    fn todoist_snapshot_preserves_links_and_flips_note_checkbox() {
+        use crate::providers::todoist::{
+            RemoteTaskCollaborator, RemoteTaskComment, RemoteTaskFilter, RemoteTaskFolder,
+            RemoteTaskProject, RemoteTaskSection, TodoistUserInfo,
+        };
+
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Personal",
+                WorkspaceKind::LocalFolder,
+                None,
+                Some("/tmp"),
+                AuthMode::None,
+            )
+            .unwrap();
+        let note = db
+            .create_note(
+                &ws.id,
+                None,
+                None,
+                "Runbook",
+                "- [ ] Rotate API key [✓ Ops](todoist://task/t-1)",
+                false,
+            )
+            .unwrap();
+        let acc = db
+            .upsert_task_account(
+                "todoist",
+                "Todoist",
+                Some("u-me"),
+                Some("Alex Rivera"),
+                Some("alex@example.org"),
+            )
+            .unwrap();
+        let snap1 = TaskSyncSnapshot {
+            user: Some(TodoistUserInfo {
+                id: "u-me".into(),
+                name: "Alex Rivera".into(),
+                email: Some("alex@example.org".into()),
+            }),
+            folders: vec![RemoteTaskFolder {
+                remote_id: "f-ops".into(),
+                workspace_id: Some("tw-1".into()),
+                workspace_name: Some("Team".into()),
+                name: "Operations".into(),
+                sort_order: 1,
+            }],
+            projects: vec![RemoteTaskProject {
+                remote_id: "p-ops".into(),
+                folder_id: Some("f-ops".into()),
+                workspace_id: Some("tw-1".into()),
+                workspace_name: Some("Team".into()),
+                name: "Ops".into(),
+                color: None,
+                is_inbox: false,
+                is_favorite: false,
+                is_shared: true,
+                sort_order: 1,
+            }],
+            sections: vec![RemoteTaskSection {
+                remote_id: "s-1".into(),
+                project_remote_id: "p-ops".into(),
+                name: "Security".into(),
+                sort_order: 1,
+            }],
+            collaborators: vec![RemoteTaskCollaborator {
+                remote_id: "u-me".into(),
+                name: "Alex Rivera".into(),
+                email: Some("alex@example.org".into()),
+                avatar_url: None,
+            }],
+            filters: vec![RemoteTaskFilter {
+                remote_id: "flt-1".into(),
+                name: "Urgent".into(),
+                query: "p1".into(),
+                color: None,
+                is_favorite: true,
+                sort_order: 1,
+            }],
+            items: vec![RemoteTaskItem {
+                remote_id: "t-1".into(),
+                project_remote_id: Some("p-ops".into()),
+                section_remote_id: Some("s-1".into()),
+                parent_remote_id: None,
+                title: "Rotate API key".into(),
+                description_md: "Quarterly rotation".into(),
+                due_date: Some("2026-12-29".into()),
+                due_string: Some("today".into()),
+                is_recurring: false,
+                deadline: None,
+                priority: 1,
+                assignee_remote_id: Some("u-me".into()),
+                labels: vec!["security".into()],
+                comment_count: 1,
+                completed: false,
+                remote_url: Some("https://app.todoist.com/app/task/t-1".into()),
+                sort_order: 1,
+                created_at: Some("2026-12-28T00:00:00Z".into()),
+            }],
+            comments: vec![RemoteTaskComment {
+                remote_id: "cm-1".into(),
+                task_remote_id: "t-1".into(),
+                author_remote_id: Some("u-me".into()),
+                content_md: "Queued for today".into(),
+                posted_at: Some("2026-12-28T01:00:00Z".into()),
+            }],
+            ..Default::default()
+        };
+        let (pc, tc, _) = db.apply_todoist_snapshot(&acc.id, &snap1).unwrap();
+        assert_eq!((pc, tc), (1, 1));
+        db.upsert_task_item(&acc.id, &snap1.items[0], Some(&note.id))
+            .unwrap();
+
+        let data = db.get_tasks_workspace_data(Some(&acc.id)).unwrap();
+        assert_eq!(data.tasks.len(), 1);
+        assert_eq!(
+            data.tasks[0].linked_note_id.as_deref(),
+            Some(note.id.as_str())
+        );
+        assert_eq!(data.note_tasks.len(), 1);
+        assert_eq!(
+            data.note_tasks[0].linked_todoist_remote_id.as_deref(),
+            Some("t-1")
+        );
+
+        // Next sync drops t-1 => completed remotely => linked note checkbox flips!
+        let mut snap2 = snap1.clone();
+        snap2.items.clear();
+        let (_, _, updated_notes) = db.apply_todoist_snapshot(&acc.id, &snap2).unwrap();
+        assert_eq!(updated_notes, 1);
+        assert!(db
+            .get_note(&note.id)
+            .unwrap()
+            .content_md
+            .contains("- [x] Rotate API key"));
     }
 }

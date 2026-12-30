@@ -970,6 +970,28 @@ body,
   border-top: 1px solid var(--border-subtle);
 }
 
+/* Inline two-way Todoist task link pill */
+.outnote-todoist-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25em;
+  margin-left: 0.35em;
+  padding: 0.04em 0.42em;
+  border-radius: 999px;
+  background: var(--callout-tip-bg);
+  color: var(--calc-result);
+  font-size: 0.78em;
+  font-weight: 550;
+  line-height: 1.45;
+  vertical-align: baseline;
+  cursor: pointer;
+  user-select: none;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+.outnote-todoist-pill:hover {
+  filter: brightness(0.95);
+}
+
 /* Preview zoom fallback in browser mode */
 :root {
   --preview-zoom: 1;

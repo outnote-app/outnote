@@ -7,10 +7,14 @@ import { EditorPane } from "./components/EditorPane";
 import { HeaderBar } from "./components/HeaderBar";
 import { HistoryDrawer } from "./components/HistoryDrawer";
 import { NoteList } from "./components/NoteList";
+import { QuickTaskModal } from "./components/QuickTaskModal";
 import { ShareModal } from "./components/ShareModal";
 import { ShortcutsModal } from "./components/ShortcutsModal";
 import { Sidebar } from "./components/Sidebar";
+import { TaskSheet } from "./components/TaskSheet";
+import { TasksSidebar } from "./components/TasksSidebar";
 import { TemplatesModal } from "./components/TemplatesModal";
+import { TodayDrawer } from "./components/TodayDrawer";
 import {
   api,
   applyWebviewZoom,
@@ -27,6 +31,7 @@ import {
 } from "./lib/updater";
 import type {
   ActiveScope,
+  AppMode,
   AppSettings,
   ArchivedAndDeletedDocs,
   Collection,
@@ -40,10 +45,15 @@ import type {
   OutlineShare,
   OutlineTemplate,
   TagCount,
+  TaskAccount,
+  TaskScope,
+  TaskWorkspaceData,
+  UpdateTaskPatch,
   Workspace,
   WorkspaceGroup,
   WorkspaceUser,
 } from "./lib/types";
+import { parseTaskQuickAdd } from "./lib/taskQuickAdd";
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: "paper-light",
@@ -64,7 +74,26 @@ const DEFAULT_SETTINGS: AppSettings = {
   lastNoteId: null,
   lastScope: null,
   sortBy: "updated",
+  lastAppMode: "notes",
+  lastTaskScope: { kind: "today" },
+  showTodayDrawer: false,
 };
+
+const EMPTY_TASKS_DATA: TaskWorkspaceData = {
+  accounts: [],
+  folders: [],
+  projects: [],
+  sections: [],
+  collaborators: [],
+  filters: [],
+  tasks: [],
+  noteTasks: [],
+};
+
+function isoToday(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 
 function scopesEqual(
   a: ActiveScope | null | undefined,
@@ -120,6 +149,16 @@ export default function App() {
     deleted: [],
   });
   const [archiveLoading, setArchiveLoading] = useState(false);
+
+  // Todoist & Tasks mode state (v1.3.0)
+  const [appMode, setAppMode] = useState<AppMode>("notes");
+  const [taskScope, setTaskScope] = useState<TaskScope>({ kind: "today" });
+  const [tasksData, setTasksData] = useState<TaskWorkspaceData>(EMPTY_TASKS_DATA);
+  const [tasksSyncing, setTasksSyncing] = useState(false);
+  const [todayDrawerOpen, setTodayDrawerOpen] = useState(false);
+  const [quickTaskOpen, setQuickTaskOpen] = useState(false);
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [promoteTaskTriggerVersion, setPromoteTaskTriggerVersion] = useState(0);
 
   const [scope, setScope] = useState<ActiveScope>({ kind: "all" });
   const [filterQuery, setFilterQuery] = useState("");
@@ -285,7 +324,7 @@ export default function App() {
             ? loadedSettings.sortBy
             : "updated";
 
-        const [wsList, cols, allMeta, tagList] = await Promise.all([
+        const [wsList, cols, allMeta, tagList, loadedTasks] = await Promise.all([
           api.listWorkspaces().catch((err) => {
             showToast(err instanceof Error ? err.message : "Failed to load workspaces");
             return [] as Workspace[];
@@ -299,8 +338,20 @@ export default function App() {
             return [] as NoteSummary[];
           }),
           api.listTags(null).catch(() => [] as TagCount[]),
+          api.getTasksWorkspaceData().catch(() => EMPTY_TASKS_DATA),
         ]);
         if (cancelled) return;
+        setTasksData(loadedTasks);
+        const restoredMode: AppMode =
+          loadedSettings.lastAppMode === "tasks" && loadedTasks.accounts.length > 0
+            ? "tasks"
+            : "notes";
+        const restoredTaskScope: TaskScope = loadedSettings.lastTaskScope ?? { kind: "today" };
+        setAppMode(restoredMode);
+        setTaskScope(restoredTaskScope);
+        setTodayDrawerOpen(
+          Boolean(loadedSettings.showTodayDrawer && loadedTasks.accounts.length > 0),
+        );
 
         const savedScope = loadedSettings.lastScope;
         let restoredScope: ActiveScope = { kind: "all" };
@@ -761,7 +812,10 @@ export default function App() {
   const handleToggleComments = useCallback(() => {
     setCommentsOpen((prev) => {
       const next = !prev;
-      if (next) setHistoryOpen(false);
+      if (next) {
+        setHistoryOpen(false);
+        setTodayDrawerOpen(false);
+      }
       return next;
     });
   }, []);
@@ -863,6 +917,7 @@ export default function App() {
   const handleOpenHistory = useCallback(async () => {
     if (!activeNote || !isOutlineWorkspace) return;
     setCommentsOpen(false);
+    setTodayDrawerOpen(false);
     setHistoryOpen(true);
     setSelectedRevision(null);
     setRevisionsLoading(true);
@@ -1311,12 +1366,306 @@ export default function App() {
   );
 
   const toggleSidebar = useCallback(() => {
+    if (appMode === "tasks") {
+      setAppMode("notes");
+      persistSettings({ ...settingsRef.current, lastAppMode: "notes", showSidebar: true });
+      return;
+    }
     persistSettings({ ...settingsRef.current, showSidebar: !settingsRef.current.showSidebar });
-  }, [persistSettings]);
+  }, [appMode, persistSettings]);
 
   const toggleNoteList = useCallback(() => {
+    if (appMode === "tasks") {
+      setAppMode("notes");
+      persistSettings({ ...settingsRef.current, lastAppMode: "notes", showNoteList: true });
+      return;
+    }
     persistSettings({ ...settingsRef.current, showNoteList: !settingsRef.current.showNoteList });
-  }, [persistSettings]);
+  }, [appMode, persistSettings]);
+
+  // ── Todoist & Tasks handlers (v1.3.0) ─────────────────────────────────
+  const refreshTasksData = useCallback(async () => {
+    try {
+      const data = await api.getTasksWorkspaceData();
+      setTasksData(data);
+      return data;
+    } catch {
+      return EMPTY_TASKS_DATA;
+    }
+  }, []);
+
+  const hasTaskAccount = tasksData.accounts.length > 0;
+  const activeTaskAccount: TaskAccount | null = tasksData.accounts[0] ?? null;
+  const todayIsoStr = isoToday();
+  const todayTaskCount = useMemo(
+    () =>
+      tasksData.tasks.filter(
+        (t) => !t.completed && t.dueDate && t.dueDate.slice(0, 10) <= todayIsoStr,
+      ).length,
+    [tasksData.tasks, todayIsoStr],
+  );
+  const noteTasksOpenCount = useMemo(
+    () => tasksData.noteTasks.filter((nt) => !nt.checked).length,
+    [tasksData.noteTasks],
+  );
+
+  const handleToggleTasksMode = useCallback(() => {
+    if (!hasTaskAccount) {
+      setWorkspacesOpen(true);
+      return;
+    }
+    setAppMode((prev) => {
+      const next: AppMode = prev === "tasks" ? "notes" : "tasks";
+      persistSettings({ ...settingsRef.current, lastAppMode: next });
+      if (next === "tasks") {
+        void refreshTasksData();
+      }
+      return next;
+    });
+  }, [hasTaskAccount, persistSettings, refreshTasksData]);
+
+  const handleSelectTaskScope = useCallback(
+    (nextScope: TaskScope) => {
+      setTaskScope(nextScope);
+      persistSettings({ ...settingsRef.current, lastTaskScope: nextScope });
+    },
+    [persistSettings],
+  );
+
+  const handleToggleTodayDrawer = useCallback(() => {
+    if (!hasTaskAccount) return;
+    setTodayDrawerOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setCommentsOpen(false);
+        setHistoryOpen(false);
+      }
+      persistSettings({ ...settingsRef.current, showTodayDrawer: next });
+      return next;
+    });
+  }, [hasTaskAccount, persistSettings]);
+
+  const handleSyncTasks = useCallback(
+    async (accountId?: string) => {
+      const aid = accountId ?? activeTaskAccount?.id;
+      if (!aid || tasksSyncing) return;
+      setTasksSyncing(true);
+      try {
+        const res = await api.syncTaskAccount(aid);
+        await refreshTasksData();
+        if (res.notesUpdated > 0) {
+          await refreshData(scope, filterQuery, sortBy);
+          if (activeNote) {
+            const refreshed = await api.getNote(activeNote.id).catch(() => null);
+            if (refreshed) {
+              setActiveNote(refreshed);
+              setExternalReloadVersion((v) => v + 1);
+            }
+          }
+        }
+        showToast(res.authExpired ? "Todoist token expired — reconnect in Integrations" : res.message || `Synced ${res.tasksSynced} tasks`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Todoist sync failed");
+      } finally {
+        setTasksSyncing(false);
+      }
+    },
+    [activeTaskAccount?.id, tasksSyncing, refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote, showToast],
+  );
+
+  const handleTodoistConnected = useCallback(
+    async (account: TaskAccount) => {
+      await refreshTasksData();
+      setAppMode("tasks");
+      setTaskScope({ kind: "today" });
+      persistSettings({
+        ...settingsRef.current,
+        lastAppMode: "tasks",
+        lastTaskScope: { kind: "today" },
+      });
+      showToast(`Connected ${account.name}`);
+    },
+    [refreshTasksData, persistSettings, showToast],
+  );
+
+  const handleDeleteTaskAccount = useCallback(
+    async (accountId: string) => {
+      if (!window.confirm("Disconnect Todoist from OutNote? Your tasks stay safe in Todoist.")) {
+        return;
+      }
+      await api.deleteTaskAccount(accountId);
+      const data = await refreshTasksData();
+      if (data.accounts.length === 0) {
+        setAppMode("notes");
+        setTodayDrawerOpen(false);
+        persistSettings({
+          ...settingsRef.current,
+          lastAppMode: "notes",
+          showTodayDrawer: false,
+        });
+      }
+      showToast("Todoist disconnected");
+    },
+    [refreshTasksData, persistSettings, showToast],
+  );
+
+  const handleToggleTaskComplete = useCallback(
+    async (taskId: string, completed: boolean) => {
+      try {
+        const updated = await api.setTaskCompleted(taskId, completed);
+        await refreshTasksData();
+        if (updated.linkedNoteId) {
+          await refreshData(scope, filterQuery, sortBy);
+          if (activeNote?.id === updated.linkedNoteId) {
+            const refreshed = await api.getNote(updated.linkedNoteId).catch(() => null);
+            if (refreshed) {
+              setActiveNote(refreshed);
+              setExternalReloadVersion((v) => v + 1);
+            }
+          }
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not update task");
+      }
+    },
+    [refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
+  );
+
+  const handleUpdateTask = useCallback(
+    async (taskId: string, patch: UpdateTaskPatch) => {
+      try {
+        await api.updateTask(taskId, patch);
+        await refreshTasksData();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not save task");
+      }
+    },
+    [refreshTasksData, showToast],
+  );
+
+  const handleDeleteTask = useCallback(
+    async (taskId: string) => {
+      try {
+        await api.deleteTask(taskId);
+        await refreshTasksData();
+        showToast("Task deleted");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not delete task");
+      }
+    },
+    [refreshTasksData, showToast],
+  );
+
+  const handleQuickAddTask = useCallback(
+    async (
+      rawText: string,
+      projectId: string | null,
+      sectionId?: string | null,
+      parentTaskId?: string | null,
+    ) => {
+      try {
+        const parsed = parseTaskQuickAdd(
+          rawText,
+          tasksData.collaborators,
+          tasksData.projects,
+        );
+        await api.quickAddTask(rawText, projectId, sectionId ?? null, parentTaskId ?? null, {
+          title: parsed.title,
+          dueDate: parsed.dueDate,
+          dueString: parsed.dueString,
+          isRecurring: parsed.isRecurring,
+          priority: parsed.priority,
+          assigneeId: parsed.assignee?.remoteId ?? null,
+          labels: parsed.labels,
+        });
+        await refreshTasksData();
+        showToast("Task added");
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not add task");
+      }
+    },
+    [tasksData.collaborators, tasksData.projects, refreshTasksData, showToast],
+  );
+
+  const handleRescheduleOverdue = useCallback(async () => {
+    try {
+      const count = await api.rescheduleOverdueToToday();
+      await refreshTasksData();
+      showToast(count > 0 ? `Rescheduled ${count} task${count === 1 ? "" : "s"} to Today` : "No overdue tasks");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Could not reschedule");
+    }
+  }, [refreshTasksData, showToast]);
+
+  const handleToggleNoteTask = useCallback(
+    async (noteId: string, lineIndex: number, checked: boolean) => {
+      try {
+        const updated = await api.toggleNoteTask(noteId, lineIndex, checked);
+        await refreshTasksData();
+        await refreshData(scope, filterQuery, sortBy);
+        if (activeNote?.id === updated.id) {
+          setActiveNote(updated);
+          setExternalReloadVersion((v) => v + 1);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not toggle task");
+      }
+    },
+    [refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
+  );
+
+  const handlePromoteNoteTask = useCallback(
+    async (noteId: string, lineIndex: number) => {
+      if (!hasTaskAccount) {
+        setWorkspacesOpen(true);
+        return;
+      }
+      try {
+        const [updatedNote, createdTask] = await api.promoteNoteTaskToTodoist(
+          noteId,
+          lineIndex,
+          null,
+        );
+        await refreshTasksData();
+        await refreshData(scope, filterQuery, sortBy);
+        if (activeNote?.id === updatedNote.id) {
+          setActiveNote(updatedNote);
+          setExternalReloadVersion((v) => v + 1);
+        }
+        showToast(`Sent “${createdTask.title}” to Todoist`);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not send to Todoist");
+      }
+    },
+    [hasTaskAccount, refreshTasksData, refreshData, scope, filterQuery, sortBy, activeNote?.id, showToast],
+  );
+
+  const handleOpenTodoistTaskByRemoteId = useCallback(
+    (remoteId: string) => {
+      const match = tasksData.tasks.find((t) => t.remoteId === remoteId);
+      setAppMode("tasks");
+      persistSettings({ ...settingsRef.current, lastAppMode: "tasks" });
+      if (match) {
+        setTaskScope(match.projectId ? { kind: "project", projectId: match.projectId } : { kind: "today" });
+        setFocusedTaskId(match.id);
+      } else {
+        setTaskScope({ kind: "today" });
+      }
+    },
+    [tasksData.tasks, persistSettings],
+  );
+
+  const tasksBreadcrumb = useMemo(() => {
+    if (taskScope.kind === "today") return "Today";
+    if (taskScope.kind === "upcoming") return "Upcoming";
+    if (taskScope.kind === "inbox") return "Inbox";
+    if (taskScope.kind === "assigned") return "Assigned to me";
+    if (taskScope.kind === "from_notes") return "From Notes";
+    if (taskScope.kind === "filter") {
+      return tasksData.filters.find((f) => f.id === taskScope.filterId)?.name ?? "Filter";
+    }
+    return tasksData.projects.find((p) => p.id === taskScope.projectId)?.name ?? "Project";
+  }, [taskScope, tasksData.filters, tasksData.projects]);
 
   const toggleCalculator = useCallback(() => {
     const next = !settingsRef.current.showCalculator;
@@ -1371,6 +1720,23 @@ export default function App() {
       } else if (e.key === "2") {
         e.preventDefault();
         toggleNoteList();
+      } else if (e.key === "3" && hasTaskAccount) {
+        e.preventDefault();
+        handleToggleTasksMode();
+      } else if (e.shiftKey && lower === "a" && hasTaskAccount) {
+        e.preventDefault();
+        setQuickTaskOpen(true);
+      } else if (e.shiftKey && lower === "j" && hasTaskAccount) {
+        e.preventDefault();
+        if (appMode === "tasks") {
+          setAppMode("notes");
+          setTodayDrawerOpen(true);
+        } else {
+          handleToggleTodayDrawer();
+        }
+      } else if (e.shiftKey && lower === "l" && hasTaskAccount && appMode === "notes") {
+        e.preventDefault();
+        setPromoteTaskTriggerVersion((v) => v + 1);
       } else if (e.key === "\\") {
         e.preventDefault();
         toggleFocusMode();
@@ -1417,6 +1783,10 @@ export default function App() {
     toggleFocusMode,
     handleSync,
     setZoom,
+    hasTaskAccount,
+    appMode,
+    handleToggleTasksMode,
+    handleToggleTodayDrawer,
   ]);
 
   const conflictCount = useMemo(
@@ -1530,82 +1900,169 @@ export default function App() {
         onOpenShare={() => void handleOpenShare()}
         onSaveAsTemplate={() => void handleSaveAsTemplate()}
         onArchiveNote={() => void handleArchiveNote()}
+        appMode={appMode}
+        hasTaskAccount={hasTaskAccount}
+        todayTaskCount={todayTaskCount}
+        tasksBreadcrumb={tasksBreadcrumb}
+        todayDrawerOpen={todayDrawerOpen}
+        onToggleTasksMode={handleToggleTasksMode}
+        onToggleTodayDrawer={handleToggleTodayDrawer}
+        onQuickAddTask={() => setQuickTaskOpen(true)}
+        onSyncTasks={() => void handleSyncTasks()}
       />
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
-        <Sidebar
-          visible={settings.showSidebar}
-          workspaces={workspaces}
-          collections={allCollections}
-          tags={tags}
-          scope={scope}
-          onSelectScope={handleSelectScope}
-          onCreateCollection={handleCreateCollection}
-          conflictCount={conflictCount}
-          draftCount={draftCount}
-          pinnedCount={pinnedCount}
-          totalCount={allNotesMeta.length}
-        />
-        <NoteList
-          visible={settings.showNoteList}
-          scopeTitle={scopeTitle}
-          groupHierarchy={scope.kind === "collection"}
-          notes={visibleNotes}
-          activeNoteId={activeNote?.id ?? null}
-          onSelectNote={(id) => void handleSelectNote(id)}
-          onCreateNote={() => void handleCreateNote(null)}
-          filterQuery={filterQuery}
-          onFilterQueryChange={setFilterQuery}
-          sortBy={sortBy}
-          onSortByChange={handleSortByChange}
-        />
-        <EditorPane
-          workspace={activeWorkspace}
-          note={activeNote}
-          externalReloadVersion={externalReloadVersion}
-          settings={settings}
-          findOpen={findOpen}
-          onCloseFind={() => setFindOpen(false)}
-          onSaveContent={handleSaveContent}
-          onStatsChange={(w, c) => {
-            setWordCount(w);
-            setCharCount(c);
-          }}
-          onResolveConflict={(id, res) => void handleResolveConflict(id, res)}
-          onReauthSso={() => void handleReauthSso()}
-          authExpired={authExpired}
-          onNavigateInternalLink={handleNavigateInternalLink}
-          onSelectCollection={handleSelectCollection}
-          onSelectTag={(tag) => handleSelectScope({ kind: "tag", tag })}
-          workspaceUsers={workspaceUsers}
-          workspaceGroups={workspaceGroups}
-          workspaceNotes={allNotesMeta}
-          workspaceCollections={allCollections}
-          backlinks={backlinks}
-          onNotify={showToast}
-        />
-        <CommentsDrawer
-          open={commentsOpen && Boolean(isOutlineWorkspace && activeNote)}
-          onClose={() => setCommentsOpen(false)}
-          comments={comments}
-          loading={commentsLoading}
-          users={workspaceUsers}
-          currentUserId={activeWorkspace?.remoteUserId ?? null}
-          onCreateComment={handleCreateComment}
-          onResolveComment={handleResolveComment}
-          onDeleteComment={handleDeleteComment}
-          onToggleReaction={handleToggleCommentReaction}
-        />
-        <HistoryDrawer
-          open={historyOpen && Boolean(isOutlineWorkspace && activeNote)}
-          onClose={() => setHistoryOpen(false)}
-          revisions={revisions}
-          selectedRevision={selectedRevision}
-          loading={revisionsLoading}
-          restoring={restoringRevision}
-          onSelectRevision={(rev) => void handleSelectRevision(rev)}
-          onRestoreRevision={(revId) => void handleRestoreRevision(revId)}
-        />
+        {appMode === "tasks" ? (
+          <>
+            <TasksSidebar
+              visible={settings.showSidebar}
+              account={activeTaskAccount}
+              folders={tasksData.folders}
+              projects={tasksData.projects}
+              filters={tasksData.filters}
+              tasks={tasksData.tasks}
+              noteTasksOpenCount={noteTasksOpenCount}
+              todayCount={todayTaskCount}
+              scope={taskScope}
+              syncing={tasksSyncing}
+              onSelectScope={handleSelectTaskScope}
+              onSync={() => void handleSyncTasks()}
+              onOpenIntegrations={() => setWorkspacesOpen(true)}
+            />
+            <TaskSheet
+              scope={taskScope}
+              account={activeTaskAccount}
+              projects={tasksData.projects}
+              sections={tasksData.sections}
+              collaborators={tasksData.collaborators}
+              filters={tasksData.filters}
+              tasks={tasksData.tasks}
+              noteTasks={tasksData.noteTasks}
+              activeOutlineUserId={activeWorkspace?.remoteUserId ?? null}
+              focusedTaskId={focusedTaskId}
+              onClearFocusedTask={() => setFocusedTaskId(null)}
+              onToggleComplete={handleToggleTaskComplete}
+              onUpdateTask={handleUpdateTask}
+              onDeleteTask={handleDeleteTask}
+              onQuickAdd={handleQuickAddTask}
+              onRescheduleOverdue={handleRescheduleOverdue}
+              onLoadComments={(tid) => api.listTaskComments(tid)}
+              onCreateComment={async (tid, content) => {
+                const c = await api.createTaskComment(tid, content);
+                await refreshTasksData();
+                return c;
+              }}
+              onOpenLinkedNote={(noteId) => {
+                setAppMode("notes");
+                persistSettings({ ...settingsRef.current, lastAppMode: "notes" });
+                void handleSelectNote(noteId);
+              }}
+              onToggleNoteTask={handleToggleNoteTask}
+              onPromoteNoteTask={handlePromoteNoteTask}
+            />
+          </>
+        ) : (
+          <>
+            <Sidebar
+              visible={settings.showSidebar}
+              workspaces={workspaces}
+              collections={allCollections}
+              tags={tags}
+              scope={scope}
+              onSelectScope={handleSelectScope}
+              onCreateCollection={handleCreateCollection}
+              conflictCount={conflictCount}
+              draftCount={draftCount}
+              pinnedCount={pinnedCount}
+              totalCount={allNotesMeta.length}
+            />
+            <NoteList
+              visible={settings.showNoteList}
+              scopeTitle={scopeTitle}
+              groupHierarchy={scope.kind === "collection"}
+              notes={visibleNotes}
+              activeNoteId={activeNote?.id ?? null}
+              onSelectNote={(id) => void handleSelectNote(id)}
+              onCreateNote={() => void handleCreateNote(null)}
+              filterQuery={filterQuery}
+              onFilterQueryChange={setFilterQuery}
+              sortBy={sortBy}
+              onSortByChange={handleSortByChange}
+            />
+            <EditorPane
+              workspace={activeWorkspace}
+              note={activeNote}
+              externalReloadVersion={externalReloadVersion}
+              settings={settings}
+              findOpen={findOpen}
+              onCloseFind={() => setFindOpen(false)}
+              onSaveContent={handleSaveContent}
+              onStatsChange={(w, c) => {
+                setWordCount(w);
+                setCharCount(c);
+              }}
+              onResolveConflict={(id, res) => void handleResolveConflict(id, res)}
+              onReauthSso={() => void handleReauthSso()}
+              authExpired={authExpired}
+              onNavigateInternalLink={handleNavigateInternalLink}
+              onSelectCollection={handleSelectCollection}
+              onSelectTag={(tag) => handleSelectScope({ kind: "tag", tag })}
+              workspaceUsers={workspaceUsers}
+              workspaceGroups={workspaceGroups}
+              workspaceNotes={allNotesMeta}
+              workspaceCollections={allCollections}
+              backlinks={backlinks}
+              onNotify={showToast}
+              hasTaskAccount={hasTaskAccount}
+              onOpenTodoistTask={handleOpenTodoistTaskByRemoteId}
+              onPromoteTaskLine={(noteId, lineIndex) => void handlePromoteNoteTask(noteId, lineIndex)}
+              promoteTaskTriggerVersion={promoteTaskTriggerVersion}
+            />
+            <TodayDrawer
+              open={todayDrawerOpen && hasTaskAccount && !commentsOpen && !historyOpen}
+              onClose={() => {
+                setTodayDrawerOpen(false);
+                persistSettings({ ...settingsRef.current, showTodayDrawer: false });
+              }}
+              tasks={tasksData.tasks}
+              projects={tasksData.projects}
+              collaborators={tasksData.collaborators}
+              onToggleComplete={(tid, completed) => void handleToggleTaskComplete(tid, completed)}
+              onQuickAdd={(text, projectId) => handleQuickAddTask(text, projectId)}
+              onOpenFullTasks={() => {
+                setAppMode("tasks");
+                setTaskScope({ kind: "today" });
+                persistSettings({
+                  ...settingsRef.current,
+                  lastAppMode: "tasks",
+                  lastTaskScope: { kind: "today" },
+                });
+              }}
+            />
+            <CommentsDrawer
+              open={commentsOpen && Boolean(isOutlineWorkspace && activeNote)}
+              onClose={() => setCommentsOpen(false)}
+              comments={comments}
+              loading={commentsLoading}
+              users={workspaceUsers}
+              currentUserId={activeWorkspace?.remoteUserId ?? null}
+              onCreateComment={handleCreateComment}
+              onResolveComment={handleResolveComment}
+              onDeleteComment={handleDeleteComment}
+              onToggleReaction={handleToggleCommentReaction}
+            />
+            <HistoryDrawer
+              open={historyOpen && Boolean(isOutlineWorkspace && activeNote)}
+              onClose={() => setHistoryOpen(false)}
+              revisions={revisions}
+              selectedRevision={selectedRevision}
+              loading={revisionsLoading}
+              restoring={restoringRevision}
+              onSelectRevision={(rev) => void handleSelectRevision(rev)}
+              onRestoreRevision={(revId) => void handleRestoreRevision(revId)}
+            />
+          </>
+        )}
       </div>
 
       <CommandPalette
@@ -1613,8 +2070,15 @@ export default function App() {
         onClose={() => setPaletteOpen(false)}
         workspaces={workspaces}
         collections={allCollections}
-        onSelectNote={(id) => void handleSelectNote(id)}
-        onCreateNote={() => void handleCreateNote(null)}
+        onSelectNote={(id) => {
+          setAppMode("notes");
+          persistSettings({ ...settingsRef.current, lastAppMode: "notes" });
+          void handleSelectNote(id);
+        }}
+        onCreateNote={() => {
+          setAppMode("notes");
+          void handleCreateNote(null);
+        }}
         onDuplicateNote={() => void handleDuplicateNote()}
         onFindInNote={() => setFindOpen(true)}
         onResetZoom={() => setZoom(1.0)}
@@ -1630,6 +2094,44 @@ export default function App() {
         onOpenShare={() => void handleOpenShare()}
         onToggleComments={handleToggleComments}
         onOpenArchive={() => void handleOpenArchive()}
+        hasTaskAccount={hasTaskAccount}
+        tasks={tasksData.tasks}
+        taskProjects={tasksData.projects}
+        onSwitchToTasks={() => {
+          setAppMode("tasks");
+          persistSettings({ ...settingsRef.current, lastAppMode: "tasks" });
+        }}
+        onQuickAddTask={() => setQuickTaskOpen(true)}
+        onSelectTask={(taskId) => {
+          const match = tasksData.tasks.find((t) => t.id === taskId);
+          setAppMode("tasks");
+          persistSettings({ ...settingsRef.current, lastAppMode: "tasks" });
+          if (match?.projectId) setTaskScope({ kind: "project", projectId: match.projectId });
+          else setTaskScope({ kind: "today" });
+          setFocusedTaskId(taskId);
+        }}
+        onSelectTaskProject={(projectId) => {
+          setAppMode("tasks");
+          setTaskScope({ kind: "project", projectId });
+          persistSettings({
+            ...settingsRef.current,
+            lastAppMode: "tasks",
+            lastTaskScope: { kind: "project", projectId },
+          });
+        }}
+      />
+
+      <QuickTaskModal
+        open={quickTaskOpen}
+        onClose={() => setQuickTaskOpen(false)}
+        projects={tasksData.projects}
+        collaborators={tasksData.collaborators}
+        defaultProjectId={
+          taskScope.kind === "project"
+            ? taskScope.projectId
+            : tasksData.projects.find((p) => p.isInbox)?.id ?? tasksData.projects[0]?.id ?? null
+        }
+        onSubmit={(text, projectId) => handleQuickAddTask(text, projectId)}
       />
 
       <ShareModal
@@ -1672,10 +2174,14 @@ export default function App() {
         open={workspacesOpen}
         onClose={() => setWorkspacesOpen(false)}
         workspaces={workspaces}
+        taskAccounts={tasksData.accounts}
         onWorkspaceAdded={(ws) => void handleWorkspaceAdded(ws)}
         onDeleteWorkspace={(id) => void handleDeleteWorkspace(id)}
         onSyncWorkspace={(id) => void handleSync(id, false)}
         onReauthWorkspace={(ws) => void handleReauthSso(ws)}
+        onTodoistConnected={(acc) => void handleTodoistConnected(acc)}
+        onDeleteTaskAccount={(id) => void handleDeleteTaskAccount(id)}
+        onSyncTaskAccount={(id) => void handleSyncTasks(id)}
       />
 
       {toast && (

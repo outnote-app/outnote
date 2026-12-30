@@ -101,12 +101,19 @@ async function main() {
       await page.waitForTimeout(250);
       await page.screenshot({ path: path.join(outDir, "hero-dark.png") });
 
-      // 3. Paper Light with Ctrl+K Command Palette cross-workspace search
+      // 3. Paper Light with Bear x Things 3 Todoist Tasks mode
       await page.getByLabel("Appearance").click();
       await page.waitForTimeout(150);
       await page.getByRole("button", { name: "Paper" }).click();
       await page.waitForTimeout(150);
       await page.mouse.click(460, 200);
+      await page.waitForTimeout(200);
+      await page.getByLabel("Toggle Tasks").click();
+      await page.waitForTimeout(280);
+      await page.screenshot({ path: path.join(outDir, "tasks-light.png") });
+
+      // 4. Return to Notes view & open Ctrl+K Command Palette cross-workspace search
+      await page.getByLabel("Toggle Tasks").click();
       await page.waitForTimeout(200);
       await page.getByRole("button", { name: "Search", exact: true }).click();
       await page.waitForTimeout(150);
@@ -114,7 +121,7 @@ async function main() {
       await page.waitForTimeout(250);
       await page.screenshot({ path: path.join(outDir, "command-palette.png") });
 
-      console.log(`Captured 3 Retina screenshots in ${path.relative(repoRoot, outDir)}/`);
+      console.log(`Captured 4 Retina screenshots in ${path.relative(repoRoot, outDir)}/`);
     } finally {
       await browser.close();
     }

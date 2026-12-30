@@ -301,6 +301,267 @@ pub fn slugify(title: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedNoteTask {
+    pub line_index: usize,
+    pub checked: bool,
+    pub text: String,
+    pub raw_line: String,
+    pub mentioned_user_ids: Vec<String>,
+    pub mentioned_names: Vec<String>,
+    pub linked_todoist_remote_id: Option<String>,
+}
+
+fn parse_task_line_prefix(line: &str) -> Option<(usize, bool, usize)> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && (bytes[i] == b' ' || bytes[i] == b'\t') {
+        i += 1;
+    }
+    if i + 5 > bytes.len() {
+        return None;
+    }
+    if !matches!(bytes[i], b'-' | b'*' | b'+') || bytes[i + 1] != b' ' {
+        return None;
+    }
+    if bytes[i + 2] != b'[' {
+        return None;
+    }
+    let mark = bytes[i + 3];
+    if !matches!(mark, b' ' | b'x' | b'X') || bytes[i + 4] != b']' {
+        return None;
+    }
+    let checked = mark != b' ';
+    let rest_start = if i + 5 < bytes.len() && bytes[i + 5] == b' ' {
+        i + 6
+    } else {
+        i + 5
+    };
+    Some((i + 3, checked, rest_start))
+}
+
+fn extract_mentions_from_text(text: &str) -> (Vec<String>, Vec<String>) {
+    let mut ids = Vec::new();
+    let mut names = Vec::new();
+    let mut rest = text;
+    while let Some(pos) = rest.find("@[") {
+        let after = &rest[pos + 2..];
+        let Some(close_br) = after.find("](") else {
+            break;
+        };
+        let label = &after[..close_br];
+        let after_paren = &after[close_br + 2..];
+        let Some(close_paren) = after_paren.find(')') else {
+            break;
+        };
+        let url = &after_paren[..close_paren];
+        if let Some(m) = url.strip_prefix("mention://") {
+            let parts: Vec<&str> = m.split('/').collect();
+            if parts.len() >= 3 && parts[1] == "user" {
+                let uid = parts[2].trim();
+                if !uid.is_empty() && !ids.iter().any(|x| x == uid) {
+                    ids.push(uid.to_string());
+                }
+                let nm = label.trim();
+                if !nm.is_empty() && !names.iter().any(|x| x == nm) {
+                    names.push(nm.to_string());
+                }
+            }
+        }
+        rest = &after_paren[close_paren + 1..];
+    }
+    (ids, names)
+}
+
+fn extract_todoist_link_id(line: &str) -> Option<String> {
+    let marker = "](todoist://task/";
+    let idx = line.find(marker)?;
+    let rest = &line[idx + marker.len()..];
+    let end = rest.find(')')?;
+    let id = rest[..end].trim();
+    if id.is_empty() {
+        None
+    } else {
+        Some(id.to_string())
+    }
+}
+
+fn strip_todoist_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after_open = &rest[open + 1..];
+        if let Some(mid) = after_open.find("](todoist://task/") {
+            let after_mid = &after_open[mid + "](todoist://task/".len()..];
+            if let Some(close) = after_mid.find(')') {
+                out.push_str(&rest[..open]);
+                rest = &after_mid[close + 1..];
+                continue;
+            }
+        }
+        out.push_str(&rest[..open + 1]);
+        rest = after_open;
+    }
+    out.push_str(rest);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn clean_mention_display(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find("@[") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 2..];
+        if let Some(close_br) = after.find("](") {
+            let label = &after[..close_br];
+            let after_paren = &after[close_br + 2..];
+            if let Some(close_paren) = after_paren.find(')') {
+                if after_paren[..close_paren].starts_with("mention://") {
+                    out.push('@');
+                    out.push_str(label);
+                    rest = &after_paren[close_paren + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push_str("@[");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract all Markdown task items (`- [ ] ...` / `- [x] ...`) outside fenced code blocks.
+pub fn extract_note_tasks(md: &str) -> Vec<ParsedNoteTask> {
+    let mut out = Vec::new();
+    let mut fence_marker: Option<(char, usize)> = None;
+
+    for (idx, line) in md.lines().enumerate() {
+        let trimmed_start = line.trim_start();
+        if let Some((marker, len)) = fence_marker {
+            let count = trimmed_start.chars().take_while(|&c| c == marker).count();
+            if count >= len && trimmed_start[count..].trim().is_empty() {
+                fence_marker = None;
+            }
+            continue;
+        } else if let Some(ch @ ('`' | '~')) = trimmed_start.chars().next() {
+            let count = trimmed_start.chars().take_while(|&c| c == ch).count();
+            if count >= 3 {
+                fence_marker = Some((ch, count));
+                continue;
+            }
+        }
+
+        if let Some((_box_idx, checked, rest_start)) = parse_task_line_prefix(line) {
+            let body = &line[rest_start..];
+            let (mentioned_user_ids, mentioned_names) = extract_mentions_from_text(body);
+            let linked_todoist_remote_id = extract_todoist_link_id(body);
+            let clean_text = strip_todoist_links(&clean_mention_display(body));
+            if !clean_text.is_empty() {
+                out.push(ParsedNoteTask {
+                    line_index: idx,
+                    checked,
+                    text: clean_text,
+                    raw_line: line.to_string(),
+                    mentioned_user_ids,
+                    mentioned_names,
+                    linked_todoist_remote_id,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// Returns `(todoist_remote_id, checked)` for every Markdown task item linked to a Todoist task.
+pub fn extract_todoist_task_states(md: &str) -> Vec<(String, bool)> {
+    extract_note_tasks(md)
+        .into_iter()
+        .filter_map(|t| t.linked_todoist_remote_id.map(|id| (id, t.checked)))
+        .collect()
+}
+
+/// Toggles the checkbox on a specific 0-based line index of a Markdown note.
+pub fn toggle_markdown_task_at_line(md: &str, line_index: usize, checked: bool) -> String {
+    let eol = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    let trailing_newline = md.ends_with('\n');
+    let mut lines: Vec<String> = md.lines().map(|s| s.to_string()).collect();
+    if let Some(line) = lines.get_mut(line_index) {
+        if let Some((box_idx, _old, _rest)) = parse_task_line_prefix(line) {
+            let mut bytes = line.clone().into_bytes();
+            bytes[box_idx] = if checked { b'x' } else { b' ' };
+            if let Ok(updated) = String::from_utf8(bytes) {
+                *line = updated;
+            }
+        }
+    }
+    let mut out = lines.join(eol);
+    if trailing_newline && !out.is_empty() {
+        out.push_str(eol);
+    }
+    out
+}
+
+/// Updates checkbox state on any line containing `(todoist://task/<remote_id>)`. Returns `(new_md, changed)`.
+pub fn update_linked_todoist_checkbox(
+    md: &str,
+    todoist_remote_id: &str,
+    checked: bool,
+) -> (String, bool) {
+    let needle = format!("](todoist://task/{todoist_remote_id})");
+    let eol = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    let trailing_newline = md.ends_with('\n');
+    let mut changed = false;
+    let mut lines: Vec<String> = md.lines().map(|s| s.to_string()).collect();
+    for line in &mut lines {
+        if !line.contains(&needle) {
+            continue;
+        }
+        if let Some((box_idx, old_checked, _rest)) = parse_task_line_prefix(line) {
+            if old_checked != checked {
+                let mut bytes = line.clone().into_bytes();
+                bytes[box_idx] = if checked { b'x' } else { b' ' };
+                if let Ok(updated) = String::from_utf8(bytes) {
+                    *line = updated;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if !changed {
+        return (md.to_string(), false);
+    }
+    let mut out = lines.join(eol);
+    if trailing_newline && !out.is_empty() {
+        out.push_str(eol);
+    }
+    (out, true)
+}
+
+/// Appends `[label](todoist://task/<remote_id>)` to a task line if not already linked.
+pub fn attach_todoist_link_to_line(
+    md: &str,
+    line_index: usize,
+    badge_label: &str,
+    todoist_remote_id: &str,
+) -> String {
+    let eol = if md.contains("\r\n") { "\r\n" } else { "\n" };
+    let trailing_newline = md.ends_with('\n');
+    let mut lines: Vec<String> = md.lines().map(|s| s.to_string()).collect();
+    if let Some(line) = lines.get_mut(line_index) {
+        if extract_todoist_link_id(line).is_none() {
+            let trimmed = line.trim_end();
+            let safe_label = badge_label.replace('[', "(").replace(']', ")");
+            *line = format!("{trimmed} [{safe_label}](todoist://task/{todoist_remote_id})");
+        }
+    }
+    let mut out = lines.join(eol);
+    if trailing_newline && !out.is_empty() {
+        out.push_str(eol);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,5 +649,45 @@ List item (#q4/launch) and #12345 numeric skip plus #café trailing/slash/ #ops/
     fn slugify_produces_clean_slugs() {
         assert_eq!(slugify("Hello, World! (2026)"), "hello-world-2026");
         assert_eq!(slugify("   "), "untitled");
+    }
+
+    #[test]
+    fn note_tasks_extract_toggle_and_link_todoist() {
+        let md = r#"# Sprint Plan
+- [ ] Follow up with @[Alex Rivera](mention://11111111-1111-4111-8111-111111111111/user/u-1)
+- [x] Ship release [✓ Ops](todoist://task/t-99)
+```md
+- [ ] Ignore code fence
+```
+"#;
+        let tasks = extract_note_tasks(md);
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0].line_index, 1);
+        assert!(!tasks[0].checked);
+        assert_eq!(tasks[0].text, "Follow up with @Alex Rivera");
+        assert_eq!(tasks[0].mentioned_user_ids, vec!["u-1"]);
+        assert_eq!(tasks[0].mentioned_names, vec!["Alex Rivera"]);
+        assert_eq!(tasks[0].linked_todoist_remote_id, None);
+
+        assert_eq!(tasks[1].line_index, 2);
+        assert!(tasks[1].checked);
+        assert_eq!(tasks[1].text, "Ship release");
+        assert_eq!(tasks[1].linked_todoist_remote_id.as_deref(), Some("t-99"));
+
+        let attached = attach_todoist_link_to_line(md, 1, "✓ Team", "t-42");
+        assert!(attached.contains("[✓ Team](todoist://task/t-42)"));
+
+        let toggled = toggle_markdown_task_at_line(&attached, 1, true);
+        assert!(toggled.contains("- [x] Follow up with @[Alex Rivera]"));
+
+        let (reopened, changed) = update_linked_todoist_checkbox(&toggled, "t-42", false);
+        assert!(changed);
+        assert!(reopened.contains("- [ ] Follow up with @[Alex Rivera]"));
+
+        let states = extract_todoist_task_states(&reopened);
+        assert_eq!(
+            states,
+            vec![("t-42".to_string(), false), ("t-99".to_string(), true)]
+        );
     }
 }

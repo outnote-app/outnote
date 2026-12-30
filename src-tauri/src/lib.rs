@@ -89,6 +89,22 @@ pub fn run() {
             commands::save_settings,
             commands::start_outline_sso_login,
             commands::complete_outline_sso_login,
+            commands::list_task_accounts,
+            commands::connect_todoist_account,
+            commands::delete_task_account,
+            commands::sync_task_account,
+            commands::get_tasks_workspace_data,
+            commands::create_task,
+            commands::quick_add_task,
+            commands::update_task,
+            commands::set_task_completed,
+            commands::delete_task,
+            commands::reschedule_overdue_to_today,
+            commands::list_task_comments,
+            commands::create_task_comment,
+            commands::list_note_tasks,
+            commands::toggle_note_task,
+            commands::promote_note_task_to_todoist,
         ])
         .run(tauri::generate_context!())
         .expect("error while running OutNote");

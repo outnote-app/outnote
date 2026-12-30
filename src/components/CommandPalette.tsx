@@ -3,13 +3,16 @@ import {
   Archive,
   ArrowUpCircle,
   Calculator,
+  CheckSquare,
   Command,
   Copy,
   FilePlus2,
   FileText,
+  Hash,
   History,
   Keyboard,
   MessageSquare,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -17,7 +20,7 @@ import {
   SquarePen,
 } from "lucide-react";
 import { api } from "../lib/api";
-import type { Collection, SearchHit, Workspace } from "../lib/types";
+import type { Collection, SearchHit, TaskItem, TaskProject, Workspace } from "../lib/types";
 
 interface CommandPaletteProps {
   open: boolean;
@@ -41,6 +44,13 @@ interface CommandPaletteProps {
   onOpenShare: () => void;
   onToggleComments: () => void;
   onOpenArchive: () => void;
+  hasTaskAccount: boolean;
+  tasks: TaskItem[];
+  taskProjects: TaskProject[];
+  onSwitchToTasks: () => void;
+  onQuickAddTask: () => void;
+  onSelectTask: (taskId: string) => void;
+  onSelectTaskProject: (projectId: string) => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -65,6 +75,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenShare,
   onToggleComments,
   onOpenArchive,
+  hasTaskAccount,
+  tasks,
+  taskProjects,
+  onSwitchToTasks,
+  onQuickAddTask,
+  onSelectTask,
+  onSelectTaskProject,
 }) => {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -103,6 +120,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
   const quickActions = [
     { id: "new", label: "New Note", shortcut: "Ctrl+N", icon: <SquarePen size={14} />, run: onCreateNote },
+    ...(hasTaskAccount
+      ? [
+          { id: "tasks-mode", label: "Switch to Tasks", shortcut: "Ctrl+3", icon: <CheckSquare size={14} />, run: onSwitchToTasks },
+          { id: "quick-task", label: "Quick Add Task", shortcut: "Ctrl+Shift+A", icon: <Plus size={14} />, run: onQuickAddTask },
+        ]
+      : []),
     ...(isOutlineWorkspace
       ? [
           { id: "tpl", label: "New from Template…", shortcut: "", icon: <FilePlus2 size={14} />, run: onOpenTemplates },
@@ -123,7 +146,28 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     { id: "ws", label: "Manage Workspaces", shortcut: "", icon: <Command size={14} />, run: onOpenWorkspaces },
   ];
 
-  const totalItems = query.trim() ? hits.length : quickActions.length;
+  const lowerQuery = query.trim().toLowerCase();
+  const matchedTaskProjects = hasTaskAccount && lowerQuery
+    ? taskProjects.filter((p) => !p.isInbox && p.name.toLowerCase().includes(lowerQuery)).slice(0, 4)
+    : [];
+  const matchedTasks = hasTaskAccount && lowerQuery
+    ? tasks.filter((t) => !t.completed && (t.title.toLowerCase().includes(lowerQuery) || t.descriptionMd.toLowerCase().includes(lowerQuery))).slice(0, 6)
+    : [];
+
+  type CombinedResult =
+    | { kind: "note"; hit: SearchHit }
+    | { kind: "project"; project: TaskProject }
+    | { kind: "task"; task: TaskItem };
+
+  const combinedResults: CombinedResult[] = query.trim()
+    ? [
+        ...hits.map((hit) => ({ kind: "note" as const, hit })),
+        ...matchedTaskProjects.map((project) => ({ kind: "project" as const, project })),
+        ...matchedTasks.map((task) => ({ kind: "task" as const, task })),
+      ]
+    : [];
+
+  const totalItems = query.trim() ? combinedResults.length : quickActions.length;
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") {
@@ -138,8 +182,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       setActiveIndex((i) => Math.max(0, i - 1));
     } else if (e.key === "Enter") {
       e.preventDefault();
-      if (query.trim() && hits[activeIndex]) {
-        onSelectNote(hits[activeIndex].noteId, hits[activeIndex].workspaceId);
+      if (query.trim() && combinedResults[activeIndex]) {
+        const entry = combinedResults[activeIndex];
+        if (entry.kind === "note") onSelectNote(entry.hit.noteId, entry.hit.workspaceId);
+        else if (entry.kind === "project") onSelectTaskProject(entry.project.id);
+        else onSelectTask(entry.task.id);
         onClose();
       } else if (!query.trim() && quickActions[activeIndex]) {
         quickActions[activeIndex].run();
@@ -194,12 +241,58 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
 
         <div className="max-h-[360px] overflow-y-auto p-1.5">
           {query.trim() ? (
-            hits.length === 0 ? (
+            combinedResults.length === 0 ? (
               <div className="px-4 py-8 text-center text-[13px]" style={{ color: "var(--text-muted)" }}>
                 No results for “{query}”.
               </div>
             ) : (
-              hits.map((hit, idx) => (
+              combinedResults.map((entry, idx) => {
+                if (entry.kind === "project") {
+                  return (
+                    <button
+                      key={`tp-${entry.project.id}`}
+                      onClick={() => {
+                        onSelectTaskProject(entry.project.id);
+                        onClose();
+                      }}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors"
+                      style={{ background: idx === activeIndex ? "var(--bg-active)" : "transparent" }}
+                    >
+                      <Hash size={14} style={{ color: idx === activeIndex ? "var(--accent)" : "var(--text-muted)" }} />
+                      <span className="flex-1 truncate text-[13.2px] font-medium" style={{ color: "var(--text-primary)" }}>
+                        {entry.project.name}
+                      </span>
+                      <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                        Todoist Project
+                      </span>
+                    </button>
+                  );
+                }
+                if (entry.kind === "task") {
+                  return (
+                    <button
+                      key={`ti-${entry.task.id}`}
+                      onClick={() => {
+                        onSelectTask(entry.task.id);
+                        onClose();
+                      }}
+                      onMouseEnter={() => setActiveIndex(idx)}
+                      className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left transition-colors"
+                      style={{ background: idx === activeIndex ? "var(--bg-active)" : "transparent" }}
+                    >
+                      <CheckSquare size={14} style={{ color: idx === activeIndex ? "var(--accent)" : "var(--text-muted)" }} />
+                      <span className="flex-1 truncate text-[13.2px] font-medium" style={{ color: "var(--text-primary)" }}>
+                        {entry.task.title}
+                      </span>
+                      <span className="text-[10.5px]" style={{ color: "var(--text-muted)" }}>
+                        {entry.task.dueDate ? entry.task.dueDate.slice(0, 10) : "Task"}
+                      </span>
+                    </button>
+                  );
+                }
+                const hit = entry.hit;
+                return (
                 <button
                   key={hit.noteId}
                   onClick={() => {
@@ -243,7 +336,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                     )}
                   </div>
                 </button>
-              ))
+                );
+              })
             )
           ) : (
             quickActions.map((act, idx) => (

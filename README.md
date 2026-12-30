@@ -2,7 +2,7 @@
 
 A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
 
-> **OutNote v1.2.0** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **Outline Wave 2** (Comments drawer, Notifications bell, Templates, Version History, Public Share links & Collaborators, and Archive/Trash)!
+> **OutNote v1.3.0** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — now with **Todoist Tasks mode** (3rd top-left `[☑ Tasks]` icon `Ctrl+3`, Bear × Things 3 Living Task Sheets, **two-way Note ↔ Todoist sync**, **`From Notes`** cross-note tasks view, **Today Peek Drawer** `Ctrl+Shift+J`, and natural-language **Quick Add** `Ctrl+Shift+A`)!
 
 <p align="center">
   <picture>
@@ -13,8 +13,11 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 </p>
 
 <details>
-  <summary>More screenshots (Dark Graphite &amp; Command Palette)</summary>
+  <summary>More screenshots (Tasks Mode, Dark Graphite &amp; Command Palette)</summary>
   <br />
+  <p align="center">
+    <img alt="OutNote Todoist Tasks Mode — Bear x Things 3 Living Task Sheet" src="docs/screenshots/tasks-light.png" width="100%" />
+  </p>
   <p align="center">
     <img alt="OutNote Dark Graphite theme" src="docs/screenshots/hero-dark.png" width="100%" />
   </p>
@@ -36,13 +39,14 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 - **Local-first speed:** Cached in **SQLite + FTS5** for instant startup, offline editing, sub-10ms cross-workspace search (`Ctrl+K`), and in-note find (`Ctrl+F`).
 - **Conflict-safe sync:** Revision checks protect teammates' edits before pushing, offering clean *Keep both*, *Use remote*, or *Keep mine* choices with inline remote comparison.
 - **Native Outline features (auto-enabled per workspace):** Type `@` to mention **People**, **Documents**, **Groups**, **Collections**, and **Dates** (cached offline in SQLite; triggers real Outline notifications on sync). Pin syncs seamlessly with **Outline Stars**, drafts get a clean **Publish** pill, and linked notes surface in a quiet collapsible **Backlinks** footer.
+- **Optional Todoist Tasks Mode (`Ctrl+3`) & Two-Way Note Bridge:** Connect Todoist in *Workspaces & Integrations* to unlock a calm 3rd top-left icon (`☑`) that swaps the sidebar into Bear-styled smart views (*Today*, *Upcoming*, *Inbox*, *Assigned to me*, *From Notes*, Favorites, and collapsible Team folders) paired with spacious Things 3-style Living Task Sheets — zero 4th column. Promote any Markdown checkbox (`→ Todoist` or `Ctrl+Shift+L`) for two-way completion sync, peek at today's tasks beside any note (`Ctrl+Shift+J`), and capture tasks anywhere with natural-language Quick Add (`Ctrl+Shift+A`).
 - **Full advanced Markdown:** Instant `[] ` / `- [ ] ` / `[x] ` checkboxes (including inside bullet lists), `==highlight==`, underline, strikethrough, `^super^` / `~sub~`, `:::info|tip|warning|success` callouts, Outline-native `+++ ` / `>>> ` collapsible toggles, inline & block LaTeX equations (`$...$` / `$$`), live ` ```mermaid ` diagrams, `:emoji:` shortcodes, tables with row/column controls, syntax-highlighted code blocks, clipboard image paste, smart Markdown paste, clickable `[[wiki links]]`, and a cursor-anchored `/` block menu.
 
 ---
 
 ## Quick Start (Windows)
 
-1. Download the latest `OutNote` installer (`OutNote_1.2.0_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
+1. Download the latest `OutNote` installer (`OutNote_1.3.0_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
 2. Launch **OutNote**. *(Community builds are currently unsigned by Authenticode, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned. OutNote's in-app updater independently verifies every update with an embedded Ed25519 signing key.)*
 3. Click the **Workspaces** icon in the top-right header (or follow the first-run prompt):
    - **Outline SSO (recommended for SSO/IAP-protected instances):** Enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in with Browser**, and complete your normal sign-in/MFA flow. Session cookies are stored securely in Windows Credential Manager.
@@ -60,7 +64,10 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 | `Ctrl+N` / `Ctrl+Shift+N` | New Note / New Sub-note |
 | `Ctrl+Shift+D` | Duplicate Note |
 | `Ctrl+Shift+P` | Pin / Unpin Note |
-| `Ctrl+1` / `Ctrl+2` | Toggle Sidebar / Note List |
+| `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Toggle Sidebar / Note List / Tasks Mode |
+| `Ctrl+Shift+A` | Quick Add Task anywhere (natural language) |
+| `Ctrl+Shift+J` | Toggle Today Tasks Peek Drawer |
+| `Ctrl+Shift+L` | Send active checkbox line to Todoist |
 | `Ctrl+\` | Toggle Focus Mode (hide/show both panes) |
 | `Ctrl+-` / `Ctrl+=` / `Ctrl+0` | Zoom out / Zoom in / Reset zoom (`Ctrl+Scroll` supported) |
 | `Ctrl+T` / `Ctrl+Enter` | Toggle Checklist / Check off current task |

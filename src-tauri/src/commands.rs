@@ -2,11 +2,17 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::Utc;
 use outnote_core::{
+    markdown::{
+        attach_todoist_link_to_line, extract_note_tasks, extract_todoist_task_states,
+        toggle_markdown_task_at_line, update_linked_todoist_checkbox,
+    },
     AppSettings, ArchivedAndDeletedDocs, AuthMode, CachedAttachment, Collection, ConflictInfo,
-    ConflictResolution, LocalFolderProvider, Note, NoteFilter, NoteSummary, OutlineCollaborator,
-    OutlineComment, OutlineNotificationsPage, OutlineProvider, OutlineRevision, OutlineShare,
-    OutlineTemplate, SearchHit, SyncEngine, SyncResult, TagCount, Workspace, WorkspaceGroup,
-    WorkspaceKind, WorkspaceProvider, WorkspaceUser,
+    ConflictResolution, CreateTaskRequest, LocalFolderProvider, Note, NoteFilter, NoteSummary,
+    OutlineCollaborator, OutlineComment, OutlineNotificationsPage, OutlineProvider,
+    OutlineRevision, OutlineShare, OutlineTemplate, SearchHit, SyncEngine, SyncResult, TagCount,
+    TaskAccount, TaskComment, TaskItem, TaskProvider, TaskSyncResult, TaskWorkspaceData,
+    TodoistProvider, UpdateTaskRequest, Workspace, WorkspaceGroup, WorkspaceKind,
+    WorkspaceProvider, WorkspaceUser,
 };
 use tauri::{AppHandle, State};
 use uuid::Uuid;
@@ -314,9 +320,47 @@ pub async fn update_note(
     title: String,
     content_md: String,
 ) -> Result<Note, String> {
-    let db = state.db.lock().map_err(err_str)?;
-    db.update_note_content(&note_id, &title, &content_md)
-        .map_err(err_str)
+    let (prev_states, updated) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let prev = db.get_note(&note_id).map_err(err_str)?;
+        let prev_states = extract_todoist_task_states(&prev.content_md);
+        let updated = db
+            .update_note_content(&note_id, &title, &content_md)
+            .map_err(err_str)?;
+        (prev_states, updated)
+    };
+
+    let next_states = extract_todoist_task_states(&content_md);
+    if !prev_states.is_empty() && !next_states.is_empty() {
+        let prev_map: std::collections::HashMap<String, bool> = prev_states.into_iter().collect();
+        let changed: Vec<(String, bool)> = next_states
+            .into_iter()
+            .filter(|(rid, checked)| prev_map.get(rid).copied() != Some(*checked))
+            .collect();
+        for (remote_id, checked) in changed {
+            let task_opt = {
+                let db = state.db.lock().map_err(err_str)?;
+                db.find_task_item_by_remote_id(&remote_id).ok().flatten()
+            };
+            if let Some(task) = task_opt {
+                if let Ok(token) = state.secrets.get_named_secret("todoist", &task.account_id) {
+                    if let Ok(provider) = TodoistProvider::new(token) {
+                        if provider
+                            .set_task_completed(&remote_id, checked)
+                            .await
+                            .is_ok()
+                        {
+                            if let Ok(db) = state.db.lock() {
+                                let _ = db.set_task_item_completed(&task.id, checked);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(updated)
 }
 
 #[tauri::command]
@@ -1346,4 +1390,489 @@ pub async fn restore_remote_note(
         rn.created_at.as_deref(),
     )
     .map_err(err_str)
+}
+
+// ── Todoist & Tasks Commands ───────────────────────────────────────────────
+
+fn todoist_provider_for_account(
+    state: &AppState,
+    account_id: &str,
+) -> Result<TodoistProvider, String> {
+    let token = state.secrets.get_named_secret("todoist", account_id)?;
+    TodoistProvider::new(token).map_err(err_str)
+}
+
+fn default_task_account_id(state: &AppState, account_id: Option<&str>) -> Result<String, String> {
+    if let Some(id) = account_id.filter(|s| !s.trim().is_empty()) {
+        return Ok(id.to_string());
+    }
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_task_accounts()
+        .map_err(err_str)?
+        .into_iter()
+        .next()
+        .map(|a| a.id)
+        .ok_or_else(|| "No Todoist account connected.".to_string())
+}
+
+#[tauri::command]
+pub async fn list_task_accounts(state: State<'_, AppState>) -> Result<Vec<TaskAccount>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_task_accounts().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn connect_todoist_account(
+    state: State<'_, AppState>,
+    api_token: String,
+    name: Option<String>,
+) -> Result<TaskAccount, String> {
+    let token = api_token.trim().to_string();
+    let provider = TodoistProvider::new(token.clone()).map_err(err_str)?;
+    let user = provider.verify_token().await.map_err(err_str)?;
+    let display_name = name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Todoist");
+    let account = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.upsert_task_account(
+            "todoist",
+            display_name,
+            Some(&user.id),
+            Some(&user.name),
+            user.email.as_deref(),
+        )
+        .map_err(err_str)?
+    };
+    state
+        .secrets
+        .set_named_secret("todoist", &account.id, &token)?;
+    if let Ok(snapshot) = provider.full_sync().await {
+        if let Ok(db) = state.db.lock() {
+            let _ = db.apply_todoist_snapshot(&account.id, &snapshot);
+        }
+    }
+    let db = state.db.lock().map_err(err_str)?;
+    db.get_task_account(&account.id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn delete_task_account(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<(), String> {
+    state.secrets.delete_named_secret("todoist", &account_id);
+    let db = state.db.lock().map_err(err_str)?;
+    db.delete_task_account(&account_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn sync_task_account(
+    state: State<'_, AppState>,
+    account_id: String,
+) -> Result<TaskSyncResult, String> {
+    let provider = todoist_provider_for_account(&state, &account_id)?;
+    let now = Utc::now().to_rfc3339();
+    match provider.full_sync().await {
+        Ok(snapshot) => {
+            let db = state.db.lock().map_err(err_str)?;
+            let (projects_synced, tasks_synced, notes_updated) = db
+                .apply_todoist_snapshot(&account_id, &snapshot)
+                .map_err(err_str)?;
+            Ok(TaskSyncResult {
+                account_id,
+                projects_synced,
+                tasks_synced,
+                notes_updated,
+                auth_expired: false,
+                message: None,
+                synced_at: now,
+            })
+        }
+        Err(outnote_core::OutNoteError::AuthExpired(msg)) => Ok(TaskSyncResult {
+            account_id,
+            auth_expired: true,
+            message: Some(msg),
+            synced_at: now,
+            ..Default::default()
+        }),
+        Err(e) => Err(err_str(e)),
+    }
+}
+
+#[tauri::command]
+pub async fn get_tasks_workspace_data(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<TaskWorkspaceData, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.get_tasks_workspace_data(account_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn create_task(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    input: CreateTaskRequest,
+    project_id: Option<String>,
+    section_id: Option<String>,
+    parent_task_id: Option<String>,
+) -> Result<TaskItem, String> {
+    let aid = default_task_account_id(&state, account_id.as_deref())?;
+    let mut req = input;
+    {
+        let db = state.db.lock().map_err(err_str)?;
+        if req.project_remote_id.is_none() {
+            if let Some(pid) = project_id.as_deref() {
+                if let Ok(p) = db.get_task_project(pid) {
+                    req.project_remote_id = Some(p.remote_id);
+                }
+            }
+        }
+        if req.section_remote_id.is_none() {
+            if let Some(sid) = section_id.as_deref() {
+                if let Ok(s) = db.get_task_section(sid) {
+                    req.section_remote_id = Some(s.remote_id);
+                }
+            }
+        }
+        if req.parent_remote_id.is_none() {
+            if let Some(tid) = parent_task_id.as_deref() {
+                if let Ok(t) = db.get_task_item(tid) {
+                    req.parent_remote_id = Some(t.remote_id);
+                }
+            }
+        }
+    }
+    let provider = todoist_provider_for_account(&state, &aid)?;
+    let created = provider.create_task(&req).await.map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.upsert_task_item(&aid, &created, None).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn quick_add_task(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+    text: String,
+    project_id: Option<String>,
+    section_id: Option<String>,
+    parent_task_id: Option<String>,
+) -> Result<TaskItem, String> {
+    let aid = default_task_account_id(&state, account_id.as_deref())?;
+    let provider = todoist_provider_for_account(&state, &aid)?;
+    let (project_rid, section_rid, parent_rid) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let pr = project_id
+            .as_deref()
+            .and_then(|id| db.get_task_project(id).ok())
+            .map(|p| p.remote_id);
+        let sr = section_id
+            .as_deref()
+            .and_then(|id| db.get_task_section(id).ok())
+            .map(|s| s.remote_id);
+        let par = parent_task_id
+            .as_deref()
+            .and_then(|id| db.get_task_item(id).ok())
+            .map(|t| t.remote_id);
+        (pr, sr, par)
+    };
+    let created = if section_rid.is_some() || parent_rid.is_some() {
+        provider
+            .create_task(&CreateTaskRequest {
+                title: text.trim().to_string(),
+                project_remote_id: project_rid,
+                section_remote_id: section_rid,
+                parent_remote_id: parent_rid,
+                ..Default::default()
+            })
+            .await
+            .map_err(err_str)?
+    } else {
+        let mut item = provider
+            .quick_add_task(text.trim())
+            .await
+            .map_err(err_str)?;
+        if let Some(target_proj) = project_rid {
+            if item.project_remote_id.as_deref() != Some(target_proj.as_str()) {
+                if let Ok(moved) = provider
+                    .update_task(
+                        &item.remote_id,
+                        &UpdateTaskRequest {
+                            project_remote_id: Some(target_proj),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                {
+                    item = moved;
+                }
+            }
+        }
+        item
+    };
+    let db = state.db.lock().map_err(err_str)?;
+    db.upsert_task_item(&aid, &created, None).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn update_task(
+    state: State<'_, AppState>,
+    task_id: String,
+    patch: UpdateTaskRequest,
+) -> Result<TaskItem, String> {
+    let task = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_task_item(&task_id).map_err(err_str)?
+    };
+    let provider = todoist_provider_for_account(&state, &task.account_id)?;
+    let updated = provider
+        .update_task(&task.remote_id, &patch)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.upsert_task_item(&task.account_id, &updated, task.linked_note_id.as_deref())
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn set_task_completed(
+    state: State<'_, AppState>,
+    task_id: String,
+    completed: bool,
+) -> Result<TaskItem, String> {
+    let task = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_task_item(&task_id).map_err(err_str)?
+    };
+    let provider = todoist_provider_for_account(&state, &task.account_id)?;
+    provider
+        .set_task_completed(&task.remote_id, completed)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    let updated = db
+        .set_task_item_completed(&task_id, completed)
+        .map_err(err_str)?;
+    if let Some(note_id) = updated.linked_note_id.as_deref() {
+        if let Ok(note) = db.get_note(note_id) {
+            let (new_md, changed) =
+                update_linked_todoist_checkbox(&note.content_md, &updated.remote_id, completed);
+            if changed {
+                let _ = db.update_note_content(&note.id, &note.title, &new_md);
+            }
+        }
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn delete_task(state: State<'_, AppState>, task_id: String) -> Result<(), String> {
+    let task = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_task_item(&task_id).map_err(err_str)?
+    };
+    let provider = todoist_provider_for_account(&state, &task.account_id)?;
+    provider
+        .delete_task(&task.remote_id)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.delete_task_item(&task_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn reschedule_overdue_to_today(
+    state: State<'_, AppState>,
+    account_id: Option<String>,
+) -> Result<usize, String> {
+    let aid = default_task_account_id(&state, account_id.as_deref())?;
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let overdue: Vec<TaskItem> = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_tasks_workspace_data(Some(&aid))
+            .map_err(err_str)?
+            .tasks
+            .into_iter()
+            .filter(|t| {
+                !t.completed
+                    && t.due_date
+                        .as_deref()
+                        .map(|d| d.len() >= 10 && &d[..10] < today.as_str())
+                        .unwrap_or(false)
+            })
+            .collect()
+    };
+    let provider = todoist_provider_for_account(&state, &aid)?;
+    let mut moved = 0;
+    for t in overdue {
+        if let Ok(updated) = provider
+            .update_task(
+                &t.remote_id,
+                &UpdateTaskRequest {
+                    due_string: Some("today".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            if let Ok(db) = state.db.lock() {
+                let _ = db.upsert_task_item(&aid, &updated, t.linked_note_id.as_deref());
+            }
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
+#[tauri::command]
+pub async fn list_task_comments(
+    state: State<'_, AppState>,
+    task_id: String,
+) -> Result<Vec<TaskComment>, String> {
+    let task = {
+        let db = state.db.lock().map_err(err_str)?;
+        db.get_task_item(&task_id).map_err(err_str)?
+    };
+    if let Ok(provider) = todoist_provider_for_account(&state, &task.account_id) {
+        if let Ok(remote_comments) = provider.list_comments(&task.remote_id).await {
+            let db = state.db.lock().map_err(err_str)?;
+            return db
+                .replace_task_comments(&task.account_id, &task_id, &remote_comments)
+                .map_err(err_str);
+        }
+    }
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_task_comments(&task_id).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn create_task_comment(
+    state: State<'_, AppState>,
+    task_id: String,
+    content: String,
+) -> Result<TaskComment, String> {
+    let (task, author_name) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let task = db.get_task_item(&task_id).map_err(err_str)?;
+        let acc = db.get_task_account(&task.account_id).map_err(err_str)?;
+        (task, acc.remote_user_name.unwrap_or_else(|| "Me".into()))
+    };
+    let provider = todoist_provider_for_account(&state, &task.account_id)?;
+    let comment = provider
+        .create_comment(&task.remote_id, &content)
+        .await
+        .map_err(err_str)?;
+    let db = state.db.lock().map_err(err_str)?;
+    db.add_task_comment(&task.account_id, &task_id, &comment, &author_name)
+        .map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn list_note_tasks(
+    state: State<'_, AppState>,
+) -> Result<Vec<outnote_core::NoteTaskItem>, String> {
+    let db = state.db.lock().map_err(err_str)?;
+    db.list_note_tasks().map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn toggle_note_task(
+    state: State<'_, AppState>,
+    note_id: String,
+    line_index: usize,
+    checked: bool,
+) -> Result<Note, String> {
+    let (updated, linked_remote_id) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        let linked = extract_note_tasks(&note.content_md)
+            .into_iter()
+            .find(|t| t.line_index == line_index)
+            .and_then(|t| t.linked_todoist_remote_id);
+        let new_md = toggle_markdown_task_at_line(&note.content_md, line_index, checked);
+        let updated = db
+            .update_note_content(&note_id, &note.title, &new_md)
+            .map_err(err_str)?;
+        (updated, linked)
+    };
+    if let Some(rid) = linked_remote_id {
+        let task_opt = {
+            let db = state.db.lock().map_err(err_str)?;
+            db.find_task_item_by_remote_id(&rid).ok().flatten()
+        };
+        if let Some(task) = task_opt {
+            if let Ok(provider) = todoist_provider_for_account(&state, &task.account_id) {
+                if provider.set_task_completed(&rid, checked).await.is_ok() {
+                    if let Ok(db) = state.db.lock() {
+                        let _ = db.set_task_item_completed(&task.id, checked);
+                    }
+                }
+            }
+        }
+    }
+    Ok(updated)
+}
+
+#[tauri::command]
+pub async fn promote_note_task_to_todoist(
+    state: State<'_, AppState>,
+    note_id: String,
+    line_index: usize,
+    project_id: Option<String>,
+) -> Result<(Note, TaskItem), String> {
+    let aid = default_task_account_id(&state, None)?;
+    let (note, parsed, project_remote_id, project_label) = {
+        let db = state.db.lock().map_err(err_str)?;
+        let note = db.get_note(&note_id).map_err(err_str)?;
+        let parsed = extract_note_tasks(&note.content_md)
+            .into_iter()
+            .find(|t| t.line_index == line_index)
+            .ok_or_else(|| "Task checkbox line not found in note.".to_string())?;
+        let proj = project_id
+            .as_deref()
+            .and_then(|pid| db.get_task_project(pid).ok());
+        (
+            note,
+            parsed,
+            proj.as_ref().map(|p| p.remote_id.clone()),
+            proj.map(|p| p.name).unwrap_or_else(|| "Todoist".into()),
+        )
+    };
+
+    if let Some(existing_rid) = parsed.linked_todoist_remote_id {
+        let db = state.db.lock().map_err(err_str)?;
+        if let Some(existing) = db
+            .find_task_item_by_remote_id(&existing_rid)
+            .map_err(err_str)?
+        {
+            return Ok((note, existing));
+        }
+    }
+
+    let provider = todoist_provider_for_account(&state, &aid)?;
+    let created = provider
+        .create_task(&CreateTaskRequest {
+            title: parsed.text.clone(),
+            description_md: Some(format!("From OutNote: {}", note.title)),
+            project_remote_id,
+            ..Default::default()
+        })
+        .await
+        .map_err(err_str)?;
+
+    let db = state.db.lock().map_err(err_str)?;
+    let task = db
+        .upsert_task_item(&aid, &created, Some(&note.id))
+        .map_err(err_str)?;
+    let badge = format!("✓ {project_label}");
+    let new_md =
+        attach_todoist_link_to_line(&note.content_md, line_index, &badge, &created.remote_id);
+    let updated_note = db
+        .update_note_content(&note.id, &note.title, &new_md)
+        .map_err(err_str)?;
+    Ok((updated_note, task))
 }

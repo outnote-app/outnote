@@ -60,6 +60,7 @@ import {
 import { OutNoteCodeBlock } from "../lib/mermaidCodeBlock";
 import { InNoteSearch, inNoteSearchKey } from "../lib/searchHighlight";
 import { InlineTagHighlight } from "../lib/tagDecoration";
+import { TodoistTaskLink } from "../lib/todoistLinkExtension";
 import type {
   AppSettings,
   Collection,
@@ -94,6 +95,10 @@ interface EditorPaneProps {
   workspaceCollections: Collection[];
   backlinks: NoteSummary[];
   onNotify?: (msg: string) => void;
+  hasTaskAccount?: boolean;
+  onOpenTodoistTask?: (remoteId: string) => void;
+  onPromoteTaskLine?: (noteId: string, lineIndex: number) => void;
+  promoteTaskTriggerVersion?: number;
 }
 
 interface CalcRow {
@@ -295,6 +300,10 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   workspaceCollections,
   backlinks,
   onNotify,
+  hasTaskAccount = false,
+  onOpenTodoistTask,
+  onPromoteTaskLine,
+  promoteTaskTriggerVersion = 0,
 }) => {
   const [title, setTitle] = useState(note?.title ?? "");
   const [wordCount, setWordCount] = useState(0);
@@ -391,6 +400,7 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       Markdown,
       Callout,
       OutlineMention,
+      TodoistTaskLink,
       OutNoteMathInline,
       OutNoteMathBlock,
       OutNoteHighlight,
@@ -426,6 +436,15 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       },
       handleClick(_view, _pos, event) {
         const target = event.target as HTMLElement | null;
+        const tdEl = target?.closest(".outnote-todoist-pill[data-todoist-task-id]") as HTMLElement | null;
+        if (tdEl) {
+          const remoteId = tdEl.getAttribute("data-todoist-task-id") || "";
+          if (remoteId && onOpenTodoistTask) {
+            event.preventDefault();
+            onOpenTodoistTask(remoteId);
+            return true;
+          }
+        }
         const mentionEl = target?.closest(".outnote-mention[data-mention-type]") as HTMLElement | null;
         if (mentionEl) {
           const mType = mentionEl.getAttribute("data-mention-type");
@@ -805,6 +824,41 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     editor.chain().focus().extendMarkRange("link").setLink({ href: url.trim() }).run();
   };
   handleSetLinkRef.current = handleSetLink;
+
+  const findActiveTaskLineIndex = (): number | null => {
+    const ed = editorRef.current;
+    const currNote = noteRef.current;
+    if (!ed || !currNote || !ed.isActive("taskItem")) return null;
+    const { $from } = ed.state.selection;
+    let taskText = "";
+    for (let d = $from.depth; d > 0; d--) {
+      const node = $from.node(d);
+      if (node.type.name === "taskItem") {
+        taskText = node.textContent.trim();
+        break;
+      }
+    }
+    if (!taskText) return null;
+    const mdLines = ed.getMarkdown().split(/\r?\n/);
+    const idx = mdLines.findIndex(
+      (l) =>
+        /^[ \t]*[-*+]\s+\[[ xX]\]/.test(l) &&
+        !l.includes("](todoist://task/") &&
+        l.toLowerCase().includes(taskText.toLowerCase()),
+    );
+    return idx >= 0 ? idx : null;
+  };
+
+  useEffect(() => {
+    if (!promoteTaskTriggerVersion || !hasTaskAccount || !note || !onPromoteTaskLine) return;
+    const idx = findActiveTaskLineIndex();
+    if (idx !== null) {
+      onPromoteTaskLine(note.id, idx);
+    } else {
+      onNotify?.("Put your cursor inside an unlinked checklist line first");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promoteTaskTriggerVersion]);
 
   const handleTitleChange = (nextTitle: string) => {
     setTitle(nextTitle);
@@ -1305,6 +1359,25 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
                       {btn.icon}
                     </button>
                   ))}
+                  {hasTaskAccount &&
+                    note &&
+                    onPromoteTaskLine &&
+                    editor.isActive("taskItem") &&
+                    findActiveTaskLineIndex() !== null && (
+                      <button
+                        type="button"
+                        title="Send task line to Todoist (Ctrl+Shift+L)"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          const idx = findActiveTaskLineIndex();
+                          if (idx !== null) onPromoteTaskLine(note.id, idx);
+                        }}
+                        className="ml-0.5 rounded-lg px-2 py-1 text-[11px] font-semibold transition-colors hover:bg-[var(--bg-active)]"
+                        style={{ color: "var(--calc-result)" }}
+                      >
+                        → Todoist
+                      </button>
+                    )}
                 </BubbleMenu>
               )}
 

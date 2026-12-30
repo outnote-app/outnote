@@ -415,6 +415,186 @@ pub struct AppSettings {
     pub last_scope: Option<ActiveScope>,
     #[serde(default = "default_sort_by")]
     pub sort_by: String,
+    #[serde(default)]
+    pub last_app_mode: Option<String>,
+    #[serde(default)]
+    pub last_task_scope: Option<TaskScope>,
+    #[serde(default)]
+    pub show_today_drawer: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TaskScope {
+    Today,
+    Upcoming,
+    Inbox,
+    Assigned,
+    FromNotes,
+    Project {
+        #[serde(rename = "projectId")]
+        project_id: String,
+    },
+    Filter {
+        #[serde(rename = "filterId")]
+        filter_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskAccount {
+    pub id: String,
+    pub provider: String,
+    pub name: String,
+    pub remote_user_id: Option<String>,
+    pub remote_user_name: Option<String>,
+    pub remote_user_email: Option<String>,
+    pub last_synced_at: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskFolder {
+    pub id: String,
+    pub account_id: String,
+    pub remote_id: String,
+    pub workspace_id: Option<String>,
+    pub workspace_name: Option<String>,
+    pub name: String,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskProject {
+    pub id: String,
+    pub account_id: String,
+    pub remote_id: String,
+    pub folder_id: Option<String>,
+    pub workspace_id: Option<String>,
+    pub workspace_name: Option<String>,
+    pub name: String,
+    pub color: Option<String>,
+    pub is_inbox: bool,
+    pub is_favorite: bool,
+    pub is_shared: bool,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSection {
+    pub id: String,
+    pub account_id: String,
+    pub remote_id: String,
+    pub project_id: String,
+    pub name: String,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskCollaborator {
+    pub id: String,
+    pub account_id: String,
+    pub remote_id: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub avatar_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskFilter {
+    pub id: String,
+    pub account_id: String,
+    pub remote_id: String,
+    pub name: String,
+    pub query: String,
+    pub color: Option<String>,
+    pub is_favorite: bool,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskItem {
+    pub id: String,
+    pub account_id: String,
+    pub remote_id: String,
+    pub project_id: Option<String>,
+    pub section_id: Option<String>,
+    pub parent_task_id: Option<String>,
+    pub title: String,
+    pub description_md: String,
+    pub due_date: Option<String>,
+    pub due_string: Option<String>,
+    pub is_recurring: bool,
+    pub deadline: Option<String>,
+    pub priority: u8,
+    pub assignee_id: Option<String>,
+    pub labels: Vec<String>,
+    pub comment_count: i64,
+    pub completed: bool,
+    pub remote_url: Option<String>,
+    pub linked_note_id: Option<String>,
+    pub sort_order: i64,
+    pub created_at: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskComment {
+    pub id: String,
+    pub account_id: String,
+    pub remote_id: String,
+    pub task_id: String,
+    pub author_remote_id: Option<String>,
+    pub author_name: String,
+    pub content_md: String,
+    pub posted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteTaskItem {
+    pub note_id: String,
+    pub note_title: String,
+    pub workspace_id: String,
+    pub line_index: usize,
+    pub text: String,
+    pub checked: bool,
+    pub mentioned_user_ids: Vec<String>,
+    pub mentioned_names: Vec<String>,
+    pub linked_todoist_remote_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskWorkspaceData {
+    pub accounts: Vec<TaskAccount>,
+    pub folders: Vec<TaskFolder>,
+    pub projects: Vec<TaskProject>,
+    pub sections: Vec<TaskSection>,
+    pub collaborators: Vec<TaskCollaborator>,
+    pub filters: Vec<TaskFilter>,
+    pub tasks: Vec<TaskItem>,
+    pub note_tasks: Vec<NoteTaskItem>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSyncResult {
+    pub account_id: String,
+    pub projects_synced: usize,
+    pub tasks_synced: usize,
+    pub notes_updated: usize,
+    pub auth_expired: bool,
+    pub message: Option<String>,
+    pub synced_at: String,
 }
 
 fn default_sort_by() -> String {
@@ -470,6 +650,9 @@ impl Default for AppSettings {
             last_note_id: None,
             last_scope: None,
             sort_by: default_sort_by(),
+            last_app_mode: None,
+            last_task_scope: None,
+            show_today_drawer: false,
         }
     }
 }

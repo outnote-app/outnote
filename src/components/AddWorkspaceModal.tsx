@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
+  CheckSquare,
   Folder,
   FolderOpen,
   Globe,
@@ -10,34 +11,43 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { api, isTauri, listenSsoReady, pickLocalFolder } from "../lib/api";
-import type { Workspace } from "../lib/types";
+import { api, isTauri, listenSsoReady, openExternalUrl, pickLocalFolder } from "../lib/api";
+import type { TaskAccount, Workspace } from "../lib/types";
 
 interface AddWorkspaceModalProps {
   open: boolean;
   onClose: () => void;
   workspaces: Workspace[];
+  taskAccounts: TaskAccount[];
   onWorkspaceAdded: (ws: Workspace) => void;
   onDeleteWorkspace: (wsId: string) => void;
   onSyncWorkspace: (wsId: string) => void;
   onReauthWorkspace: (ws: Workspace) => void;
+  onTodoistConnected: (account: TaskAccount) => void;
+  onDeleteTaskAccount: (accountId: string) => void;
+  onSyncTaskAccount: (accountId: string) => void;
 }
 
-type Mode = "outline-sso" | "outline-token" | "local";
+type Mode = "outline-sso" | "outline-token" | "local" | "todoist";
 
 export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
   open,
   onClose,
   workspaces,
+  taskAccounts,
   onWorkspaceAdded,
   onDeleteWorkspace,
   onSyncWorkspace,
   onReauthWorkspace,
+  onTodoistConnected,
+  onDeleteTaskAccount,
+  onSyncTaskAccount,
 }) => {
   const [mode, setMode] = useState<Mode>("outline-sso");
   const [name, setName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
   const [apiToken, setApiToken] = useState("");
+  const [todoistToken, setTodoistToken] = useState("");
   const [localPath, setLocalPath] = useState("");
   const [ssoWaiting, setSsoWaiting] = useState(false);
   const [ssoReady, setSsoReady] = useState<{ teamName: string; userName: string } | null>(
@@ -122,6 +132,17 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
     setError(null);
     setBusy(true);
     try {
+      if (mode === "todoist") {
+        if (!todoistToken.trim()) {
+          throw new Error("Enter your Todoist API token.");
+        }
+        const acc = await api.connectTodoistAccount(todoistToken.trim(), name.trim() || "Todoist");
+        onTodoistConnected(acc);
+        setTodoistToken("");
+        setName("");
+        onClose();
+        return;
+      }
       let ws: Workspace;
       if (mode === "local") {
         if (!localPath.trim()) throw new Error("Choose a local folder for your Markdown notes.");
@@ -174,7 +195,7 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
       >
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-[16px] font-semibold tracking-tight" style={{ color: "var(--text-primary)" }}>
-            Workspaces
+            Workspaces &amp; Integrations
           </h2>
           <button type="button" onClick={onClose} className="icon-btn" aria-label="Close">
             <X size={16} />
@@ -238,45 +259,98 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
           </div>
         )}
 
+        {/* Connected Task Integrations */}
+        {taskAccounts.length > 0 && (
+          <div className="mb-4 space-y-1.5">
+            {taskAccounts.map((acc) => (
+              <div
+                key={acc.id}
+                className="flex items-center gap-2.5 rounded-xl px-3 py-2"
+                style={{
+                  background: "var(--bg-sidebar)",
+                  border: "1px solid var(--border-subtle)",
+                }}
+              >
+                <span style={{ color: "var(--accent)" }}>
+                  <CheckSquare size={14} />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] font-medium" style={{ color: "var(--text-primary)" }}>
+                    {acc.name}
+                  </div>
+                  <div className="truncate text-[11px]" style={{ color: "var(--text-muted)" }}>
+                    Todoist{acc.remoteUserName ? ` · ${acc.remoteUserName}` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSyncTaskAccount(acc.id)}
+                  className="icon-btn"
+                  title="Sync Todoist"
+                >
+                  <RefreshCw size={13} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onDeleteTaskAccount(acc.id)}
+                  className="icon-btn"
+                  title="Disconnect Todoist"
+                  style={{ color: "var(--danger-text)" }}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Connect a new workspace */}
         <form onSubmit={handleSubmit}>
           <div
             className="mb-3 pt-4 text-[10.5px] font-semibold uppercase tracking-wider"
             style={{
               color: "var(--text-muted)",
-              borderTop: workspaces.length > 0 ? "1px solid var(--border-subtle)" : "none",
+              borderTop: workspaces.length > 0 || taskAccounts.length > 0 ? "1px solid var(--border-subtle)" : "none",
             }}
           >
-            Connect another workspace
+            Connect workspace or tasks
           </div>
 
           <div
-            className="grid grid-cols-3 gap-1 rounded-xl p-1 mb-4 text-[12px] font-medium"
+            className="grid grid-cols-4 gap-1 rounded-xl p-1 mb-4 text-[11.5px] font-medium"
             style={{ background: "var(--bg-sidebar)" }}
           >
             <button
               type="button"
               onClick={() => setMode("outline-sso")}
-              className="flex items-center justify-center gap-1.5 rounded-lg py-1.5 transition-all"
+              className="flex items-center justify-center gap-1 rounded-lg py-1.5 transition-all"
               style={tabStyle(mode === "outline-sso")}
             >
-              <ShieldCheck size={13} /> Outline SSO
+              <ShieldCheck size={12.5} /> SSO
             </button>
             <button
               type="button"
               onClick={() => setMode("outline-token")}
-              className="flex items-center justify-center gap-1.5 rounded-lg py-1.5 transition-all"
+              className="flex items-center justify-center gap-1 rounded-lg py-1.5 transition-all"
               style={tabStyle(mode === "outline-token")}
             >
-              <KeyRound size={13} /> API Token
+              <KeyRound size={12.5} /> Token
             </button>
             <button
               type="button"
               onClick={() => setMode("local")}
-              className="flex items-center justify-center gap-1.5 rounded-lg py-1.5 transition-all"
+              className="flex items-center justify-center gap-1 rounded-lg py-1.5 transition-all"
               style={tabStyle(mode === "local")}
             >
-              <FolderOpen size={13} /> Local Folder
+              <FolderOpen size={12.5} /> Folder
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode("todoist")}
+              className="flex items-center justify-center gap-1 rounded-lg py-1.5 transition-all"
+              style={tabStyle(mode === "todoist")}
+            >
+              <CheckSquare size={12.5} /> Todoist
             </button>
           </div>
 
@@ -284,7 +358,13 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={mode === "local" ? "Workspace name (e.g. Personal)" : "Workspace name (optional)"}
+              placeholder={
+                mode === "local"
+                  ? "Workspace name (e.g. Personal)"
+                  : mode === "todoist"
+                    ? "Display name (optional, e.g. Todoist)"
+                    : "Workspace name (optional)"
+              }
               className="w-full rounded-lg px-3 py-2 text-[13px] outline-none"
               style={{
                 background: "var(--bg-sidebar)",
@@ -293,7 +373,7 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
               }}
             />
 
-            {mode !== "local" && (
+            {mode !== "local" && mode !== "todoist" && (
               <input
                 value={baseUrl}
                 onChange={(e) => {
@@ -371,6 +451,35 @@ export const AddWorkspaceModal: React.FC<AddWorkspaceModalProps> = ({
                 />
                 <p className="mt-1 text-[11px]" style={{ color: "var(--text-muted)" }}>
                   Stored in Windows Credential Manager / macOS Keychain.
+                </p>
+              </div>
+            )}
+
+            {mode === "todoist" && (
+              <div className="space-y-2">
+                <input
+                  type="password"
+                  value={todoistToken}
+                  onChange={(e) => setTodoistToken(e.target.value)}
+                  placeholder="Todoist API token"
+                  className="w-full rounded-lg px-3 py-2 text-[13px] font-mono outline-none"
+                  style={{
+                    background: "var(--bg-sidebar)",
+                    border: "1px solid var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <p className="text-[11px] leading-relaxed" style={{ color: "var(--text-muted)" }}>
+                  Find your token in{" "}
+                  <button
+                    type="button"
+                    onClick={() => void openExternalUrl("https://app.todoist.com/app/settings/integrations/developer")}
+                    className="underline hover:opacity-80"
+                    style={{ color: "var(--accent)" }}
+                  >
+                    Todoist Settings → Integrations → Developer
+                  </button>
+                  . Stored safely in your OS keyring.
                 </p>
               </div>
             )}

@@ -26,7 +26,8 @@ Community feedback and ideas are welcome anytime in [GitHub Discussions](https:/
 Focus: complete Outline parity quietly without adding clutter, and make OutNote effortless to install on Windows, macOS, and Linux.
 
 - [x] **Outline Native Wave 2 (v1.2.0):** On-demand Comments drawer (threaded replies, `@mentions`, reactions, resolve), Notifications inbox bell, Templates (*New from Template* / *Save as Template*), Revision History viewer & restore, Public Share links & Collaborators, and Archive/Trash restore
-- [ ] **Outline Wave 3 (v1.3.0):** Cross-note **Tasks** smart view (filterable by *Assigned to me* / *All* / *Others* with 1-click check-off), Archive & Trash browser, document emoji icons, and PDF/file attachment cards
+- [x] **Todoist Tasks & Cross-note Tasks (v1.3.0):** 3rd top-left `[☑ Tasks]` icon (`Ctrl+3`), Bear × Things 3 Living Task Sheets (`Today`, `Upcoming`, `Inbox`, `Assigned to me`, `From Notes`, Favorites, collapsible Team folders), two-way Note ↔ Todoist completion sync, Today Peek Drawer (`Ctrl+Shift+J`), and natural-language Quick Add (`Ctrl+Shift+A`)
+- [ ] **Outline Wave 3 (next):** Document emoji icons, PDF/file attachment cards, and cross-workspace tag unification
 - [ ] Drag-and-drop note moving across collections and sub-note reparenting
 - [ ] Image drag-and-drop, paste preview polish, and inline image width controls
 - [ ] Global quick-capture hotkey (`Ctrl+Alt+N`) and optional system tray
@@ -53,5 +54,5 @@ Focus: evolve `crates/outnote-core`'s `WorkspaceProvider` trait so OutNote becom
 
 Focus: selective, zero-clutter power features and taking the same Rust core to phones and tablets.
 
-- [ ] **Opt-in Task Sync Bridge (Todoist first, then Linear / GitHub Issues):** two-way checkbox completion sync without turning OutNote into a noisy project manager
+- [x] **Opt-in Task Sync Bridge (Todoist shipped in v1.3.0):** two-way checkbox completion sync without turning OutNote into a noisy project manager (Linear / GitHub Issues next via `TaskProvider` trait)
 - [ ] **Android & iOS mobile apps** via **Tauri v2 Mobile**, reusing `crates/outnote-core` (SQLite + FTS5 + providers + sync) with a touch-friendly responsive UI
