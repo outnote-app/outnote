@@ -1,5 +1,12 @@
 import { isTauri } from "./api";
 
+export const UPDATE_LAUNCH_DELAY_MS = 4_000;
+export const UPDATE_POLL_INTERVAL_MS = 60 * 60 * 1000;
+export const UPDATE_FOCUS_COOLDOWN_MS = 30 * 60 * 1000;
+export const UPDATE_TICK_MS = 10 * 60 * 1000;
+
+export type UpdateCheckTrigger = "launch" | "focus" | "online" | "poll";
+
 export type UpdateState =
   | { status: "idle" }
   | { status: "checking" }
@@ -8,6 +15,44 @@ export type UpdateState =
   | { status: "downloading"; version: string; progress: number | null }
   | { status: "installing"; version: string }
   | { status: "error"; message: string };
+
+export interface UpdateEligibilityOptions {
+  status: UpdateState["status"];
+  isHidden: boolean;
+  isOffline: boolean;
+  pollIntervalMs?: number;
+  focusCooldownMs?: number;
+}
+
+export function shouldCheckForUpdates(
+  trigger: UpdateCheckTrigger,
+  now: number,
+  lastCheckAt: number,
+  opts: UpdateEligibilityOptions,
+): boolean {
+  if (
+    opts.isHidden ||
+    opts.isOffline ||
+    opts.status === "checking" ||
+    opts.status === "available" ||
+    opts.status === "downloading" ||
+    opts.status === "installing"
+  ) {
+    return false;
+  }
+
+  if (trigger === "launch") {
+    return lastCheckAt === 0;
+  }
+
+  if (trigger === "focus" || trigger === "online") {
+    const cooldown = opts.focusCooldownMs ?? UPDATE_FOCUS_COOLDOWN_MS;
+    return lastCheckAt === 0 || now - lastCheckAt >= cooldown;
+  }
+
+  const pollInterval = opts.pollIntervalMs ?? UPDATE_POLL_INTERVAL_MS;
+  return lastCheckAt === 0 || now - lastCheckAt >= pollInterval;
+}
 
 export interface AppUpdateHandle {
   version: string;

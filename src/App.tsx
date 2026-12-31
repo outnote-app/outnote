@@ -62,8 +62,12 @@ import {
 } from "./lib/autoSync";
 import { isPersonalScheduleTask } from "./lib/taskFilters";
 import {
+  UPDATE_LAUNCH_DELAY_MS,
+  UPDATE_TICK_MS,
   checkForAppUpdate,
+  shouldCheckForUpdates,
   type AppUpdateHandle,
+  type UpdateCheckTrigger,
   type UpdateState,
 } from "./lib/updater";
 import type {
@@ -248,6 +252,7 @@ export default function App() {
   const bgSyncTimerRef = useRef<number | null>(null);
   const pendingSaveRef = useRef<{ noteId: string; title: string; contentMd: string } | null>(null);
   const pendingUpdateRef = useRef<AppUpdateHandle | null>(null);
+  const lastUpdateCheckAtRef = useRef(0);
   const updateStateRef = useRef<UpdateState>(updateState);
   updateStateRef.current = updateState;
   const settingsRef = useRef(settings);
@@ -756,7 +761,8 @@ export default function App() {
       if (
         currentStatus === "checking" ||
         currentStatus === "downloading" ||
-        currentStatus === "installing"
+        currentStatus === "installing" ||
+        (silent && currentStatus === "available")
       ) {
         return;
       }
@@ -764,6 +770,7 @@ export default function App() {
         if (!silent) showToast("Auto-updates are available in the desktop app");
         return;
       }
+      lastUpdateCheckAtRef.current = Date.now();
       setUpdateState({ status: "checking" });
       try {
         const handle = await checkForAppUpdate();
@@ -816,18 +823,39 @@ export default function App() {
     }
   }, [flushPendingSave, showToast]);
 
-  // Silent background update check on desktop launch (4s delay) and every 6 hours
+  // Silent background update checks: launch (4s), focus/wake/online (30m cooldown), hourly poll
   useEffect(() => {
     if (!isTauri) return;
+    const maybeCheck = (trigger: UpdateCheckTrigger) => {
+      const ok = shouldCheckForUpdates(trigger, Date.now(), lastUpdateCheckAtRef.current, {
+        status: updateStateRef.current.status,
+        isHidden: document.hidden,
+        isOffline: typeof navigator !== "undefined" && navigator.onLine === false,
+      });
+      if (ok) void handleCheckForUpdates(true);
+    };
+
     const startupTimer = window.setTimeout(() => {
-      void handleCheckForUpdates(true);
-    }, 4000);
+      maybeCheck("launch");
+    }, UPDATE_LAUNCH_DELAY_MS);
     const interval = window.setInterval(() => {
-      void handleCheckForUpdates(true);
-    }, 6 * 60 * 60 * 1000);
+      maybeCheck("poll");
+    }, UPDATE_TICK_MS);
+    const onFocus = () => maybeCheck("focus");
+    const onVisibility = () => {
+      if (!document.hidden) maybeCheck("focus");
+    };
+    const onOnline = () => maybeCheck("online");
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onOnline);
     return () => {
       window.clearTimeout(startupTimer);
       window.clearInterval(interval);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onOnline);
       void pendingUpdateRef.current?.close().catch(() => {});
     };
   }, [handleCheckForUpdates]);

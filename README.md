@@ -2,7 +2,7 @@
 
 A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **local Markdown** folders — built with **Rust**, **Tauri v2**, and **TipTap v3**.
 
-> **OutNote v1.7.7** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — adding **smart background auto-sync** for both **Outline** and **Todoist** (silent launch sync, focus-return refresh with cooldown, gentle foreground polling, offline/error backoff, and zero editor cursor jump) plus **viewport-clamped popovers** (fixing clipped left-edge `Tag options` and floating menus across the sidebar, note list, header, editor, and Connections modal), building on v1.7.6's **window geometry persistence**, clean tag extraction, collapsible sidebar sections, quiet `Tag options` popover, and tag right-click Pin / Rename / Hide, and v1.7.5's Bear-upgraded note right-click menu (**Archive Note** right above **Delete Note**, `Move to…` submenu, grouped `...` menu, popover right-click fix)!
+> **OutNote v1.7.8** is live on [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest) with native installers for Windows (`.msi` & NSIS `.exe`), macOS, and Linux — upgrading automatic update checks to **hourly + focus/wake/online** (30m cooldown), building on v1.7.7's **smart background auto-sync** for Outline & Todoist and **viewport-clamped popovers**, v1.7.6's **window geometry persistence**, clean tag extraction, collapsible sidebar sections, quiet `Tag options` popover, and tag right-click Pin / Rename / Hide!
 
 <p align="center">
   <picture>
@@ -46,7 +46,7 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 
 ## Quick Start (Windows)
 
-1. Download the latest `OutNote` installer (`OutNote_1.7.7_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
+1. Download the latest `OutNote` installer (`OutNote_1.7.8_x64-setup.exe` recommended for seamless UAC-free auto-updates, or `.msi`) from [GitHub Releases](https://github.com/outnote-app/outnote/releases/latest).
 2. Launch **OutNote**. *(Community builds are currently unsigned by Authenticode, so Windows SmartScreen may show "More info → Run anyway". Open-source code signing is planned. OutNote's in-app updater independently verifies every update with an embedded Ed25519 signing key.)*
 3. Click the **Connections** icon in the top-right header (or follow the first-run prompt) to choose **Outline**, **Local Folder**, or **Todoist**:
    - **Outline — Browser SSO (recommended for SSO/IAP-protected instances):** Enter your Outline URL (e.g. `https://wiki.example.com`), click **Sign in to Outline**, and complete your normal sign-in/MFA flow. Session cookies are stored securely in Windows Credential Manager.

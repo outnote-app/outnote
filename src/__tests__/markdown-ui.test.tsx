@@ -14,6 +14,11 @@ import {
   extractTagsClient,
   resetDemoStateForTests,
 } from "../lib/api";
+import {
+  UPDATE_FOCUS_COOLDOWN_MS,
+  UPDATE_POLL_INTERVAL_MS,
+  shouldCheckForUpdates,
+} from "../lib/updater";
 import { Callout } from "../lib/calloutExtension";
 import {
   looksLikeMarkdown,
@@ -229,7 +234,7 @@ describe("OutNote v1.5.0 frontend helpers, updater & advanced Markdown", () => {
     });
 
     fireEvent.click(getByLabelText("Appearance"));
-    expect(getByText("OutNote v1.7.7")).toBeTruthy();
+    expect(getByText("OutNote v1.7.8")).toBeTruthy();
     expect(getByText("Check for updates")).toBeTruthy();
     expect(getByText("15px")).toBeTruthy();
     expect(getByText("100%")).toBeTruthy();
@@ -283,5 +288,28 @@ describe("OutNote v1.5.0 frontend helpers, updater & advanced Markdown", () => {
       expect(app.getByRole("heading", { name: "All Notes" })).toBeTruthy();
       expect(app.getByDisplayValue("Welcome to OutNote")).toBeTruthy();
     });
+  });
+
+  it("checks for updates on launch, hourly poll, and focus/online with 30m cooldown while skipping busy/hidden/offline states", () => {
+    const base = { status: "idle" as const, isHidden: false, isOffline: false };
+    expect(shouldCheckForUpdates("launch", 10_000, 0, base)).toBe(true);
+    expect(shouldCheckForUpdates("launch", 20_000, 10_000, base)).toBe(false);
+
+    const last = 100_000;
+    expect(shouldCheckForUpdates("focus", last + UPDATE_FOCUS_COOLDOWN_MS - 1, last, base)).toBe(false);
+    expect(shouldCheckForUpdates("focus", last + UPDATE_FOCUS_COOLDOWN_MS, last, base)).toBe(true);
+    expect(shouldCheckForUpdates("online", last + UPDATE_FOCUS_COOLDOWN_MS - 1, last, base)).toBe(false);
+    expect(shouldCheckForUpdates("online", last + UPDATE_FOCUS_COOLDOWN_MS, last, base)).toBe(true);
+
+    expect(shouldCheckForUpdates("poll", last + UPDATE_POLL_INTERVAL_MS - 1, last, base)).toBe(false);
+    expect(shouldCheckForUpdates("poll", last + UPDATE_POLL_INTERVAL_MS, last, base)).toBe(true);
+
+    expect(shouldCheckForUpdates("focus", last + UPDATE_POLL_INTERVAL_MS, last, { ...base, isHidden: true })).toBe(false);
+    expect(shouldCheckForUpdates("poll", last + UPDATE_POLL_INTERVAL_MS, last, { ...base, isOffline: true })).toBe(false);
+    expect(shouldCheckForUpdates("poll", last + UPDATE_POLL_INTERVAL_MS, last, { ...base, status: "checking" })).toBe(false);
+    expect(shouldCheckForUpdates("poll", last + UPDATE_POLL_INTERVAL_MS, last, { ...base, status: "available" })).toBe(false);
+    expect(shouldCheckForUpdates("focus", last + UPDATE_POLL_INTERVAL_MS, last, { ...base, status: "downloading" })).toBe(false);
+    expect(shouldCheckForUpdates("focus", last + UPDATE_POLL_INTERVAL_MS, last, { ...base, status: "installing" })).toBe(false);
+    expect(shouldCheckForUpdates("poll", last + UPDATE_POLL_INTERVAL_MS, last, { ...base, status: "up-to-date" })).toBe(true);
   });
 });
