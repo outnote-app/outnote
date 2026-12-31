@@ -1227,6 +1227,61 @@ impl Database {
         Ok(matched)
     }
 
+    fn list_descendant_note_ids_with(
+        conn: &rusqlite::Connection,
+        workspace_id: &str,
+        root_id: &str,
+    ) -> Result<Vec<String>> {
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(root_id.to_string());
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(root_id.to_string());
+        let mut descendants = Vec::new();
+        let mut stmt =
+            conn.prepare("SELECT id FROM notes WHERE workspace_id = ?1 AND parent_note_id = ?2")?;
+        while let Some(curr) = queue.pop_front() {
+            let child_ids: Vec<String> = stmt
+                .query_map(params![workspace_id, curr], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for cid in child_ids {
+                if visited.insert(cid.clone()) {
+                    descendants.push(cid.clone());
+                    queue.push_back(cid);
+                }
+            }
+        }
+        Ok(descendants)
+    }
+
+    pub fn list_descendant_notes(&self, note_id: &str) -> Result<Vec<Note>> {
+        let note = self.get_note(note_id)?;
+        let ids = {
+            let conn = self.conn()?;
+            Self::list_descendant_note_ids_with(&conn, &note.workspace_id, note_id)?
+        };
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            out.push(self.get_note(&id)?);
+        }
+        Ok(out)
+    }
+
+    pub fn set_note_parent_local(&self, note_id: &str, parent_note_id: Option<&str>) -> Result<()> {
+        self.conn()?.execute(
+            "UPDATE notes SET parent_note_id = ?1 WHERE id = ?2",
+            params![parent_note_id, note_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn update_note_remote_id(&self, note_id: &str, new_remote_id: &str) -> Result<()> {
+        self.conn()?.execute(
+            "UPDATE notes SET remote_id = ?1 WHERE id = ?2",
+            params![new_remote_id, note_id],
+        )?;
+        Ok(())
+    }
+
     pub fn move_note_local(
         &self,
         note_id: &str,
@@ -1234,14 +1289,104 @@ impl Database {
         parent_note_id: Option<&str>,
         new_remote_id: Option<&str>,
     ) -> Result<Note> {
-        self.conn()?.execute(
-            "UPDATE notes SET
-                collection_id = ?1,
-                parent_note_id = ?2,
-                remote_id = COALESCE(?3, remote_id)
-             WHERE id = ?4",
-            params![collection_id, parent_note_id, new_remote_id, note_id],
-        )?;
+        let note = self.get_note(note_id)?;
+
+        // Validate target collection belongs to the same workspace.
+        if let Some(cid) = collection_id {
+            let col_ws: Option<String> = self
+                .conn()?
+                .query_row(
+                    "SELECT workspace_id FROM collections WHERE id = ?1",
+                    params![cid],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match col_ws {
+                None => {
+                    return Err(OutNoteError::NotFound(format!(
+                        "Target collection not found: {cid}"
+                    )));
+                }
+                Some(ws_id) if ws_id != note.workspace_id => {
+                    return Err(OutNoteError::InvalidConfig(
+                        "Notes can only be moved between collections in the same workspace".into(),
+                    ));
+                }
+                _ => {}
+            }
+        }
+
+        // Validate parent note (same workspace, matching collection, and no self/cycle reparenting).
+        let effective_collection_id: Option<String> = if let Some(pid) = parent_note_id {
+            if pid == note_id {
+                return Err(OutNoteError::InvalidConfig(
+                    "A note cannot be nested under itself".into(),
+                ));
+            }
+            let parent = self.get_note(pid)?;
+            if parent.workspace_id != note.workspace_id {
+                return Err(OutNoteError::InvalidConfig(
+                    "Parent note must belong to the same workspace".into(),
+                ));
+            }
+            if let Some(cid) = collection_id {
+                if parent.collection_id.as_deref() != Some(cid) {
+                    return Err(OutNoteError::InvalidConfig(
+                        "Parent note must belong to the target collection".into(),
+                    ));
+                }
+            }
+            // Walk up parent's ancestor chain to ensure moving `note_id` under `pid` creates no cycle.
+            let mut visited = std::collections::HashSet::new();
+            visited.insert(parent.id.clone());
+            let mut cursor = parent.parent_note_id.clone();
+            while let Some(anc_id) = cursor {
+                if anc_id == note_id {
+                    return Err(OutNoteError::InvalidConfig(
+                        "Cannot move a note under one of its own sub-notes".into(),
+                    ));
+                }
+                if !visited.insert(anc_id.clone()) {
+                    break;
+                }
+                cursor = self.get_note(&anc_id).ok().and_then(|n| n.parent_note_id);
+            }
+            collection_id
+                .map(|c| c.to_string())
+                .or(parent.collection_id)
+        } else {
+            collection_id.map(|c| c.to_string())
+        };
+
+        {
+            let conn = self.conn()?;
+            let descendants =
+                Self::list_descendant_note_ids_with(&conn, &note.workspace_id, note_id)?;
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE notes SET
+                    collection_id = ?1,
+                    parent_note_id = ?2,
+                    remote_id = COALESCE(?3, remote_id)
+                 WHERE id = ?4",
+                params![
+                    effective_collection_id.as_deref(),
+                    parent_note_id,
+                    new_remote_id,
+                    note_id
+                ],
+            )?;
+            if effective_collection_id != note.collection_id {
+                for desc_id in descendants {
+                    tx.execute(
+                        "UPDATE notes SET collection_id = ?1 WHERE id = ?2",
+                        params![effective_collection_id.as_deref(), desc_id],
+                    )?;
+                }
+            }
+            tx.commit()?;
+        }
+
         self.get_note(note_id)
     }
 
@@ -3666,5 +3811,123 @@ mod tests {
             loaded.collapsed_task_sections,
             vec!["favorites", "personal"]
         );
+    }
+
+    #[test]
+    fn move_note_local_moves_subtrees_reparents_and_blocks_cycles_or_cross_workspace() {
+        let db = Database::open_in_memory().unwrap();
+        let ws1 = db
+            .create_workspace(
+                "Work",
+                WorkspaceKind::Outline,
+                None,
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+        let ws2 = db
+            .create_workspace(
+                "Local",
+                WorkspaceKind::LocalFolder,
+                None,
+                Some("/tmp"),
+                AuthMode::None,
+            )
+            .unwrap();
+        let col_a = db
+            .upsert_collection(&ws1.id, Some("ra"), "Engineering", None, None, None, 0)
+            .unwrap();
+        let col_b = db
+            .upsert_collection(&ws1.id, Some("rb"), "Architecture", None, None, None, 1)
+            .unwrap();
+        let col_other_ws = db
+            .upsert_collection(&ws2.id, Some("ro"), "Personal", None, None, None, 0)
+            .unwrap();
+
+        let root = db
+            .create_note(&ws1.id, Some(&col_a.id), None, "Runbook", "body", false)
+            .unwrap();
+        let child = db
+            .create_note(
+                &ws1.id,
+                Some(&col_a.id),
+                Some(&root.id),
+                "Rollback",
+                "steps",
+                false,
+            )
+            .unwrap();
+        let grandchild = db
+            .create_note(
+                &ws1.id,
+                Some(&col_a.id),
+                Some(&child.id),
+                "Checklist",
+                "items",
+                false,
+            )
+            .unwrap();
+        let sibling = db
+            .create_note(&ws1.id, Some(&col_b.id), None, "ADR", "arch", false)
+            .unwrap();
+
+        // Self-parenting and direct/transitive cycle parenting must fail.
+        assert!(db
+            .move_note_local(&root.id, Some(&col_a.id), Some(&root.id), None)
+            .is_err());
+        assert!(db
+            .move_note_local(&root.id, Some(&col_a.id), Some(&child.id), None)
+            .is_err());
+        assert!(db
+            .move_note_local(&root.id, Some(&col_a.id), Some(&grandchild.id), None)
+            .is_err());
+
+        // Cross-workspace move or mismatched parent collection must fail.
+        assert!(db
+            .move_note_local(&root.id, Some(&col_other_ws.id), None, None)
+            .is_err());
+        assert!(db
+            .move_note_local(&root.id, Some(&col_a.id), Some(&sibling.id), None)
+            .is_err());
+
+        // Moving root into Architecture (nested under ADR) moves the entire subtree's collection.
+        let moved_root = db
+            .move_note_local(&root.id, Some(&col_b.id), Some(&sibling.id), None)
+            .unwrap();
+        assert_eq!(moved_root.collection_id.as_deref(), Some(col_b.id.as_str()));
+        assert_eq!(
+            moved_root.parent_note_id.as_deref(),
+            Some(sibling.id.as_str())
+        );
+
+        let moved_child = db.get_note(&child.id).unwrap();
+        let moved_grandchild = db.get_note(&grandchild.id).unwrap();
+        assert_eq!(
+            moved_child.collection_id.as_deref(),
+            Some(col_b.id.as_str())
+        );
+        assert_eq!(
+            moved_child.parent_note_id.as_deref(),
+            Some(root.id.as_str())
+        );
+        assert_eq!(
+            moved_grandchild.collection_id.as_deref(),
+            Some(col_b.id.as_str())
+        );
+        assert_eq!(
+            moved_grandchild.parent_note_id.as_deref(),
+            Some(child.id.as_str())
+        );
+
+        let descendants = db.list_descendant_notes(&root.id).unwrap();
+        let desc_ids: Vec<&str> = descendants.iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(desc_ids, vec![child.id.as_str(), grandchild.id.as_str()]);
+
+        // Un-nesting grandchild back to top-level in Architecture clears parent_note_id.
+        let unnested = db
+            .move_note_local(&grandchild.id, Some(&col_b.id), None, None)
+            .unwrap();
+        assert!(unnested.parent_note_id.is_none());
+        assert_eq!(unnested.collection_id.as_deref(), Some(col_b.id.as_str()));
     }
 }

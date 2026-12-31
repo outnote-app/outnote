@@ -32,7 +32,7 @@ Focus: complete Outline parity quietly without adding clutter, and make OutNote 
 - [x] **Connections Redesign, Personal Today & Tasks Density (v1.6.0):** Calm 3-step Connections modal (`Overview → Add Connection → Provider Setup` with Outline SSO/Token clearly scoped inside Outline & muted roadmap footer), personal `Today`/`Upcoming` filtering matching Todoist with quiet *Show team (N)* toggle and safe overdue reschedule, contextual Tasks Appearance (*Text Size*, *Task Density* with single-line Compact rows, *Task Width*), and paginated Todoist workspace/folder sync with orphan-project safety net
 - [x] **Outline Wave 3 (v1.7.0):** Document emoji icons, PDF/file attachment cards, and cross-workspace tag unification
 - [x] **Bear Context Menu, Independent Tasks Sidebar & Todoist Folder Polish (v1.7.1 – v1.7.4):** Bear-designed theme-aware context menu across Editor, Note List, Tasks, and canvas; decoupled Notes vs. Tasks sidebar visibility (`Ctrl+1`); Todoist Sync API v1 team workspace/folder loading & project subtitles; and persistent Todoist folder/workspace collapse state across mode switches and restarts
-- [ ] Drag-and-drop note moving across collections and sub-note reparenting
+- [x] Drag-and-drop note moving across collections and sub-note reparenting
 - [ ] Image drag-and-drop, paste preview polish, and inline image width controls
 - [ ] PDF and clean styled HTML export (alongside Markdown export)
 - [ ] macOS Universal binary (Apple Silicon + Intel)

@@ -76,6 +76,7 @@ impl SyncEngine {
         }
 
         let sync_icons = provider.supports_remote_icons();
+        let sync_hierarchy = provider.supports_remote_hierarchy();
         for rn in &remote_notes {
             let local_col_id = match rn.collection_remote_id.as_deref() {
                 Some(cid) => db
@@ -106,7 +107,7 @@ impl SyncEngine {
                     db.upsert_remote_note_with_icon(
                         workspace_id,
                         local_col_id.as_deref(),
-                        None,
+                        existing.parent_note_id.as_deref(),
                         &rn.remote_id,
                         rn.remote_url_id.as_deref(),
                         &rn.title,
@@ -138,37 +139,31 @@ impl SyncEngine {
             }
         }
 
-        // 3. Wire parent_note_id links now that all remote_ids exist locally.
-        let mut parent_updates = Vec::new();
-        for rn in &remote_notes {
-            if let Some(parent_rid) = rn.parent_remote_id.as_deref() {
-                if let (Some(child), Some(parent)) = (
-                    db.find_note_by_remote_id(workspace_id, &rn.remote_id)?,
-                    db.find_note_by_remote_id(workspace_id, parent_rid)?,
-                ) {
-                    if child.parent_note_id.as_deref() != Some(&parent.id) {
-                        parent_updates.push((child, parent.id));
-                    }
+        // 3. Reconcile parent_note_id links for providers with remote hierarchy (Outline).
+        //    Handles both nesting under a parent and un-nesting back to top-level while
+        //    preserving local sub-note hierarchy for LocalFolder workspaces.
+        if sync_hierarchy {
+            let mut parent_updates: Vec<(String, Option<String>)> = Vec::new();
+            for rn in &remote_notes {
+                let Some(child) = db.find_note_by_remote_id(workspace_id, &rn.remote_id)? else {
+                    continue;
+                };
+                if child.local_dirty {
+                    continue;
+                }
+                let desired_parent_id = match rn.parent_remote_id.as_deref() {
+                    Some(parent_rid) => db
+                        .find_note_by_remote_id(workspace_id, parent_rid)?
+                        .map(|p| p.id)
+                        .filter(|pid| pid != &child.id),
+                    None => None,
+                };
+                if child.parent_note_id != desired_parent_id {
+                    parent_updates.push((child.id, desired_parent_id));
                 }
             }
-        }
-        for (child, parent_local_id) in parent_updates {
-            if !child.local_dirty {
-                if let Some(rid) = child.remote_id.as_deref() {
-                    db.upsert_remote_note(
-                        workspace_id,
-                        child.collection_id.as_deref(),
-                        Some(&parent_local_id),
-                        rid,
-                        child.remote_url_id.as_deref(),
-                        &child.title,
-                        &child.content_md,
-                        child.is_draft,
-                        child.remote_revision,
-                        child.remote_updated_at.as_deref(),
-                        Some(&child.created_at),
-                    )?;
-                }
+            for (child_id, parent_local_id) in parent_updates {
+                db.set_note_parent_local(&child_id, parent_local_id.as_deref())?;
             }
         }
 
@@ -858,5 +853,108 @@ mod tests {
         assert_eq!(res2.notes_pulled, 1);
         let refreshed = db.get_note(&pulled.id).unwrap();
         assert!(refreshed.icon.is_none());
+    }
+
+    #[tokio::test]
+    async fn syncs_remote_reparenting_and_unnesting_and_preserves_local_hierarchy() {
+        // 1. Outline: remote reparent and remote un-nest both propagate cleanly
+        let (url, state) = spawn_mock_outline(MockDoc {
+            id: "doc-parent".into(),
+            title: "Parent Doc".into(),
+            icon: Some("📘".into()),
+            text: "Parent body".into(),
+            revision: 1,
+            parent_id: None,
+        })
+        .await;
+        state.lock().unwrap().push(MockDoc {
+            id: "doc-child".into(),
+            title: "Child Doc".into(),
+            icon: Some("📄".into()),
+            text: "Child body".into(),
+            revision: 1,
+            parent_id: Some("doc-parent".into()),
+        });
+
+        let provider = OutlineProvider::with_api_token(&url, "tok").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let ws = db
+            .create_workspace(
+                "Wiki",
+                WorkspaceKind::Outline,
+                Some(&url),
+                None,
+                AuthMode::ApiToken,
+            )
+            .unwrap();
+
+        SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        let parent = db
+            .find_note_by_remote_id(&ws.id, "doc-parent")
+            .unwrap()
+            .unwrap();
+        let child = db
+            .find_note_by_remote_id(&ws.id, "doc-child")
+            .unwrap()
+            .unwrap();
+        assert_eq!(child.parent_note_id.as_deref(), Some(parent.id.as_str()));
+        assert_eq!(child.icon.as_deref(), Some("📄"));
+
+        // Un-nest doc-child remotely without changing its content/revision
+        {
+            let mut docs = state.lock().unwrap();
+            docs[1].parent_id = None;
+        }
+        SyncEngine::sync_workspace(&db, &ws.id, &provider)
+            .await
+            .unwrap();
+        let unnested = db.get_note(&child.id).unwrap();
+        assert!(unnested.parent_note_id.is_none());
+        assert_eq!(unnested.icon.as_deref(), Some("📄"));
+
+        // 2. LocalFolder: local SQLite sub-note hierarchy is preserved across syncs
+        let dir = tempfile::tempdir().unwrap();
+        let local_provider = crate::providers::local::LocalFolderProvider::new(dir.path()).unwrap();
+        let local_ws = db
+            .create_workspace(
+                "Local",
+                WorkspaceKind::LocalFolder,
+                None,
+                Some(dir.path().to_str().unwrap()),
+                AuthMode::None,
+            )
+            .unwrap();
+        std::fs::write(dir.path().join("parent.md"), "# Local Parent\n\nBody").unwrap();
+        std::fs::write(dir.path().join("child.md"), "# Local Child\n\nSub").unwrap();
+
+        SyncEngine::sync_workspace(&db, &local_ws.id, &local_provider)
+            .await
+            .unwrap();
+        let lp = db
+            .find_note_by_remote_id(&local_ws.id, "parent.md")
+            .unwrap()
+            .unwrap();
+        let lc = db
+            .find_note_by_remote_id(&local_ws.id, "child.md")
+            .unwrap()
+            .unwrap();
+
+        // Reparent locally under lp
+        db.move_note_local(&lc.id, lc.collection_id.as_deref(), Some(&lp.id), None)
+            .unwrap();
+        // Modify child.md on disk and re-sync
+        std::fs::write(
+            dir.path().join("child.md"),
+            "# Local Child\n\nUpdated body on disk",
+        )
+        .unwrap();
+        SyncEngine::sync_workspace(&db, &local_ws.id, &local_provider)
+            .await
+            .unwrap();
+        let lc_after = db.get_note(&lc.id).unwrap();
+        assert_eq!(lc_after.parent_note_id.as_deref(), Some(lp.id.as_str()));
+        assert!(lc_after.content_md.contains("Updated body on disk"));
     }
 }

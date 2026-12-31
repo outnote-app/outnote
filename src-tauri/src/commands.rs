@@ -1136,7 +1136,7 @@ pub async fn move_note(
     collection_id: String,
     parent_note_id: Option<String>,
 ) -> Result<Note, String> {
-    let (ws, note, target_col_remote_id, parent_remote_id) = {
+    let (ws, note, target_col_remote_id, parent_remote_id, descendants) = {
         let db = state.db.lock().map_err(err_str)?;
         let note = db.get_note(&note_id).map_err(err_str)?;
         let ws = db.get_workspace(&note.workspace_id).map_err(err_str)?;
@@ -1145,52 +1145,100 @@ pub async fn move_note(
             .map_err(err_str)?
             .into_iter()
             .find(|c| c.id == collection_id)
-            .ok_or_else(|| "Target collection not found".to_string())?;
-        let parent_rid = parent_note_id
-            .as_deref()
-            .and_then(|pid| db.get_note(pid).ok())
-            .and_then(|p| p.remote_id);
-        (ws, note, target_col.remote_id, parent_rid)
+            .ok_or_else(|| {
+                "Notes can only be moved between collections in the same workspace".to_string()
+            })?;
+        let descendants = db.list_descendant_notes(&note_id).map_err(err_str)?;
+
+        let parent_rid = if let Some(pid) = parent_note_id.as_deref() {
+            if pid == note_id {
+                return Err("A note cannot be nested under itself".into());
+            }
+            if descendants.iter().any(|d| d.id == pid) {
+                return Err("Cannot move a note under one of its own sub-notes".into());
+            }
+            let parent = db.get_note(pid).map_err(err_str)?;
+            if parent.workspace_id != note.workspace_id {
+                return Err("Parent note must belong to the same workspace".into());
+            }
+            if parent.collection_id.as_deref() != Some(collection_id.as_str()) {
+                return Err("Parent note must belong to the target collection".into());
+            }
+            if ws.kind == WorkspaceKind::Outline
+                && note.remote_id.is_some()
+                && parent.remote_id.is_none()
+            {
+                return Err("Sync the parent note before nesting a synced note under it".into());
+            }
+            parent.remote_id
+        } else {
+            None
+        };
+
+        (ws, note, target_col.remote_id, parent_rid, descendants)
     };
 
+    let collection_changed = note.collection_id.as_deref() != Some(collection_id.as_str());
     let mut new_remote_id: Option<String> = None;
-    if let (Some(remote_id), Some(col_rid)) =
-        (note.remote_id.as_deref(), target_col_remote_id.as_deref())
-    {
-        let moved = match ws.kind {
+    let mut moved_descendant_remotes: Vec<(String, String)> = Vec::new();
+
+    if let Some(col_rid) = target_col_remote_id.as_deref() {
+        match ws.kind {
             WorkspaceKind::LocalFolder => {
                 let path = ws
                     .local_path
                     .ok_or_else(|| "Missing local folder path".to_string())?;
                 let provider = LocalFolderProvider::new(path).map_err(err_str)?;
-                provider
-                    .move_note(remote_id, col_rid, parent_remote_id.as_deref())
-                    .await
-                    .map_err(err_str)?
+                if let Some(remote_id) = note.remote_id.as_deref() {
+                    let moved = provider
+                        .move_note(remote_id, col_rid, parent_remote_id.as_deref())
+                        .await
+                        .map_err(err_str)?;
+                    new_remote_id = Some(moved.remote_id);
+                }
+                if collection_changed {
+                    for desc in &descendants {
+                        if let Some(desc_rid) = desc.remote_id.as_deref() {
+                            if let Ok(moved_desc) =
+                                provider.move_note(desc_rid, col_rid, None).await
+                            {
+                                moved_descendant_remotes
+                                    .push((desc.id.clone(), moved_desc.remote_id));
+                            }
+                        }
+                    }
+                }
             }
             WorkspaceKind::Outline => {
-                let base_url = ws
-                    .base_url
-                    .ok_or_else(|| "Missing Outline server URL".to_string())?;
-                let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
-                let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
-                provider
-                    .move_note(remote_id, col_rid, parent_remote_id.as_deref())
-                    .await
-                    .map_err(err_str)?
+                if let Some(remote_id) = note.remote_id.as_deref() {
+                    let base_url = ws
+                        .base_url
+                        .ok_or_else(|| "Missing Outline server URL".to_string())?;
+                    let auth = state.secrets.get_outline_auth(&ws.id, ws.auth_mode)?;
+                    let provider = OutlineProvider::new(&base_url, auth).map_err(err_str)?;
+                    let moved = provider
+                        .move_note(remote_id, col_rid, parent_remote_id.as_deref())
+                        .await
+                        .map_err(err_str)?;
+                    new_remote_id = Some(moved.remote_id);
+                }
             }
-        };
-        new_remote_id = Some(moved.remote_id);
+        }
     }
 
     let db = state.db.lock().map_err(err_str)?;
-    db.move_note_local(
-        &note_id,
-        Some(&collection_id),
-        parent_note_id.as_deref(),
-        new_remote_id.as_deref(),
-    )
-    .map_err(err_str)
+    let moved_note = db
+        .move_note_local(
+            &note_id,
+            Some(&collection_id),
+            parent_note_id.as_deref(),
+            new_remote_id.as_deref(),
+        )
+        .map_err(err_str)?;
+    for (desc_id, desc_remote_id) in moved_descendant_remotes {
+        let _ = db.update_note_remote_id(&desc_id, &desc_remote_id);
+    }
+    Ok(moved_note)
 }
 
 #[tauri::command]

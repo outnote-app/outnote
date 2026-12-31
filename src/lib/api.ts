@@ -311,11 +311,45 @@ export interface NoteTreeItem {
   children: NoteSummary[];
 }
 
+export interface NestedNoteTreeNode {
+  note: NoteSummary;
+  depth: number;
+  children: NestedNoteTreeNode[];
+}
+
 /**
- * Simplifies nested Outline document hierarchies into a clean, 1-level parent → child list
- * for calm scanning in the NoteList pane.
+ * Returns the set of all strict descendant note IDs beneath `rootId` (cycle-safe).
  */
-export function buildNoteTree(notes: NoteSummary[]): NoteTreeItem[] {
+export function collectDescendantNoteIds(
+  notes: Array<{ id: string; parentNoteId: string | null }>,
+  rootId: string,
+): Set<string> {
+  const childrenByParent = new Map<string, string[]>();
+  for (const n of notes) {
+    if (!n.parentNoteId || n.parentNoteId === n.id) continue;
+    const list = childrenByParent.get(n.parentNoteId) ?? [];
+    list.push(n.id);
+    childrenByParent.set(n.parentNoteId, list);
+  }
+  const descendants = new Set<string>();
+  const queue: string[] = [rootId];
+  while (queue.length > 0) {
+    const curr = queue.shift()!;
+    for (const cid of childrenByParent.get(curr) ?? []) {
+      if (cid !== rootId && !descendants.has(cid)) {
+        descendants.add(cid);
+        queue.push(cid);
+      }
+    }
+  }
+  return descendants;
+}
+
+/**
+ * Builds a recursive, cycle-safe hierarchy tree preserving input sort order at every level.
+ * Guarantees every note in `notes` appears exactly once (even for 3+ nesting levels or corrupt cycles).
+ */
+export function buildNestedNoteTree(notes: NoteSummary[]): NestedNoteTreeNode[] {
   const byId = new Set(notes.map((n) => n.id));
   const childrenMap = new Map<string, NoteSummary[]>();
   const roots: NoteSummary[] = [];
@@ -330,9 +364,53 @@ export function buildNoteTree(notes: NoteSummary[]): NoteTreeItem[] {
     }
   }
 
-  return roots.map((root) => ({
-    note: root,
-    children: childrenMap.get(root.id) ?? [],
+  const visited = new Set<string>();
+  const buildNode = (note: NoteSummary, depth: number): NestedNoteTreeNode => {
+    visited.add(note.id);
+    const directChildren = childrenMap.get(note.id) ?? [];
+    const childNodes: NestedNoteTreeNode[] = [];
+    for (const child of directChildren) {
+      if (!visited.has(child.id)) {
+        childNodes.push(buildNode(child, depth + 1));
+      }
+    }
+    return { note, depth, children: childNodes };
+  };
+
+  const tree: NestedNoteTreeNode[] = [];
+  for (const root of roots) {
+    if (!visited.has(root.id)) {
+      tree.push(buildNode(root, 0));
+    }
+  }
+  // Safety net: if corrupt data created a disconnected cycle with no root, surface it cleanly.
+  for (const n of notes) {
+    if (!visited.has(n.id)) {
+      tree.push(buildNode(n, 0));
+    }
+  }
+  return tree;
+}
+
+/**
+ * Simplifies nested Outline document hierarchies into a clean, 1-level parent → child list
+ * for calm scanning in the NoteList pane (flattening deeper descendants under their root
+ * so grandchildren are never dropped).
+ */
+export function buildNoteTree(notes: NoteSummary[]): NoteTreeItem[] {
+  const flattenDescendants = (nodes: NestedNoteTreeNode[]): NoteSummary[] => {
+    const out: NoteSummary[] = [];
+    for (const node of nodes) {
+      out.push(node.note);
+      if (node.children.length > 0) {
+        out.push(...flattenDescendants(node.children));
+      }
+    }
+    return out;
+  };
+  return buildNestedNoteTree(notes).map((root) => ({
+    note: root.note,
+    children: flattenDescendants(root.children),
   }));
 }
 
@@ -1653,8 +1731,37 @@ export const api = {
     }
     const n = demo.notes.find((x) => x.id === noteId);
     if (!n) throw new Error(`Note not found: ${noteId}`);
+    const targetCol = demo.collections.find((c) => c.id === collectionId);
+    if (!targetCol || targetCol.workspaceId !== n.workspaceId) {
+      throw new Error("Notes can only be moved between collections in the same workspace");
+    }
+    const descendants = collectDescendantNoteIds(demo.notes, noteId);
+    if (parentNoteId !== null) {
+      if (parentNoteId === noteId) {
+        throw new Error("A note cannot be nested under itself");
+      }
+      if (descendants.has(parentNoteId)) {
+        throw new Error("Cannot move a note under one of its own sub-notes");
+      }
+      const parent = demo.notes.find((x) => x.id === parentNoteId);
+      if (!parent) throw new Error(`Parent note not found: ${parentNoteId}`);
+      if (parent.workspaceId !== n.workspaceId) {
+        throw new Error("Parent note must belong to the same workspace");
+      }
+      if (parent.collectionId !== collectionId) {
+        throw new Error("Parent note must belong to the target collection");
+      }
+    }
+    const collectionChanged = n.collectionId !== collectionId;
     n.collectionId = collectionId;
     n.parentNoteId = parentNoteId;
+    if (collectionChanged && descendants.size > 0) {
+      for (const candidate of demo.notes) {
+        if (descendants.has(candidate.id)) {
+          candidate.collectionId = collectionId;
+        }
+      }
+    }
     return { ...n };
   },
 
