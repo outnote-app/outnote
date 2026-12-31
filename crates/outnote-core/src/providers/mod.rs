@@ -66,6 +66,9 @@ pub trait WorkspaceProvider: Send + Sync {
     fn supports_remote_icons(&self) -> bool {
         false
     }
+    fn supports_remote_hierarchy(&self) -> bool {
+        false
+    }
     async fn create_note_with_icon(
         &self,
         collection_remote_id: Option<&str>,

@@ -9,6 +9,7 @@ import {
   ChevronRight,
   Columns2,
   Copy,
+  CornerLeftUp,
   Download,
   ExternalLink,
   FilePlus2,
@@ -43,6 +44,7 @@ import type {
   EditorWidthId,
   FontFamilyId,
   Note,
+  NoteSummary,
   OutlineNotification,
   TaskDensityId,
   ThemeId,
@@ -59,6 +61,8 @@ interface HeaderBarProps {
   activeCollection: Collection | null;
   collections: Collection[];
   activeNote: Note | null;
+  parentNote?: NoteSummary | null;
+  onSelectParentNote?: () => void;
   wordCount: number;
   charCount: number;
   syncing: boolean;
@@ -79,6 +83,7 @@ interface HeaderBarProps {
   onTogglePin: () => void;
   onTogglePublished: () => void;
   onMoveNote: (collectionId: string) => void;
+  onMoveToTopLevel?: () => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
   onOpenInBrowser: (() => void) | null;
@@ -131,6 +136,8 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   activeCollection,
   collections,
   activeNote,
+  parentNote = null,
+  onSelectParentNote,
   wordCount,
   charCount,
   syncing,
@@ -151,6 +158,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onTogglePin,
   onTogglePublished,
   onMoveNote,
+  onMoveToTopLevel,
   onCopyMarkdown,
   onExportMarkdown,
   onOpenInBrowser,
@@ -467,6 +475,24 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                 </>
               )}
             </button>
+            {parentNote && onSelectParentNote && (
+              <>
+                <ChevronRight
+                  size={12}
+                  className="shrink-0 opacity-45"
+                  style={{ color: "var(--text-muted)" }}
+                />
+                <button
+                  type="button"
+                  onClick={onSelectParentNote}
+                  className="max-w-[150px] truncate rounded-md px-1.5 py-1 text-[12.5px] transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{ color: "var(--text-muted)" }}
+                  title={`Open parent note: ${parentNote.title || "Untitled"}`}
+                >
+                  {parentNote.title || "Untitled"}
+                </button>
+              </>
+            )}
           </>
         ) : null}
       </div>
@@ -1133,6 +1159,20 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     <FilePlus2 size={14} style={{ color: "var(--text-muted)" }} />
                     New sub-note
                   </button>
+
+                  {activeNote.parentNoteId && activeNote.collectionId && onMoveToTopLevel && (
+                    <button
+                      onClick={() => {
+                        closeMenus();
+                        onMoveToTopLevel();
+                      }}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <CornerLeftUp size={14} style={{ color: "var(--text-muted)" }} />
+                      Move to top level
+                    </button>
+                  )}
 
                   {onDuplicateNote && (
                     <button

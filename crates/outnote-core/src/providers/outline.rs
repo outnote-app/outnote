@@ -1501,6 +1501,10 @@ impl WorkspaceProvider for OutlineProvider {
         true
     }
 
+    fn supports_remote_hierarchy(&self) -> bool {
+        true
+    }
+
     async fn create_note(
         &self,
         collection_remote_id: Option<&str>,
@@ -2642,5 +2646,67 @@ mod tests {
 
         let cleared = provider.update_note_icon("doc-icon", None).await.unwrap();
         assert!(cleared.icon.is_none());
+    }
+
+    #[tokio::test]
+    async fn outline_move_note_sends_reparent_and_unnest_payloads() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let (_m, path, _headers, raw_body) = read_http_request(&mut s).await;
+                assert_eq!(path, "/api/documents.move");
+                let parsed: Value = serde_json::from_str(&raw_body).unwrap_or(json!({}));
+                let doc_id = parsed["id"].as_str().unwrap().to_string();
+                let col_id = parsed["collectionId"].as_str().unwrap().to_string();
+                let parent_val = parsed
+                    .get("parentDocumentId")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let resp = json!({
+                    "data": {
+                        "documents": [{
+                            "id": doc_id,
+                            "urlId": "moved-1",
+                            "collectionId": col_id,
+                            "parentDocumentId": parent_val,
+                            "title": "Rollback Procedure",
+                            "text": "Steps",
+                            "revision": 3,
+                            "publishedAt": "2026-12-30T00:00:00Z",
+                            "updatedAt": "2026-12-30T00:00:00Z"
+                        }]
+                    }
+                });
+                write_http_response(
+                    &mut s,
+                    "200 OK",
+                    "application/json",
+                    &[],
+                    resp.to_string().as_bytes(),
+                )
+                .await;
+            }
+        });
+
+        let provider = OutlineProvider::with_api_token(&format!("http://{addr}"), "tok-1").unwrap();
+
+        // Reparent under another document in another collection
+        let nested = provider
+            .move_note("doc-child", "col-2", Some("doc-parent"))
+            .await
+            .unwrap();
+        assert_eq!(nested.collection_remote_id.as_deref(), Some("col-2"));
+        assert_eq!(nested.parent_remote_id.as_deref(), Some("doc-parent"));
+
+        // Un-nest back to collection root (parentDocumentId: null)
+        let unnested = provider
+            .move_note("doc-child", "col-2", None)
+            .await
+            .unwrap();
+        assert_eq!(unnested.collection_remote_id.as_deref(), Some("col-2"));
+        assert!(unnested.parent_remote_id.is_none());
     }
 }

@@ -18,7 +18,14 @@ import { buildTagTree, type TagTreeNode } from "../lib/api";
 import { extractDisplayEmoji } from "../lib/emojiIcons";
 import { useOutsideDismiss } from "../lib/useOutsideDismiss";
 import { useAnchoredPopover } from "../lib/useAnchoredPopover";
-import type { ActiveScope, Collection, TagCount, TagSortBy, Workspace } from "../lib/types";
+import type {
+  ActiveScope,
+  Collection,
+  NoteSummary,
+  TagCount,
+  TagSortBy,
+  Workspace,
+} from "../lib/types";
 
 interface SidebarProps {
   visible: boolean;
@@ -28,6 +35,7 @@ interface SidebarProps {
   scope: ActiveScope;
   onSelectScope: (scope: ActiveScope) => void;
   onCreateCollection: (workspaceId: string, name: string) => Promise<void>;
+  draggingNote?: NoteSummary | null;
   onDropNoteToCollection?: (
     noteId: string,
     workspaceId: string,
@@ -73,6 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   scope,
   onSelectScope,
   onCreateCollection,
+  draggingNote = null,
   onDropNoteToCollection,
   onDropNoteToTag,
   onRenameTag,
@@ -126,6 +135,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [renamingTag, setRenamingTag] = useState<string | null>(null);
   const [renameTagValue, setRenameTagValue] = useState("");
   const [dropTargetKey, setDropTargetKey] = useState<string | null>(null);
+  const wsExpandTimerRef = useRef<number | null>(null);
+  const wsExpandTargetRef = useRef<string | null>(null);
+
+  const clearWsExpandTimer = () => {
+    if (wsExpandTimerRef.current !== null) {
+      window.clearTimeout(wsExpandTimerRef.current);
+      wsExpandTimerRef.current = null;
+    }
+    wsExpandTargetRef.current = null;
+  };
+
+  useEffect(() => clearWsExpandTimer, []);
+
+  useEffect(() => {
+    if (!draggingNote) {
+      setDropTargetKey(null);
+      clearWsExpandTimer();
+    }
+  }, [draggingNote]);
 
   const rawTagTree = useMemo(() => buildTagTree(tags), [tags]);
   const pinnedSet = useMemo(
@@ -268,16 +296,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     count?: number,
     highlight = false,
     onNoteDrop?: (noteId: string) => void,
+    dropDisabled = false,
   ) => {
-    const isDropTarget = dropTargetKey === key;
+    const isDropTarget = !dropDisabled && dropTargetKey === key;
     return (
       <button
         key={key}
         onClick={onClick}
         onDragOver={
-          onNoteDrop
+          onNoteDrop && !dropDisabled
             ? (e) => {
-                if (!Array.from(e.dataTransfer?.types ?? []).includes("application/x-outnote-note-id")) {
+                if (
+                  !draggingNote &&
+                  !Array.from(e.dataTransfer?.types ?? []).includes("application/x-outnote-note-id")
+                ) {
                   return;
                 }
                 e.preventDefault();
@@ -287,16 +319,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
             : undefined
         }
         onDragLeave={
-          onNoteDrop
-            ? () => {
+          onNoteDrop && !dropDisabled
+            ? (e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
                 setDropTargetKey((prev) => (prev === key ? null : prev));
               }
             : undefined
         }
         onDrop={
-          onNoteDrop
+          onNoteDrop && !dropDisabled
             ? (e) => {
-                const nid = e.dataTransfer?.getData("application/x-outnote-note-id");
+                const nid =
+                  e.dataTransfer?.getData("application/x-outnote-note-id") || draggingNote?.id;
                 setDropTargetKey(null);
                 if (!nid) return;
                 e.preventDefault();
@@ -304,7 +338,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
               }
             : undefined
         }
-        className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.8px] transition-colors hover:bg-[var(--bg-hover)]"
+        className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12.8px] transition-all hover:bg-[var(--bg-hover)] ${
+          dropDisabled ? "opacity-45" : ""
+        }`}
         style={{
           background: active || isDropTarget ? "var(--bg-active)" : undefined,
           color: active || isDropTarget ? "var(--accent)" : "var(--text-secondary)",
@@ -563,6 +599,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             const wsCols = collections.filter((c) => c.workspaceId === ws.id);
             const isCollapsed = collapsedWsSet.has(ws.id);
             const showGroupHeader = workspaces.length > 1;
+            const isDifferentWorkspaceDrag = Boolean(draggingNote && draggingNote.workspaceId !== ws.id);
 
             return (
               <div key={ws.id}>
@@ -571,7 +608,35 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     type="button"
                     aria-expanded={!isCollapsed}
                     onClick={() => toggleWs(ws.id)}
-                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[10.5px] font-semibold uppercase tracking-[0.06em] hover:opacity-100"
+                    onDragOver={
+                      isCollapsed && !isDifferentWorkspaceDrag && onDropNoteToCollection
+                        ? (e) => {
+                            if (
+                              !draggingNote &&
+                              !Array.from(e.dataTransfer?.types ?? []).includes(
+                                "application/x-outnote-note-id",
+                              )
+                            ) {
+                              return;
+                            }
+                            e.preventDefault();
+                            if (wsExpandTargetRef.current !== ws.id) {
+                              clearWsExpandTimer();
+                              wsExpandTargetRef.current = ws.id;
+                              wsExpandTimerRef.current = window.setTimeout(() => {
+                                toggleWs(ws.id);
+                                clearWsExpandTimer();
+                              }, 400);
+                            }
+                          }
+                        : undefined
+                    }
+                    onDragLeave={() => {
+                      if (wsExpandTargetRef.current === ws.id) clearWsExpandTimer();
+                    }}
+                    className={`flex min-w-0 flex-1 items-center gap-1.5 text-left text-[10.5px] font-semibold uppercase tracking-[0.06em] hover:opacity-100 ${
+                      isDifferentWorkspaceDrag ? "opacity-45" : ""
+                    }`}
                     style={{ color: "var(--text-muted)" }}
                   >
                     {isCollapsed ? (
@@ -646,6 +711,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         onDropNoteToCollection
                           ? (nid) => void onDropNoteToCollection(nid, ws.id, col.id)
                           : undefined,
+                        isDifferentWorkspaceDrag,
                       );
                     })}
                     {addingColWsId === ws.id && (

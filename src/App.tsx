@@ -8,6 +8,7 @@ import {
   Clipboard,
   ClipboardCopy,
   Copy,
+  CornerLeftUp,
   Download,
   ExternalLink,
   EyeOff,
@@ -46,6 +47,7 @@ import {
   api,
   applyWebviewZoom,
   buildStickyProjectDefault,
+  collectDescendantNoteIds,
   formatTodoistPillLabel,
   isTauri,
   listenOpenDailyNote,
@@ -240,6 +242,7 @@ export default function App() {
   const lastTaskUndoRef = useRef<(() => Promise<void>) | null>(null);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [draggingNote, setDraggingNote] = useState<NoteSummary | null>(null);
   const [workspacesOpen, setWorkspacesOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [findOpen, setFindOpen] = useState(false);
@@ -281,6 +284,17 @@ export default function App() {
       (scope.kind === "collection" ? scope.collectionId : null);
     return allCollections.find((c) => c.id === cid) ?? null;
   }, [allCollections, activeNote?.collectionId, scope]);
+
+  const activeParentNote = useMemo(() => {
+    if (!activeNote?.parentNoteId) return null;
+    return allNotesMeta.find((n) => n.id === activeNote.parentNoteId) ?? null;
+  }, [activeNote?.parentNoteId, allNotesMeta]);
+
+  useEffect(() => {
+    const clearDrag = () => setDraggingNote(null);
+    window.addEventListener("dragend", clearDrag);
+    return () => window.removeEventListener("dragend", clearDrag);
+  }, []);
 
   const showToast = useCallback(
     (msg: string, action?: { label: string; onClick: () => void }) => {
@@ -624,18 +638,20 @@ export default function App() {
         setWorkspacesOpen(true);
         return;
       }
-      const wsId =
-        parentNoteId && activeNote
-          ? activeNote.workspaceId
-          : scope.kind === "collection"
-            ? scope.workspaceId
-            : activeWorkspace?.id ?? workspaces[0].id;
-      const collectionId =
-        parentNoteId && activeNote
-          ? activeNote.collectionId
-          : scope.kind === "collection"
-            ? scope.collectionId
-            : allCollections.find((c) => c.workspaceId === wsId)?.id ?? null;
+      const parentNote = parentNoteId
+        ? allNotesMeta.find((n) => n.id === parentNoteId) ??
+          (activeNote?.id === parentNoteId ? activeNote : null)
+        : null;
+      const wsId = parentNote
+        ? parentNote.workspaceId
+        : scope.kind === "collection"
+          ? scope.workspaceId
+          : activeWorkspace?.id ?? workspaces[0].id;
+      const collectionId = parentNote
+        ? parentNote.collectionId
+        : scope.kind === "collection"
+          ? scope.collectionId
+          : allCollections.find((c) => c.workspaceId === wsId)?.id ?? null;
       const seedMd = scope.kind === "tag" && !parentNoteId ? `#${scope.tag}\n\n` : "";
 
       const created = await api.createNote(
@@ -656,7 +672,7 @@ export default function App() {
         lastWorkspaceId: created.workspaceId,
       });
     },
-    [workspaces, activeNote, scope, activeWorkspace?.id, allCollections, refreshData, filterQuery, sortBy, persistSettings],
+    [workspaces, allNotesMeta, activeNote, scope, activeWorkspace?.id, allCollections, refreshData, filterQuery, sortBy, persistSettings],
   );
 
   const handleSaveContent = useCallback(
@@ -1481,23 +1497,120 @@ export default function App() {
     [activeNote, allCollections, refreshData, scope, filterQuery, sortBy, showToast],
   );
 
-  const handleMoveNote = useCallback(
-    async (collectionId: string, targetNoteId?: string) => {
-      const id = targetNoteId ?? activeNote?.id;
-      if (!id) return;
+  const handleMoveOrReparentNote = useCallback(
+    async (
+      noteId: string,
+      collectionId: string,
+      parentNoteId: string | null = null,
+    ) => {
+      const source =
+        allNotesMeta.find((n) => n.id === noteId) ??
+        (activeNote?.id === noteId ? activeNote : null);
+      const targetCol = allCollections.find((c) => c.id === collectionId);
+
+      if (source && targetCol && source.workspaceId !== targetCol.workspaceId) {
+        showToast("Notes can only be moved between collections in the same workspace");
+        return;
+      }
+      if (
+        source &&
+        source.collectionId === collectionId &&
+        (source.parentNoteId ?? null) === parentNoteId
+      ) {
+        return;
+      }
+
+      const descendants = collectDescendantNoteIds(allNotesMeta, noteId);
+      if (parentNoteId !== null) {
+        if (parentNoteId === noteId || descendants.has(parentNoteId)) {
+          showToast("Cannot nest a note inside itself");
+          return;
+        }
+        const parentTarget = allNotesMeta.find((n) => n.id === parentNoteId);
+        if (source && parentTarget && source.workspaceId !== parentTarget.workspaceId) {
+          showToast("Notes can only be nested within the same workspace");
+          return;
+        }
+      }
+
+      const prevCollectionId = source?.collectionId ?? null;
+      const prevParentNoteId = source?.parentNoteId ?? null;
+      const collectionChanged = prevCollectionId !== collectionId;
+      const descendantCount = descendants.size;
+
       try {
-        const moved = await api.moveNote(id, collectionId, null);
-        if (activeNote?.id === id) {
+        const moved = await api.moveNote(noteId, collectionId, parentNoteId);
+        if (activeNote?.id === moved.id) {
           setActiveNote(moved);
+        } else if (activeNote && descendants.has(activeNote.id)) {
+          const refreshedActive = await api.getNote(activeNote.id).catch(() => null);
+          if (refreshedActive) setActiveNote(refreshedActive);
         }
         await refreshData(scope, filterQuery, sortBy);
-        const colName = allCollections.find((c) => c.id === collectionId)?.name;
-        showToast(colName ? `Moved to ${colName}` : "Note moved");
+
+        const colName = targetCol?.name;
+        const parentTitle = parentNoteId
+          ? allNotesMeta.find((n) => n.id === parentNoteId)?.title || "Untitled"
+          : null;
+
+        let message: string;
+        if (parentTitle) {
+          message =
+            collectionChanged && colName
+              ? `Nested under “${parentTitle}” in ${colName}`
+              : `Nested under “${parentTitle}”`;
+        } else if (!collectionChanged && prevParentNoteId) {
+          message = "Moved to top level";
+        } else if (colName && descendantCount > 0) {
+          message = `Moved to ${colName} (with ${descendantCount} sub-note${descendantCount === 1 ? "" : "s"})`;
+        } else {
+          message = colName ? `Moved to ${colName}` : "Note moved";
+        }
+
+        const undoAction = prevCollectionId
+          ? {
+              label: "Undo",
+              onClick: () => {
+                void (async () => {
+                  try {
+                    const restored = await api.moveNote(
+                      noteId,
+                      prevCollectionId,
+                      prevParentNoteId,
+                    );
+                    if (activeNote?.id === restored.id) {
+                      setActiveNote(restored);
+                    } else if (activeNote && descendants.has(activeNote.id)) {
+                      const refreshedActive = await api.getNote(activeNote.id).catch(() => null);
+                      if (refreshedActive) setActiveNote(refreshedActive);
+                    }
+                    await refreshData(scope, filterQuery, sortBy);
+                    showToast("Move undone");
+                  } catch (undoErr) {
+                    showToast(
+                      undoErr instanceof Error ? undoErr.message : "Could not undo move",
+                    );
+                  }
+                })();
+              },
+            }
+          : undefined;
+
+        showToast(message, undoAction);
       } catch (err) {
         showToast(err instanceof Error ? err.message : "Could not move note");
       }
     },
-    [activeNote?.id, refreshData, scope, filterQuery, sortBy, allCollections, showToast],
+    [allNotesMeta, allCollections, activeNote, refreshData, scope, filterQuery, sortBy, showToast],
+  );
+
+  const handleMoveNote = useCallback(
+    async (collectionId: string, targetNoteId?: string) => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return;
+      await handleMoveOrReparentNote(id, collectionId, null);
+    },
+    [activeNote?.id, handleMoveOrReparentNote],
   );
 
   const handleCopyMarkdown = useCallback(() => {
@@ -2593,17 +2706,18 @@ export default function App() {
 
   const handleDropNoteToCollection = useCallback(
     async (noteId: string, _workspaceId: string, collectionId: string) => {
-      try {
-        const moved = await api.moveNote(noteId, collectionId, null);
-        await refreshData(scope, filterQuery, sortBy);
-        if (activeNote?.id === moved.id) setActiveNote(moved);
-        const colName = allCollections.find((c) => c.id === collectionId)?.name;
-        showToast(colName ? `Moved to ${colName}` : "Note moved");
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : "Could not move note");
-      }
+      setDraggingNote(null);
+      await handleMoveOrReparentNote(noteId, collectionId, null);
     },
-    [refreshData, scope, filterQuery, sortBy, activeNote?.id, allCollections, showToast],
+    [handleMoveOrReparentNote],
+  );
+
+  const handleReparentNote = useCallback(
+    async (noteId: string, collectionId: string, parentNoteId: string | null) => {
+      setDraggingNote(null);
+      await handleMoveOrReparentNote(noteId, collectionId, parentNoteId);
+    },
+    [handleMoveOrReparentNote],
   );
 
   const handleDropNoteToTag = useCallback(
@@ -2716,6 +2830,17 @@ export default function App() {
           onSelect: () => void handleCreateNote(targetNote.id),
         },
       ];
+
+      if (targetNote.parentNoteId && targetNote.collectionId) {
+        const targetColId = targetNote.collectionId;
+        entries.push({
+          kind: "item",
+          id: "note-top-level",
+          label: "Move to Top Level",
+          icon: <CornerLeftUp size={13.5} />,
+          onSelect: () => void handleMoveOrReparentNote(targetNote.id, targetColId, null),
+        });
+      }
 
       if (targetWsCollections.length > 1) {
         entries.push({
@@ -2861,6 +2986,7 @@ export default function App() {
       handleDuplicateNote,
       handleCreateNote,
       handleMoveNote,
+      handleMoveOrReparentNote,
       handleTogglePublished,
       handleOpenShare,
       handleOpenHistory,
@@ -3271,6 +3397,10 @@ export default function App() {
         activeCollection={activeCollection}
         collections={allCollections}
         activeNote={activeNote}
+        parentNote={activeParentNote}
+        onSelectParentNote={
+          activeParentNote ? () => void handleSelectNote(activeParentNote.id) : undefined
+        }
         wordCount={wordCount}
         charCount={charCount}
         syncing={syncing}
@@ -3291,6 +3421,12 @@ export default function App() {
         onTogglePin={() => void handleTogglePin()}
         onTogglePublished={() => void handleTogglePublished()}
         onMoveNote={(cid) => void handleMoveNote(cid)}
+        onMoveToTopLevel={
+          activeNote?.parentNoteId && activeNote.collectionId
+            ? () =>
+                void handleMoveOrReparentNote(activeNote.id, activeNote.collectionId!, null)
+            : undefined
+        }
         onCopyMarkdown={handleCopyMarkdown}
         onExportMarkdown={() => void handleExportMarkdown()}
         onOpenInBrowser={openInBrowser}
@@ -3407,6 +3543,7 @@ export default function App() {
               scope={scope}
               onSelectScope={handleSelectScope}
               onCreateCollection={handleCreateCollection}
+              draggingNote={draggingNote}
               onDropNoteToCollection={handleDropNoteToCollection}
               onDropNoteToTag={handleDropNoteToTag}
               onRenameTag={handleRenameTag}
@@ -3447,6 +3584,11 @@ export default function App() {
               selectedTagWorkspaceId={tagWorkspaceFilter}
               onSelectTagWorkspaceId={setTagWorkspaceFilter}
               onNoteContextMenu={handleNoteContextMenu}
+              allNotes={allNotesMeta}
+              draggingNote={draggingNote}
+              onDragNoteStart={setDraggingNote}
+              onDragNoteEnd={() => setDraggingNote(null)}
+              onReparentNote={handleReparentNote}
             />
             <EditorPane
               workspace={activeWorkspace}
