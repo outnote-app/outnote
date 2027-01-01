@@ -449,6 +449,7 @@ export function looksLikeMarkdown(text: string): boolean {
     /^\|.+\|\r?\n\|[-: |]+\|/m,
     /\*\*[^*\n]+\*\*/,
     /==[^=\n]+==/,
+    /!\[[^\]]*\]\([^)\s]+/,
     /\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)/,
     /^>\s+\S/m,
     /^[-*+]\s+\S/m,

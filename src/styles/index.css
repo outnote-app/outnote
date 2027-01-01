@@ -657,8 +657,281 @@ body,
   max-width: 100%;
   height: auto;
   border-radius: 8px;
-  margin: 0.8em 0;
   border: 1px solid var(--border-subtle);
+}
+
+/* Bear-inspired calm image blocks, resize handles & quiet inline width controls */
+.outnote-image-block {
+  margin: 0.9em 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  width: 100%;
+}
+.outnote-image-frame {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  margin: 0;
+  max-width: 100%;
+  border-radius: 10px;
+  user-select: none;
+}
+.outnote-editor .outnote-image-el {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  transition: box-shadow 140ms ease, border-color 140ms ease;
+}
+.outnote-image-block[data-selected="true"] .outnote-image-el,
+.outnote-image-block[data-resizing="true"] .outnote-image-el {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-active);
+}
+.outnote-image-skeleton {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 320px;
+  max-width: 100%;
+  height: 160px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-muted);
+}
+.outnote-image-error {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--border-strong);
+  background: var(--bg-chrome);
+  color: var(--text-muted);
+  max-width: 100%;
+}
+.outnote-image-retry-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
+}
+.outnote-image-retry-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+.outnote-image-upload-veil {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 10px;
+  border-radius: 9px;
+  background: rgba(20, 18, 16, 0.14);
+  backdrop-filter: blur(1px);
+  pointer-events: none;
+}
+.outnote-image-upload-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(24, 22, 20, 0.8);
+  color: #f6f4f0;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+.outnote-image-handle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 14px;
+  height: 44px;
+  max-height: 60%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: ew-resize;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 130ms ease;
+  z-index: 4;
+}
+.outnote-image-handle::after {
+  content: "";
+  width: 4px;
+  height: 32px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid rgba(28, 24, 20, 0.28);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  transition: background 120ms ease, transform 120ms ease, border-color 120ms ease;
+}
+.outnote-image-handle-left {
+  left: 4px;
+}
+.outnote-image-handle-right {
+  right: 4px;
+}
+.outnote-image-frame:hover .outnote-image-handle,
+.outnote-image-block[data-selected="true"] .outnote-image-handle,
+.outnote-image-block[data-resizing="true"] .outnote-image-handle {
+  opacity: 1;
+}
+.outnote-image-handle:hover::after,
+.outnote-image-block[data-resizing="true"] .outnote-image-handle::after {
+  background: var(--accent);
+  border-color: var(--accent);
+  transform: scaleY(1.08);
+}
+.outnote-image-hover-preview {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 130ms ease, color 120ms ease, background 120ms ease;
+}
+.outnote-image-frame:hover .outnote-image-hover-preview,
+.outnote-image-hover-preview:focus-visible {
+  opacity: 0.94;
+}
+.outnote-image-hover-preview:hover {
+  opacity: 1;
+  color: var(--text-primary);
+}
+.outnote-image-controls {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-pop);
+  font-family: var(--font-sans);
+}
+.outnote-image-ctrl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease;
+}
+.outnote-image-ctrl-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.outnote-image-ctrl-btn[data-active="true"] {
+  background: var(--bg-active);
+  color: var(--accent);
+}
+.outnote-image-ctrl-icon {
+  width: 24px;
+  padding: 0;
+}
+.outnote-image-ctrl-readout {
+  padding: 0 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+}
+.outnote-image-ctrl-sep {
+  width: 1px;
+  height: 13px;
+  margin: 0 2px;
+  background: var(--border-subtle);
+}
+.outnote-image-size-badge {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(24, 22, 20, 0.82);
+  color: #f6f4f0;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.outnote-image-caption {
+  margin-top: 6px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* Whisper-quiet external file drag-over overlay on editor canvas */
+.outnote-file-drop-overlay {
+  border: 1.5px dashed var(--accent);
+  background: var(--bg-active);
+  transition: opacity 120ms ease;
+}
+.outnote-file-drop-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-pop);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12.5px;
+  font-weight: 550;
 }
 
 /* Placeholder */

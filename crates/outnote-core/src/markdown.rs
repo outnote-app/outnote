@@ -1060,18 +1060,21 @@ List item (#q4/launch) and #12345 numeric skip plus #café trailing/slash/ #ops/
 
     #[test]
     fn extract_attachment_refs_finds_local_and_remote_images_and_files() {
-        let md = "![shot](_assets/abc.png)\n![remote](/api/attachments.redirect?id=123)\n[Spec.pdf 245760](/api/attachments.redirect?id=456)\n[Handbook.pdf](_assets/doc.pdf)\n![dup](_assets/abc.png)";
+        let md = "![shot](_assets/abc.png)\n![resized](_assets/sized.png \" =480x\")\n![remote](/api/attachments.redirect?id=123 \"Diagram =540x320\")\n[Spec.pdf 245760](/api/attachments.redirect?id=456)\n[Handbook.pdf](_assets/doc.pdf)\n![dup](_assets/abc.png)";
         assert_eq!(
             extract_attachment_refs(md),
             vec![
                 "/api/attachments.redirect?id=123",
                 "/api/attachments.redirect?id=456",
                 "_assets/abc.png",
-                "_assets/doc.pdf"
+                "_assets/doc.pdf",
+                "_assets/sized.png"
             ]
         );
         let excerpt = generate_excerpt("[Spec.pdf 245760](/api/attachments.redirect?id=456)", 80);
         assert_eq!(excerpt, "Spec.pdf");
+        // Image size attributes inside Markdown titles must never pollute tag extraction
+        assert!(extract_tags("![diagram](_assets/sized.png \" =480x\")").is_empty());
     }
 
     #[test]

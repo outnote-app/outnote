@@ -5,7 +5,6 @@ import StarterKit from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import TaskList from "@tiptap/extension-task-list";
 import { TableKit } from "@tiptap/extension-table";
-import Image from "@tiptap/extension-image";
 import Placeholder from "@tiptap/extension-placeholder";
 import Typography from "@tiptap/extension-typography";
 import { DetailsContent, DetailsSummary } from "@tiptap/extension-details";
@@ -23,15 +22,18 @@ import {
   Code,
   Columns,
   Copy,
+  ExternalLink,
   FileText,
   Folder,
   Hash,
   Heading2,
   Highlighter,
+  ImagePlus,
   Italic,
   Link2,
   List,
   ListTree,
+  Maximize2,
   Quote,
   Rows,
   Scissors,
@@ -41,13 +43,28 @@ import {
   Strikethrough,
   Table2,
   Trash2,
+  Type,
   Underline as UnderlineIcon,
   Users,
   X,
 } from "lucide-react";
 import { api, countNoteTasksClient, openExternalUrl } from "../lib/api";
 import { OutNoteAttachment } from "../lib/attachmentExtension";
-import { fileToBase64, resolveAttachmentSrc } from "../lib/attachments";
+import {
+  cleanImageAlt,
+  fileToDataUrl,
+  inferMimeType,
+  isImageFile,
+  primeAttachmentCache,
+  resolveAttachmentSrc,
+} from "../lib/attachments";
+import {
+  computePresetWidth,
+  detectActiveWidthPreset,
+  IMAGE_WIDTH_PRESETS,
+  OutNoteImage,
+  type ImageLightboxState,
+} from "../lib/imageExtension";
 import { evaluateNoteLines, type CalcLineInput } from "../lib/calculator";
 import { Callout } from "../lib/calloutExtension";
 import { extractDisplayEmoji } from "../lib/emojiIcons";
@@ -113,6 +130,7 @@ import type {
 } from "../lib/types";
 import type { ContextMenuEntry, ContextMenuState } from "./ContextMenu";
 import { EmojiIconPicker } from "./EmojiIconPicker";
+import { ImageLightbox } from "./ImageLightbox";
 import {
   TaskBridgePopover,
   type TaskBridgePopoverState,
@@ -352,6 +370,12 @@ const SLASH_ITEMS: SlashItem[] = [
     run: (e) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
   },
   {
+    id: "image",
+    label: "Image",
+    desc: "PNG, JPG, GIF, WebP",
+    run: () => {},
+  },
+  {
     id: "attach",
     label: "Attach file / PDF",
     desc: "PDF, doc, or archive",
@@ -443,6 +467,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const [showConflictDiff, setShowConflictDiff] = useState(false);
   const [bridgePopover, setBridgePopover] = useState<TaskBridgePopoverState | null>(null);
   const [dismissedPullPromptNoteId, setDismissedPullPromptNoteId] = useState<string | null>(null);
+  const [lightboxImage, setLightboxImage] = useState<ImageLightboxState | null>(null);
+  const [isFileDragOver, setIsFileDragOver] = useState(false);
 
   const [findTerm, setFindTerm] = useState("");
   const [findIndex, setFindIndex] = useState(0);
@@ -452,6 +478,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   const calcOuterRef = useRef<HTMLDivElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const fileDragDepthRef = useRef(0);
+  const uploadSeqRef = useRef(0);
   const noteRef = useRef<Note | null>(note);
   const titleRef = useRef(title);
   const workspaceRef = useRef<Workspace | null>(workspace);
@@ -486,79 +515,215 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
   onSaveContentRef.current = onSaveContent;
   onNotifyRef.current = onNotify;
 
+  const isExternalFileDrag = (dt: DataTransfer | null): boolean => {
+    if (!dt) return false;
+    const types = Array.from(dt.types ?? []);
+    if (!types.includes("Files")) return false;
+    if (
+      types.includes("application/x-outnote-note") ||
+      types.includes("application/x-outnote-todoist-task") ||
+      types.includes("application/x-outnote-note-task")
+    ) {
+      return false;
+    }
+    return true;
+  };
+
+  const findUploadingImagePos = (
+    ed: NonNullable<ReturnType<typeof useEditor>>,
+    uploadId: string,
+  ): { pos: number; size: number; attrs: Record<string, unknown> } | null => {
+    let found: { pos: number; size: number; attrs: Record<string, unknown> } | null = null;
+    ed.state.doc.descendants((node, pos) => {
+      if (found) return false;
+      if (node.type.name === "image" && node.attrs.uploadId === uploadId) {
+        found = {
+          pos,
+          size: node.nodeSize,
+          attrs: { ...(node.attrs as Record<string, unknown>) },
+        };
+        return false;
+      }
+      return true;
+    });
+    return found;
+  };
+
   uploadFilesRef.current = async (files: File[], insertAtPos?: number) => {
     const ws = workspaceRef.current;
     const currentNote = noteRef.current;
     const ed = editorRef.current;
     if (!ws || !currentNote || !ed || files.length === 0) return;
+
+    const targetNoteId = currentNote.id;
+    const targetWsId = ws.id;
+
+    interface PendingImageUpload {
+      kind: "image";
+      file: File;
+      filename: string;
+      mime: string;
+      alt: string;
+      uploadId: string;
+      objectUrl: string | null;
+      previewSrc: string;
+      preRead?: { dataUrl: string; base64: string };
+    }
+    interface PendingAttachmentUpload {
+      kind: "file";
+      file: File;
+      filename: string;
+      mime: string;
+    }
+
+    const queue: Array<PendingImageUpload | PendingAttachmentUpload> = [];
     for (const file of files) {
-      try {
-        const b64 = await fileToBase64(file);
-        const mime =
-          file.type ||
-          (file.name.toLowerCase().endsWith(".pdf")
-            ? "application/pdf"
-            : "application/octet-stream");
-        if (mime.startsWith("image/")) {
-          const url = await api.uploadImage(
-            ws.id,
-            currentNote.id,
-            file.name || "image.png",
-            mime,
-            b64,
-          );
-          const content = {
-            type: "image",
-            attrs: { src: url, alt: file.name || "image" },
-          };
-          if (insertAtPos !== undefined) {
-            ed.chain().focus().insertContentAt(insertAtPos, content).run();
-          } else {
-            ed.chain().focus().insertContent(content).run();
+      const mime = inferMimeType(file);
+      if (isImageFile(file)) {
+        const filename = file.name || "pasted-image.png";
+        const uploadId = `outnote-upload-${Date.now()}-${++uploadSeqRef.current}`;
+        let objectUrl: string | null = null;
+        if (typeof URL !== "undefined" && typeof URL.createObjectURL === "function") {
+          try {
+            objectUrl = URL.createObjectURL(file) || null;
+          } catch {
+            objectUrl = null;
           }
-        } else {
-          const url = await api.uploadAttachment(
-            ws.id,
-            currentNote.id,
-            file.name || "attachment",
-            mime,
-            b64,
-          );
-          const content = {
-            type: "fileAttachment",
-            attrs: {
-              title: file.name || "Attachment",
-              href: url,
-              size: file.size > 0 ? file.size : null,
-            },
-          };
-          if (insertAtPos !== undefined) {
-            ed.chain().focus().insertContentAt(insertAtPos, content).run();
-          } else {
-            ed.chain().focus().insertContent(content).run();
-          }
-          onNotifyRef.current?.(`Attached ${file.name || "file"}`);
         }
-      } catch (err) {
-        onNotifyRef.current?.(
-          err instanceof Error ? err.message : `Could not attach ${file.name || "file"}`,
-        );
+        let previewSrc = objectUrl || "";
+        let preRead: { dataUrl: string; base64: string } | undefined;
+        if (!previewSrc) {
+          try {
+            preRead = await fileToDataUrl(file);
+            previewSrc = preRead.dataUrl;
+          } catch {
+            previewSrc = "";
+          }
+        }
+        queue.push({
+          kind: "image",
+          file,
+          filename,
+          mime,
+          alt: cleanImageAlt(file.name),
+          uploadId,
+          objectUrl,
+          previewSrc,
+          preRead,
+        });
+      } else {
+        queue.push({
+          kind: "file",
+          file,
+          filename: file.name || "attachment",
+          mime,
+        });
       }
     }
-  };
 
-  const hydrateImages = async (container: HTMLElement | null) => {
-    const ws = workspaceRef.current;
-    if (!container || !ws) return;
-    const imgs = container.querySelectorAll("img");
-    for (const img of imgs) {
-      const rawSrc = img.getAttribute("data-outnote-src") || img.getAttribute("src") || "";
-      if (!rawSrc || rawSrc.startsWith("data:") || rawSrc.startsWith("blob:")) continue;
-      if (rawSrc.startsWith("https://") && ws.kind === "local_folder") continue;
-      img.setAttribute("data-outnote-src", rawSrc);
-      const resolved = await resolveAttachmentSrc(ws.id, rawSrc);
-      if (resolved && img.getAttribute("src") !== resolved) {
-        img.setAttribute("src", resolved);
+    // Insert optimistic preview nodes for all images immediately in exact drop/paste order
+    const pendingImages = queue.filter((q): q is PendingImageUpload => q.kind === "image");
+    if (pendingImages.length > 0 && noteRef.current?.id === targetNoteId) {
+      const optimisticNodes = pendingImages.map((img) => ({
+        type: "image",
+        attrs: {
+          src: img.previewSrc,
+          previewSrc: img.previewSrc,
+          alt: img.alt || null,
+          uploadId: img.uploadId,
+          uploading: true,
+        },
+      }));
+      if (insertAtPos !== undefined) {
+        const safePos = Math.max(0, Math.min(insertAtPos, ed.state.doc.content.size));
+        ed.chain().focus().insertContentAt(safePos, optimisticNodes).run();
+      } else {
+        ed.chain().focus().insertContent(optimisticNodes).run();
+      }
+    }
+
+    // Process uploads cleanly without losing cursor or user edits made while uploading
+    for (const item of queue) {
+      if (item.kind === "image") {
+        try {
+          const { dataUrl, base64 } = item.preRead ?? (await fileToDataUrl(item.file));
+          const url = await api.uploadImage(
+            targetWsId,
+            targetNoteId,
+            item.filename,
+            item.mime,
+            base64,
+          );
+          primeAttachmentCache(targetWsId, url, dataUrl);
+
+          const liveEd = editorRef.current;
+          if (liveEd && noteRef.current?.id === targetNoteId) {
+            const located = findUploadingImagePos(liveEd, item.uploadId);
+            if (located) {
+              const tr = liveEd.state.tr.setNodeMarkup(located.pos, undefined, {
+                ...located.attrs,
+                src: url,
+                uploading: false,
+                uploadId: null,
+                previewSrc: null,
+              });
+              liveEd.view.dispatch(tr);
+            }
+          }
+        } catch (err) {
+          const liveEd = editorRef.current;
+          if (liveEd && noteRef.current?.id === targetNoteId) {
+            const located = findUploadingImagePos(liveEd, item.uploadId);
+            if (located) {
+              const tr = liveEd.state.tr.delete(located.pos, located.pos + located.size);
+              liveEd.view.dispatch(tr);
+            }
+          }
+          onNotifyRef.current?.(
+            err instanceof Error ? err.message : `Could not upload ${item.filename}`,
+          );
+        } finally {
+          if (
+            item.objectUrl &&
+            typeof URL !== "undefined" &&
+            typeof URL.revokeObjectURL === "function"
+          ) {
+            URL.revokeObjectURL(item.objectUrl);
+          }
+        }
+      } else {
+        try {
+          const { base64 } = await fileToDataUrl(item.file);
+          const url = await api.uploadAttachment(
+            targetWsId,
+            targetNoteId,
+            item.filename,
+            item.mime,
+            base64,
+          );
+          const liveEd = editorRef.current;
+          if (liveEd && noteRef.current?.id === targetNoteId) {
+            const content = {
+              type: "fileAttachment",
+              attrs: {
+                title: item.filename,
+                href: url,
+                size: item.file.size > 0 ? item.file.size : null,
+              },
+            };
+            if (insertAtPos !== undefined && pendingImages.length === 0) {
+              const safePos = Math.max(0, Math.min(insertAtPos, liveEd.state.doc.content.size));
+              liveEd.chain().focus().insertContentAt(safePos, content).run();
+            } else {
+              liveEd.chain().focus().insertContent(content).run();
+            }
+          }
+          onNotifyRef.current?.(`Attached ${item.filename}`);
+        } catch (err) {
+          onNotifyRef.current?.(
+            err instanceof Error ? err.message : `Could not attach ${item.filename}`,
+          );
+        }
       }
     }
   };
@@ -621,7 +786,19 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       DetailsSummary,
       DetailsContent,
       TableKit,
-      Image.configure({ inline: false, allowBase64: true }),
+      OutNoteImage.configure({
+        inline: false,
+        allowBase64: true,
+        getWorkspaceId: () => workspaceRef.current?.id ?? null,
+        getWorkspaceKind: () => workspaceRef.current?.kind ?? null,
+        onPreviewImage: (info) => setLightboxImage(info),
+        onOpenImage: async (src, alt) => {
+          const ws = workspaceRef.current;
+          if (!ws) return;
+          await api.openAttachment(ws.id, src, alt || "image");
+        },
+        onNotify: (msg) => onNotifyRef.current?.(msg),
+      }),
       OutNoteAttachment.configure({
         getWorkspaceId: () => workspaceRef.current?.id ?? null,
         onOpenAttachment: async (href, filename) => {
@@ -849,6 +1026,8 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
           if (droppedFiles.length > 0 && ed && currNote) {
             event.preventDefault();
+            fileDragDepthRef.current = 0;
+            setIsFileDragOver(false);
             const dropPos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
             void uploadFilesRef.current(droppedFiles, dropPos);
             return true;
@@ -858,16 +1037,20 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
       },
       handlePaste(_view, event) {
         const items = Array.from(event.clipboardData?.items ?? []);
-        const fileItem = items.find((i) => i.kind === "file");
+        const itemFiles = items
+          .filter((i) => i.kind === "file")
+          .map((i) => i.getAsFile())
+          .filter((f): f is File => f !== null);
+        const clipboardFiles =
+          itemFiles.length > 0
+            ? itemFiles
+            : Array.from(event.clipboardData?.files ?? []);
         const ws = workspaceRef.current;
         const currentNote = noteRef.current;
-        if (fileItem && ws && currentNote) {
-          const file = fileItem.getAsFile();
-          if (file) {
-            event.preventDefault();
-            void uploadFilesRef.current([file]);
-            return true;
-          }
+        if (clipboardFiles.length > 0 && ws && currentNote) {
+          event.preventDefault();
+          void uploadFilesRef.current(clipboardFiles);
+          return true;
         }
 
         // Smart Markdown paste: convert plain-text Markdown into rich blocks automatically
@@ -984,7 +1167,6 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
         }
       }
 
-      void hydrateImages(ed.view.dom);
       if (showCalcRef.current) {
         window.requestAnimationFrame(() => recomputeCalcRef.current());
       }
@@ -1170,9 +1352,37 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     editor.commands.setContent(note.contentMd, { contentType: "markdown" });
     suppressUpdateRef.current = false;
     setInTable(false);
+    setLightboxImage(null);
     emitStats(editor.getText());
-    void hydrateImages(editor.view.dom);
   }, [editor, note, externalReloadVersion]);
+
+  // Prevent OS file drops outside the editor from navigating the desktop webview
+  useEffect(() => {
+    const onWinDragOver = (e: DragEvent) => {
+      if (isExternalFileDrag(e.dataTransfer)) {
+        e.preventDefault();
+      }
+    };
+    const onWinDrop = (e: DragEvent) => {
+      fileDragDepthRef.current = 0;
+      setIsFileDragOver(false);
+      if (isExternalFileDrag(e.dataTransfer)) {
+        e.preventDefault();
+      }
+    };
+    const onWinDragEnd = () => {
+      fileDragDepthRef.current = 0;
+      setIsFileDragOver(false);
+    };
+    window.addEventListener("dragover", onWinDragOver);
+    window.addEventListener("drop", onWinDrop);
+    window.addEventListener("dragend", onWinDragEnd);
+    return () => {
+      window.removeEventListener("dragover", onWinDragOver);
+      window.removeEventListener("drop", onWinDrop);
+      window.removeEventListener("dragend", onWinDragEnd);
+    };
+  }, []);
 
   // Synchronize Ctrl+F in-note search decorations
   useEffect(() => {
@@ -1280,7 +1490,9 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     if (!editor) return;
     const { $from } = editor.state.selection;
     editor.chain().focus().deleteRange({ from: $from.start(), to: $from.end() }).run();
-    if (item.id === "attach") {
+    if (item.id === "image") {
+      imageInputRef.current?.click();
+    } else if (item.id === "attach") {
       fileInputRef.current?.click();
     } else {
       item.run(editor);
@@ -1511,7 +1723,53 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
     <main
       className="relative flex h-full min-w-0 flex-1 flex-col"
       style={{ background: "var(--bg-editor)" }}
+      onDragEnter={(e) => {
+        if (!isExternalFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        fileDragDepthRef.current += 1;
+        setIsFileDragOver(true);
+      }}
+      onDragOver={(e) => {
+        if (!isExternalFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+        if (!isFileDragOver) setIsFileDragOver(true);
+      }}
+      onDragLeave={(e) => {
+        if (!isExternalFileDrag(e.dataTransfer)) return;
+        fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1);
+        if (fileDragDepthRef.current === 0) {
+          setIsFileDragOver(false);
+        }
+      }}
+      onDrop={(e) => {
+        if (!isExternalFileDrag(e.dataTransfer)) return;
+        fileDragDepthRef.current = 0;
+        setIsFileDragOver(false);
+        if (e.defaultPrevented || e.nativeEvent.defaultPrevented) return;
+        const droppedFiles = Array.from(e.dataTransfer.files ?? []);
+        if (droppedFiles.length > 0) {
+          e.preventDefault();
+          const endPos = editorRef.current?.state.doc.content.size;
+          void uploadFilesRef.current(droppedFiles, endPos);
+        }
+      }}
     >
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/*"
+        multiple
+        className="hidden"
+        aria-label="Insert images"
+        onChange={(e) => {
+          const picked = Array.from(e.target.files ?? []);
+          e.target.value = "";
+          if (picked.length > 0) {
+            void uploadFilesRef.current(picked);
+          }
+        }}
+      />
       <input
         ref={fileInputRef}
         type="file"
@@ -1526,6 +1784,19 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           }
         }}
       />
+
+      {/* Whisper-quiet Bear-style external file drop indicator */}
+      {isFileDragOver && (
+        <div
+          aria-live="polite"
+          className="outnote-file-drop-overlay pointer-events-none absolute inset-2.5 z-40 flex items-start justify-center rounded-2xl pt-5"
+        >
+          <div className="outnote-file-drop-pill">
+            <ImagePlus size={14} strokeWidth={1.85} />
+            <span>Drop image or file to insert</span>
+          </div>
+        </div>
+      )}
       {/* Floating Ctrl+F In-Note Find Bar */}
       {findOpen && (
         <div
@@ -1754,6 +2025,131 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           if (targetEl?.tagName === "INPUT" || targetEl?.tagName === "TEXTAREA") return;
           e.preventDefault();
           e.stopPropagation();
+
+          // Quiet Bear-style context menu when right-clicking an image block
+          const imgBlock = targetEl?.closest?.(".outnote-image-block[data-image-pos]") as HTMLElement | null;
+          if (imgBlock) {
+            const imgPos = Number(imgBlock.getAttribute("data-image-pos"));
+            const imgNode = Number.isFinite(imgPos) ? editor.state.doc.nodeAt(imgPos) : null;
+            if (imgNode && imgNode.type.name === "image" && !imgNode.attrs.uploading) {
+              editor.chain().focus().setNodeSelection(imgPos).run();
+              const rawSrc = String(imgNode.attrs.src || "");
+              const currentAlt = typeof imgNode.attrs.alt === "string" ? imgNode.attrs.alt : "";
+              const currentTitle =
+                typeof imgNode.attrs.title === "string" && imgNode.attrs.title
+                  ? imgNode.attrs.title
+                  : null;
+              const currentWidth =
+                typeof imgNode.attrs.width === "number" ? imgNode.attrs.width : null;
+              const containerW = imgBlock.clientWidth || null;
+              const activePreset = detectActiveWidthPreset(currentWidth, containerW);
+
+              const updateImgAttrs = (patch: Record<string, unknown>) => {
+                const liveNode = editor.state.doc.nodeAt(imgPos);
+                if (!liveNode || liveNode.type.name !== "image") return;
+                const tr = editor.state.tr.setNodeMarkup(imgPos, undefined, {
+                  ...liveNode.attrs,
+                  ...patch,
+                });
+                editor.view.dispatch(tr);
+              };
+
+              const imgEntries: ContextMenuEntry[] = [
+                {
+                  kind: "format-strip",
+                  id: "image-width-strip",
+                  buttons: IMAGE_WIDTH_PRESETS.map((preset) => ({
+                    id: `img-w-${preset.id}`,
+                    label: preset.label,
+                    title: preset.title,
+                    active: activePreset === preset.id,
+                    onSelect: () => {
+                      const nextW = computePresetWidth(preset.id, containerW);
+                      updateImgAttrs({ width: nextW, height: null });
+                    },
+                  })),
+                },
+                { kind: "divider", id: "img-div-1" },
+                {
+                  kind: "item",
+                  id: "img-preview",
+                  label: "Preview Image",
+                  icon: <Maximize2 size={13.5} />,
+                  onSelect: () => {
+                    void (async () => {
+                      const ws = workspaceRef.current;
+                      const resolved =
+                        ws && rawSrc && !rawSrc.startsWith("data:") && !rawSrc.startsWith("blob:")
+                          ? await resolveAttachmentSrc(ws.id, rawSrc)
+                          : rawSrc;
+                      setLightboxImage({
+                        src: resolved || rawSrc,
+                        rawSrc,
+                        alt: currentAlt || currentTitle || "Image",
+                        title: currentTitle,
+                      });
+                    })();
+                  },
+                },
+                {
+                  kind: "item",
+                  id: "img-alt",
+                  label: "Edit Alt Text…",
+                  icon: <Type size={13.5} />,
+                  onSelect: () => {
+                    const next = window.prompt("Image alt text", currentAlt);
+                    if (next === null) return;
+                    updateImgAttrs({ alt: next.trim() || null });
+                  },
+                },
+                {
+                  kind: "item",
+                  id: "img-open",
+                  label: "Open Image",
+                  icon: <ExternalLink size={13.5} />,
+                  onSelect: () => {
+                    const ws = workspaceRef.current;
+                    if (!ws) return;
+                    void api.openAttachment(ws.id, rawSrc, currentAlt || "image").catch((err) => {
+                      onNotifyRef.current?.(
+                        err instanceof Error ? err.message : "Could not open image",
+                      );
+                    });
+                  },
+                },
+                {
+                  kind: "item",
+                  id: "img-copy-url",
+                  label: "Copy Image URL",
+                  icon: <Copy size={13.5} />,
+                  onSelect: () => {
+                    void navigator.clipboard?.writeText(rawSrc);
+                    onNotify?.("Image URL copied");
+                  },
+                },
+                { kind: "divider", id: "img-div-2" },
+                {
+                  kind: "item",
+                  id: "img-delete",
+                  label: "Delete Image",
+                  icon: <Trash2 size={13.5} />,
+                  danger: true,
+                  onSelect: () => {
+                    const liveNode = editor.state.doc.nodeAt(imgPos);
+                    if (!liveNode || liveNode.type.name !== "image") return;
+                    editor
+                      .chain()
+                      .focus()
+                      .deleteRange({ from: imgPos, to: imgPos + liveNode.nodeSize })
+                      .run();
+                  },
+                },
+              ];
+
+              onOpenContextMenu({ x: e.clientX, y: e.clientY, entries: imgEntries });
+              return;
+            }
+          }
 
           const hasSelection = !editor.state.selection.empty;
           const { from, to } = editor.state.selection;
@@ -1998,6 +2394,14 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
               {editor && (
                 <BubbleMenu
                   editor={editor}
+                  shouldShow={({ editor: ed, state }) => {
+                    if (state.selection.empty) return false;
+                    if (ed.isActive("image") || ed.isActive("fileAttachment")) return false;
+                    return (
+                      state.doc.textBetween(state.selection.from, state.selection.to).trim()
+                        .length > 0
+                    );
+                  }}
                   className="flex items-center gap-0.5 rounded-xl p-1"
                   style={{
                     background: "var(--bg-elevated)",
@@ -2556,6 +2960,20 @@ export const EditorPane: React.FC<EditorPaneProps> = ({
           onOpenInTasks={(remoteId) => onOpenTodoistTask?.(remoteId)}
         />
       )}
+
+      <ImageLightbox
+        image={lightboxImage}
+        onClose={() => setLightboxImage(null)}
+        onOpenExternal={(rawSrc, alt) => {
+          const ws = workspaceRef.current;
+          if (!ws) return;
+          void api.openAttachment(ws.id, rawSrc, alt).catch((err) => {
+            onNotifyRef.current?.(
+              err instanceof Error ? err.message : "Could not open image",
+            );
+          });
+        }}
+      />
     </main>
   );
 };
