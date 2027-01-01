@@ -33,7 +33,7 @@ Focus: complete Outline parity quietly without adding clutter, and make OutNote 
 - [x] **Outline Wave 3 (v1.7.0):** Document emoji icons, PDF/file attachment cards, and cross-workspace tag unification
 - [x] **Bear Context Menu, Independent Tasks Sidebar & Todoist Folder Polish (v1.7.1 – v1.7.4):** Bear-designed theme-aware context menu across Editor, Note List, Tasks, and canvas; decoupled Notes vs. Tasks sidebar visibility (`Ctrl+1`); Todoist Sync API v1 team workspace/folder loading & project subtitles; and persistent Todoist folder/workspace collapse state across mode switches and restarts
 - [x] Drag-and-drop note moving across collections and sub-note reparenting
-- [ ] Image drag-and-drop, paste preview polish, and inline image width controls
+- [x] Image drag-and-drop, paste preview polish, and inline image width controls
 - [ ] PDF and clean styled HTML export (alongside Markdown export)
 - [ ] macOS Universal binary (Apple Silicon + Intel)
 - [ ] Package manager distribution: **WinGet**, **Homebrew Cask**, and **Flatpak / AUR**
