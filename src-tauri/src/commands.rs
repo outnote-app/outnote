@@ -1256,7 +1256,150 @@ pub async fn export_note_markdown(
     } else {
         format!("# {}\n\n{}", note.title, note.content_md)
     };
-    std::fs::write(&dest_path, content.as_bytes()).map_err(err_str)
+    let path = std::path::Path::new(&dest_path);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(err_str)?;
+        }
+    }
+    std::fs::write(path, content.as_bytes()).map_err(err_str)
+}
+
+#[tauri::command]
+pub async fn export_note_html(dest_path: String, html: String) -> Result<(), String> {
+    let path = std::path::Path::new(&dest_path);
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(err_str)?;
+        }
+    }
+    std::fs::write(path, html.as_bytes()).map_err(err_str)
+}
+
+#[tauri::command]
+pub fn supports_direct_pdf_export() -> bool {
+    cfg!(windows)
+}
+
+#[tauri::command]
+pub async fn export_current_view_pdf(
+    app: AppHandle,
+    dest_path: String,
+    page_size: Option<String>,
+    landscape: Option<bool>,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use tauri::Manager;
+        use tokio::sync::oneshot;
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2Environment6, ICoreWebView2_7, COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE,
+            COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT,
+        };
+        use webview2_com::PrintToPdfCompletedHandler;
+        use windows_core::{Interface, HSTRING};
+
+        let abs_path = {
+            let p = std::path::PathBuf::from(&dest_path);
+            if p.is_absolute() {
+                p
+            } else {
+                std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p)
+            }
+        };
+        if let Some(parent) = abs_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(err_str)?;
+            }
+        }
+        let dest_str = abs_path.to_string_lossy().to_string();
+
+        let win = app
+            .get_webview_window("main")
+            .ok_or_else(|| "Main window not available".to_string())?;
+        let (tx, rx) = oneshot::channel::<Result<(), String>>();
+        let tx_slot = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+        let tx_err = tx_slot.clone();
+        let is_landscape = landscape.unwrap_or(false);
+        let paper = page_size.unwrap_or_else(|| "letter".to_string());
+
+        win.with_webview(move |platform_webview| {
+            let result: Result<(), String> = (|| {
+                let controller = platform_webview.controller();
+                let env = platform_webview.environment();
+                let core_webview =
+                    unsafe { controller.CoreWebView2() }.map_err(|e| e.to_string())?;
+                let webview7: ICoreWebView2_7 = core_webview
+                    .cast()
+                    .map_err(|e| format!("WebView2 PrintToPdf unavailable: {e}"))?;
+                let env6: ICoreWebView2Environment6 = env
+                    .cast()
+                    .map_err(|e| format!("WebView2 print settings unavailable: {e}"))?;
+                let settings = unsafe { env6.CreatePrintSettings() }.map_err(|e| e.to_string())?;
+                unsafe {
+                    let _ = settings.SetShouldPrintBackgrounds(true);
+                    let _ = settings.SetShouldPrintHeaderAndFooter(false);
+                    let _ = settings.SetOrientation(if is_landscape {
+                        COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE
+                    } else {
+                        COREWEBVIEW2_PRINT_ORIENTATION_PORTRAIT
+                    });
+                    if paper.eq_ignore_ascii_case("a4") {
+                        let _ = settings.SetPageWidth(8.27);
+                        let _ = settings.SetPageHeight(11.69);
+                    } else {
+                        let _ = settings.SetPageWidth(8.5);
+                        let _ = settings.SetPageHeight(11.0);
+                    }
+                    let _ = settings.SetMarginTop(0.65);
+                    let _ = settings.SetMarginBottom(0.65);
+                    let _ = settings.SetMarginLeft(0.7);
+                    let _ = settings.SetMarginRight(0.7);
+                }
+
+                let path_hs = HSTRING::from(&dest_str);
+                let tx_cb = tx_slot.clone();
+                let handler = PrintToPdfCompletedHandler::create(Box::new(move |hr_res, ok| {
+                    let outcome = match hr_res {
+                        Ok(()) if ok => Ok(()),
+                        Ok(()) => Err("PDF export did not complete".to_string()),
+                        Err(e) => Err(format!("PDF export failed: {e}")),
+                    };
+                    if let Ok(mut guard) = tx_cb.lock() {
+                        if let Some(sender) = guard.take() {
+                            let _ = sender.send(outcome);
+                        }
+                    }
+                    Ok(())
+                }));
+
+                unsafe { webview7.PrintToPdf(&path_hs, &settings, &handler) }
+                    .map_err(|e| format!("Failed to start PDF export: {e}"))?;
+                Ok(())
+            })();
+
+            if let Err(err) = result {
+                if let Ok(mut guard) = tx_err.lock() {
+                    if let Some(sender) = guard.take() {
+                        let _ = sender.send(Err(err));
+                    }
+                }
+            }
+        })
+        .map_err(err_str)?;
+
+        match tokio::time::timeout(std::time::Duration::from_secs(45), rx).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(_)) => Err("PDF export channel closed unexpectedly".to_string()),
+            Err(_) => Err("PDF export timed out".to_string()),
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (app, dest_path, page_size, landscape);
+        Err("DIRECT_PDF_UNSUPPORTED".to_string())
+    }
 }
 
 fn outline_provider_for_workspace(

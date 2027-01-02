@@ -7,6 +7,8 @@ import {
   CheckSquare,
   Command,
   Copy,
+  Download,
+  FileCode2,
   FilePlus2,
   FileText,
   Hash,
@@ -15,6 +17,7 @@ import {
   List,
   MessageSquare,
   Plus,
+  Printer,
   RefreshCw,
   RotateCcw,
   Search,
@@ -69,6 +72,11 @@ interface CommandPaletteProps {
   onOpenDailyNote: () => void;
   onToggleToc: () => void;
   onOpenQuickCapture: () => void;
+  onOpenExport?: () => void;
+  onExportPdf?: () => void;
+  onExportHtml?: () => void;
+  onExportMarkdown?: () => void;
+  onPrintNote?: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
@@ -106,6 +114,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onOpenDailyNote,
   onToggleToc,
   onOpenQuickCapture,
+  onOpenExport,
+  onExportPdf,
+  onExportHtml,
+  onExportMarkdown,
+  onPrintNote,
 }) => {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHit[]>([]);
@@ -167,6 +180,21 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       : []),
     { id: "find", label: "Find in Note", shortcut: "Ctrl+F", icon: <Search size={14} />, run: onFindInNote },
     { id: "dup", label: "Duplicate Note", shortcut: "Ctrl+Shift+D", icon: <Copy size={14} />, run: onDuplicateNote },
+    ...(onOpenExport
+      ? [{ id: "export-modal", label: "Export Note…", shortcut: "Ctrl+Shift+E", icon: <Download size={14} />, run: onOpenExport }]
+      : []),
+    ...(onExportPdf
+      ? [{ id: "export-pdf", label: "Export as PDF", shortcut: "", icon: <FileText size={14} />, run: onExportPdf }]
+      : []),
+    ...(onExportHtml
+      ? [{ id: "export-html", label: "Export as Styled HTML", shortcut: "", icon: <FileCode2 size={14} />, run: onExportHtml }]
+      : []),
+    ...(onExportMarkdown
+      ? [{ id: "export-md", label: "Export as Markdown (.md)", shortcut: "", icon: <Download size={14} />, run: onExportMarkdown }]
+      : []),
+    ...(onPrintNote
+      ? [{ id: "print-note", label: "Print / Save as PDF", shortcut: "Ctrl+P", icon: <Printer size={14} />, run: onPrintNote }]
+      : []),
     { id: "focus", label: "Toggle Focus Mode", shortcut: "Ctrl+\\", icon: <Command size={14} />, run: onToggleFocus },
     { id: "calc", label: "Toggle Calculator Gutter", shortcut: "Ctrl+Shift+M", icon: <Calculator size={14} />, run: onToggleCalculator },
     { id: "zoom", label: "Reset Zoom to 100%", shortcut: "Ctrl+0", icon: <RotateCcw size={14} />, run: onResetZoom },
