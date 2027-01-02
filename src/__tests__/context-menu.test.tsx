@@ -66,7 +66,7 @@ describe("OutNote Bear-designed custom ContextMenu & Note Actions", () => {
     expect(within(menu).getByRole("menuitem", { name: /Duplicate Note/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /New Sub-note/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /Copy Markdown/ })).toBeTruthy();
-    expect(within(menu).getByRole("menuitem", { name: /Export \.md/ })).toBeTruthy();
+    expect(within(menu).getByRole("menuitem", { name: /Export…/ })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: /Delete Note/ })).toBeTruthy();
     expect(within(menu).queryByRole("menuitem", { name: /Archive Note/ })).toBeNull();
     expect(within(menu).queryByRole("menuitem", { name: /Share/ })).toBeNull();
@@ -95,7 +95,7 @@ describe("OutNote Bear-designed custom ContextMenu & Note Actions", () => {
     expect(items.some((t) => t.includes("Share"))).toBe(true);
     expect(items.some((t) => t.includes("Version History"))).toBe(true);
     expect(items.some((t) => t.includes("Copy Markdown"))).toBe(true);
-    expect(items.some((t) => t.includes("Export .md"))).toBe(true);
+    expect(items.some((t) => t.includes("Export…"))).toBe(true);
     expect(items.some((t) => t.includes("Open in Browser"))).toBe(true);
 
     const archiveIdx = items.findIndex((t) => t.includes("Archive Note"));

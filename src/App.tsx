@@ -31,6 +31,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { CommentsDrawer } from "./components/CommentsDrawer";
 import { ContextMenu, type ContextMenuState } from "./components/ContextMenu";
 import { EditorPane } from "./components/EditorPane";
+import { ExportModal } from "./components/ExportModal";
 import { HeaderBar } from "./components/HeaderBar";
 import { HistoryDrawer } from "./components/HistoryDrawer";
 import { NoteList } from "./components/NoteList";
@@ -62,6 +63,13 @@ import {
   type AutoSyncNotifier,
   type SyncOutcomeResult,
 } from "./lib/autoSync";
+import {
+  defaultExportPageSize,
+  exportNoteAsHtml,
+  exportNoteAsPdf,
+  type ExportFormat,
+  type ExportPageSize,
+} from "./lib/noteExport";
 import { isPersonalScheduleTask } from "./lib/taskFilters";
 import {
   UPDATE_LAUNCH_DELAY_MS,
@@ -248,6 +256,13 @@ export default function App() {
   const [findOpen, setFindOpen] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [exportModalTarget, setExportModalTarget] = useState<{
+    noteId: string;
+    noteTitle: string;
+    initialFormat: ExportFormat;
+  } | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [supportsDirectPdf, setSupportsDirectPdf] = useState(false);
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [updateState, setUpdateState] = useState<UpdateState>({ status: "idle" });
 
@@ -294,6 +309,16 @@ export default function App() {
     const clearDrag = () => setDraggingNote(null);
     window.addEventListener("dragend", clearDrag);
     return () => window.removeEventListener("dragend", clearDrag);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.supportsDirectPdfExport().then((ok) => {
+      if (!cancelled) setSupportsDirectPdf(ok);
+    });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const showToast = useCallback(
@@ -1622,20 +1647,180 @@ export default function App() {
     showToast("Markdown copied");
   }, [activeNote, showToast]);
 
+  const resolveNoteForExport = useCallback(
+    async (targetNoteId?: string): Promise<Note | null> => {
+      const id = targetNoteId ?? activeNote?.id;
+      if (!id) return null;
+      const pending = pendingSaveRef.current;
+      if (pending && pending.noteId === id) {
+        if (localSaveTimerRef.current) {
+          window.clearTimeout(localSaveTimerRef.current);
+          localSaveTimerRef.current = null;
+        }
+        pendingSaveRef.current = null;
+        try {
+          const flushed = await api.updateNote(pending.noteId, pending.title, pending.contentMd);
+          setActiveNote((curr) => (curr?.id === flushed.id ? flushed : curr));
+          return flushed;
+        } catch {
+          const base = activeNote?.id === id ? activeNote : await api.getNote(id);
+          return { ...base, title: pending.title, contentMd: pending.contentMd };
+        }
+      }
+      if (activeNote?.id === id) return activeNote;
+      return api.getNote(id);
+    },
+    [activeNote],
+  );
+
   const handleExportMarkdown = useCallback(
     async (targetNoteId?: string) => {
+      const note = await resolveNoteForExport(targetNoteId);
+      if (!note) return;
+      const suggested = slugifyFilename(note.title, "md");
+      let dest: string | null = null;
+      if (isTauri) {
+        dest = await pickSaveMarkdownPath(suggested);
+        if (!dest) return;
+      }
+      await api.exportNoteMarkdown(note.id, dest ?? suggested);
+      showToast(`Exported ${suggested}`);
+    },
+    [resolveNoteForExport, showToast],
+  );
+
+  const handleExportHtml = useCallback(
+    async (
+      targetNoteId?: string,
+      opts?: {
+        theme?: AppSettings["theme"];
+        includeHeader?: boolean;
+        embedImages?: boolean;
+      },
+    ) => {
+      const note = await resolveNoteForExport(targetNoteId);
+      if (!note) return;
+      const ws = workspaces.find((w) => w.id === note.workspaceId) ?? null;
+      const col = allCollections.find((c) => c.id === note.collectionId) ?? null;
+      const cur = settingsRef.current;
+      try {
+        const res = await exportNoteAsHtml(
+          {
+            note,
+            workspace: ws,
+            collectionName: col?.name ?? null,
+          },
+          {
+            theme: opts?.theme ?? cur.theme,
+            fontFamily: cur.fontFamily,
+            fontSize: cur.fontSize,
+            lineHeight: cur.lineHeight,
+            includeHeader: opts?.includeHeader ?? true,
+            embedImages: opts?.embedImages ?? true,
+            expandToggles: false,
+          },
+        );
+        if (!res.cancelled) {
+          showToast(`Exported ${res.filename}`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not export HTML");
+      }
+    },
+    [resolveNoteForExport, workspaces, allCollections, showToast],
+  );
+
+  const handleExportPdf = useCallback(
+    async (
+      targetNoteId?: string,
+      opts?: {
+        theme?: AppSettings["theme"];
+        pageSize?: ExportPageSize;
+        includeHeader?: boolean;
+        forcePrintDialog?: boolean;
+      },
+    ) => {
+      const note = await resolveNoteForExport(targetNoteId);
+      if (!note) return;
+      const ws = workspaces.find((w) => w.id === note.workspaceId) ?? null;
+      const col = allCollections.find((c) => c.id === note.collectionId) ?? null;
+      const cur = settingsRef.current;
+      try {
+        const res = await exportNoteAsPdf(
+          {
+            note,
+            workspace: ws,
+            collectionName: col?.name ?? null,
+          },
+          {
+            theme: opts?.theme ?? "paper-light",
+            fontFamily: cur.fontFamily,
+            fontSize: cur.fontSize,
+            lineHeight: cur.lineHeight,
+            includeHeader: opts?.includeHeader ?? true,
+            embedImages: true,
+            expandToggles: true,
+            pageSize: opts?.pageSize ?? defaultExportPageSize(),
+          },
+          { forcePrintDialog: opts?.forcePrintDialog },
+        );
+        if (!res.cancelled && res.mode === "file") {
+          showToast(`Exported ${res.filename}`);
+        }
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : "Could not export PDF");
+      }
+    },
+    [resolveNoteForExport, workspaces, allCollections, showToast],
+  );
+
+  const handleOpenExportModal = useCallback(
+    (targetNoteId?: string, initialFormat: ExportFormat = "pdf") => {
       const id = targetNoteId ?? activeNote?.id;
       if (!id) return;
       const title =
         activeNote?.id === id
           ? activeNote.title
-          : allNotesMeta.find((n) => n.id === id)?.title ?? (await api.getNote(id)).title;
-      const suggested = slugifyFilename(title);
-      const dest = await pickSaveMarkdownPath(suggested);
-      await api.exportNoteMarkdown(id, dest ?? suggested);
-      showToast(`Exported ${suggested}`);
+          : allNotesMeta.find((n) => n.id === id)?.title ?? "Untitled";
+      setExportModalTarget({ noteId: id, noteTitle: title, initialFormat });
     },
-    [activeNote, allNotesMeta, showToast],
+    [activeNote, allNotesMeta],
+  );
+
+  const handleRunModalExport = useCallback(
+    async (params: {
+      format: ExportFormat;
+      theme: AppSettings["theme"];
+      pageSize: ExportPageSize;
+      includeHeader: boolean;
+      embedImages: boolean;
+      forcePrintDialog?: boolean;
+    }) => {
+      if (!exportModalTarget) return;
+      setExportBusy(true);
+      try {
+        if (params.format === "markdown") {
+          await handleExportMarkdown(exportModalTarget.noteId);
+        } else if (params.format === "html") {
+          await handleExportHtml(exportModalTarget.noteId, {
+            theme: params.theme,
+            includeHeader: params.includeHeader,
+            embedImages: params.embedImages,
+          });
+        } else {
+          await handleExportPdf(exportModalTarget.noteId, {
+            theme: params.theme,
+            pageSize: params.pageSize,
+            includeHeader: params.includeHeader,
+            forcePrintDialog: params.forcePrintDialog,
+          });
+        }
+        setExportModalTarget(null);
+      } finally {
+        setExportBusy(false);
+      }
+    },
+    [exportModalTarget, handleExportMarkdown, handleExportHtml, handleExportPdf],
   );
 
   const openNoteInBrowser = useCallback(
@@ -2909,11 +3094,32 @@ export default function App() {
           },
         },
         {
-          kind: "item",
-          id: "note-export-md",
-          label: "Export .md…",
+          kind: "submenu",
+          id: "note-export",
+          label: "Export…",
           icon: <Download size={13.5} />,
-          onSelect: () => void handleExportMarkdown(targetNote.id),
+          items: [
+            {
+              id: "note-export-pdf",
+              label: "PDF (.pdf)",
+              onSelect: () => void handleExportPdf(targetNote.id),
+            },
+            {
+              id: "note-export-html",
+              label: "Styled HTML (.html)",
+              onSelect: () => void handleExportHtml(targetNote.id),
+            },
+            {
+              id: "note-export-md",
+              label: "Markdown (.md)",
+              onSelect: () => void handleExportMarkdown(targetNote.id),
+            },
+            {
+              id: "note-export-options",
+              label: "Export Options…",
+              onSelect: () => handleOpenExportModal(targetNote.id, "pdf"),
+            },
+          ],
         },
       );
 
@@ -2991,6 +3197,9 @@ export default function App() {
       handleOpenShare,
       handleOpenHistory,
       handleExportMarkdown,
+      handleExportHtml,
+      handleExportPdf,
+      handleOpenExportModal,
       openNoteInBrowser,
       handleArchiveNote,
       activeNote?.id,
@@ -3231,6 +3440,12 @@ export default function App() {
       } else if (lower === "p" && e.shiftKey) {
         e.preventDefault();
         void handleTogglePin();
+      } else if (lower === "p" && !e.shiftKey && appMode === "notes" && activeNote?.id) {
+        e.preventDefault();
+        void handleExportPdf(activeNote.id, { forcePrintDialog: true });
+      } else if (lower === "e" && e.shiftKey && appMode === "notes" && activeNote?.id) {
+        e.preventDefault();
+        handleOpenExportModal(activeNote.id, "pdf");
       } else if (e.key === "1") {
         e.preventDefault();
         toggleSidebar();
@@ -3311,6 +3526,8 @@ export default function App() {
     handleCreateNote,
     handleDuplicateNote,
     handleTogglePin,
+    handleExportPdf,
+    handleOpenExportModal,
     toggleSidebar,
     toggleNoteList,
     toggleCalculator,
@@ -3429,6 +3646,9 @@ export default function App() {
         }
         onCopyMarkdown={handleCopyMarkdown}
         onExportMarkdown={() => void handleExportMarkdown()}
+        onExportHtml={() => void handleExportHtml()}
+        onExportPdf={() => void handleExportPdf()}
+        onOpenExportOptions={() => handleOpenExportModal(undefined, "pdf")}
         onOpenInBrowser={openInBrowser}
         onDeleteNote={() => void handleDeleteNote()}
         onOpenWorkspaces={() => setWorkspacesOpen(true)}
@@ -3764,6 +3984,23 @@ export default function App() {
         onOpenDailyNote={() => void handleOpenDailyNote()}
         onToggleToc={() => setTocOpen((v) => !v)}
         onOpenQuickCapture={() => setQuickCaptureOpen(true)}
+        onOpenExport={
+          activeNote ? () => handleOpenExportModal(activeNote.id, "pdf") : undefined
+        }
+        onExportPdf={
+          activeNote ? () => void handleExportPdf(activeNote.id) : undefined
+        }
+        onExportHtml={
+          activeNote ? () => void handleExportHtml(activeNote.id) : undefined
+        }
+        onExportMarkdown={
+          activeNote ? () => void handleExportMarkdown(activeNote.id) : undefined
+        }
+        onPrintNote={
+          activeNote
+            ? () => void handleExportPdf(activeNote.id, { forcePrintDialog: true })
+            : undefined
+        }
       />
 
       <QuickCaptureModal
@@ -3824,6 +4061,17 @@ export default function App() {
       <ShortcutsModal
         open={shortcutsOpen}
         onClose={() => setShortcutsOpen(false)}
+      />
+
+      <ExportModal
+        open={Boolean(exportModalTarget)}
+        noteTitle={exportModalTarget?.noteTitle ?? ""}
+        activeTheme={settings.theme}
+        initialFormat={exportModalTarget?.initialFormat ?? "pdf"}
+        supportsDirectPdf={supportsDirectPdf}
+        busy={exportBusy}
+        onClose={() => setExportModalTarget(null)}
+        onExport={handleRunModalExport}
       />
 
       <AddWorkspaceModal

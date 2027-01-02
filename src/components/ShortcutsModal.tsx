@@ -19,6 +19,8 @@ const SECTIONS: Array<{
       { keys: "Ctrl+Shift+N", desc: "New sub-note" },
       { keys: "Ctrl+Shift+D", desc: "Duplicate note" },
       { keys: "Ctrl+Shift+P", desc: "Pin / unpin note" },
+      { keys: "Ctrl+Shift+E", desc: "Export note (PDF / HTML / MD)" },
+      { keys: "Ctrl+P", desc: "Print / Save as PDF" },
       { keys: "Ctrl+Shift+S", desc: "Sync workspace now" },
       { keys: "Ctrl+1 / Ctrl+2", desc: "Toggle sidebar / note list" },
       { keys: "Ctrl+3", desc: "Switch to Tasks mode (Todoist)" },

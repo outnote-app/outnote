@@ -92,6 +92,30 @@ export async function pickSaveMarkdownPath(
   return typeof selected === "string" ? selected : null;
 }
 
+export async function pickSaveHtmlPath(
+  suggestedName: string,
+): Promise<string | null> {
+  if (!isTauri) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const selected = await save({
+    defaultPath: suggestedName,
+    filters: [{ name: "HTML Document", extensions: ["html", "htm"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickSavePdfPath(
+  suggestedName: string,
+): Promise<string | null> {
+  if (!isTauri) return null;
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  const selected = await save({
+    defaultPath: suggestedName,
+    filters: [{ name: "PDF Document", extensions: ["pdf"] }],
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
 export async function listenSsoReady(
   cb: (payload: SsoReadyPayload) => void,
 ): Promise<() => void> {
@@ -414,12 +438,13 @@ export function buildNoteTree(notes: NoteSummary[]): NoteTreeItem[] {
   }));
 }
 
-export function slugifyFilename(title: string): string {
+export function slugifyFilename(title: string, ext = "md"): string {
   const slug = title
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return `${slug || "untitled"}.md`;
+  const cleanExt = ext.replace(/^\.+/, "") || "md";
+  return `${slug || "untitled"}.${cleanExt}`;
 }
 
 export function formatTodoistPillLabel(
@@ -1849,9 +1874,49 @@ export const api = {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = slugifyFilename(n.title);
+    a.download = slugifyFilename(n.title, "md");
     a.click();
     URL.revokeObjectURL(url);
+  },
+
+  async exportNoteHtml(
+    destPath: string | null,
+    suggestedName: string,
+    html: string,
+  ): Promise<void> {
+    if (isTauri) {
+      if (!destPath) return;
+      return tauriInvoke("export_note_html", { destPath, html });
+    }
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = suggestedName;
+    a.click();
+    URL.revokeObjectURL(url);
+  },
+
+  async supportsDirectPdfExport(): Promise<boolean> {
+    if (!isTauri) return false;
+    try {
+      return await tauriInvoke<boolean>("supports_direct_pdf_export");
+    } catch {
+      return false;
+    }
+  },
+
+  async exportCurrentViewPdf(
+    destPath: string,
+    pageSize: "letter" | "a4" = "letter",
+    landscape = false,
+  ): Promise<void> {
+    if (!isTauri) throw new Error("DIRECT_PDF_UNSUPPORTED");
+    return tauriInvoke("export_current_view_pdf", {
+      destPath,
+      pageSize,
+      landscape,
+    });
   },
 
   async searchNotes(

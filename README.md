@@ -64,6 +64,7 @@ A serene, Bear-inspired, local-first desktop client for **Outline** wikis and **
 | `Ctrl+N` / `Ctrl+Shift+N` | New Note / New Sub-note |
 | `Ctrl+Shift+D` | Duplicate Note |
 | `Ctrl+Shift+P` | Pin / Unpin Note |
+| `Ctrl+Shift+E` / `Ctrl+P` | Export Note (PDF / HTML / Markdown) / Print Note |
 | `Ctrl+1` / `Ctrl+2` / `Ctrl+3` | Toggle Sidebar / Note List / Tasks Mode |
 | `Ctrl+Shift+A` | Quick Add Task anywhere (natural language) |
 | `Ctrl+Shift+J` | Toggle Today Tasks Peek Drawer |
@@ -128,8 +129,8 @@ pnpm tauri dev
 
 OutNote aims to combine **Bear's calm beauty** with **native Rust/Tauri speed** across desktop and mobile — connecting cleanly to Outline, Git, local Markdown, and any Markdown-powered site:
 
-- **Shipped (v1.0 – v1.7+):** Full Outline parity (Browser SSO, `@` mentions, backlinks, comments, notifications, templates, revision history, public shares, archive/trash, document emoji icons, PDF/file attachment cards, and cross-workspace tag unification), Bear craft & desktop polish (live calculator gutter, collapsible headings, floating TOC, Daily Notes, Global Quick Capture & System Tray, Bear-designed context menu, drag-and-drop cross-collection note moving & sub-note reparenting, and image drag-and-drop with instant paste previews, lightbox zoom & Outline-compatible inline width controls), redesigned 3-step Connections modal, and opt-in **Todoist Tasks Mode & two-way Note ↔ Todoist Bridge**
-- **Phase 1 (Up Next — Desktop Polish & Distribution):** PDF & clean styled HTML export, macOS Universal binary, WinGet / Homebrew Cask / Flatpak / AUR packages, and Windows Authenticode signing
+- **Shipped (v1.0 – v1.7+):** Full Outline parity (Browser SSO, `@` mentions, backlinks, comments, notifications, templates, revision history, public shares, archive/trash, document emoji icons, PDF/file attachment cards, and cross-workspace tag unification), Bear craft & desktop polish (live calculator gutter, collapsible headings, floating TOC, Daily Notes, Global Quick Capture & System Tray, Bear-designed context menu, drag-and-drop cross-collection note moving & sub-note reparenting, image drag-and-drop with instant paste previews, lightbox zoom & Outline-compatible inline width controls, and **PDF & clean styled HTML export** alongside Markdown), redesigned 3-step Connections modal, and opt-in **Todoist Tasks Mode & two-way Note ↔ Todoist Bridge**
+- **Phase 1 (Up Next — Desktop Distribution):** macOS Universal binary, WinGet / Homebrew Cask / Flatpak / AUR packages, and Windows Authenticode signing
 - **Phase 2 (Universal Markdown & Real-Time):** Git repo sync, WebDAV / Nextcloud Notes, static-site frontmatter (Hugo/Astro/Jekyll/Eleventy), real-time Outline collaboration (Yjs / Hocuspocus), and more wiki connectors (BookStack, Docmost, Wiki.js)
 - **Phase 3 (More Task Connectors & Mobile — v2.0):** Additional opt-in task connectors (Linear, GitHub Issues via `TaskProvider`) and **Android & iOS** apps via Tauri v2 Mobile
 

@@ -86,6 +86,9 @@ interface HeaderBarProps {
   onMoveToTopLevel?: () => void;
   onCopyMarkdown: () => void;
   onExportMarkdown: () => void;
+  onExportHtml: () => void;
+  onExportPdf: () => void;
+  onOpenExportOptions: () => void;
   onOpenInBrowser: (() => void) | null;
   onDeleteNote: () => void;
   onOpenWorkspaces: () => void;
@@ -161,6 +164,9 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   onMoveToTopLevel,
   onCopyMarkdown,
   onExportMarkdown,
+  onExportHtml,
+  onExportPdf,
+  onOpenExportOptions,
   onOpenInBrowser,
   onDeleteNote,
   onOpenWorkspaces,
@@ -191,6 +197,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
 }) => {
   const [openMenu, setOpenMenu] = useState<"appearance" | "more" | "notifications" | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const notificationsRef = useRef<HTMLDivElement | null>(null);
   const notificationsBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -204,6 +211,7 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
   const closeMenus = () => {
     setOpenMenu(null);
     setMoveOpen(false);
+    setExportOpen(false);
   };
 
   useOutsideDismiss(notificationsRef, openMenu === "notifications", closeMenus);
@@ -1301,17 +1309,66 @@ export const HeaderBar: React.FC<HeaderBarProps> = ({
                     Copy Markdown
                   </button>
 
-                  <button
-                    onClick={() => {
-                      closeMenus();
-                      onExportMarkdown();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
-                    style={{ color: "var(--text-primary)" }}
-                  >
-                    <Download size={14} style={{ color: "var(--text-muted)" }} />
-                    Export .md…
-                  </button>
+                  <div>
+                    <button
+                      onClick={() => setExportOpen((v) => !v)}
+                      aria-expanded={exportOpen}
+                      className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--bg-hover)]"
+                      style={{ color: "var(--text-primary)" }}
+                    >
+                      <Download size={14} style={{ color: "var(--text-muted)" }} />
+                      <span className="flex-1">Export…</span>
+                      <ChevronRight
+                        size={12}
+                        className={`opacity-60 transition-transform ${exportOpen ? "rotate-90" : ""}`}
+                      />
+                    </button>
+                    {exportOpen && (
+                      <div className="ml-6 my-0.5 space-y-0.5">
+                        <button
+                          onClick={() => {
+                            closeMenus();
+                            onExportPdf();
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[12px] hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <span>PDF (.pdf)</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            closeMenus();
+                            onExportHtml();
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[12px] hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <span>Styled HTML (.html)</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            closeMenus();
+                            onExportMarkdown();
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[12px] hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          <span>Markdown (.md)</span>
+                        </button>
+                        <button
+                          onClick={() => {
+                            closeMenus();
+                            onOpenExportOptions();
+                          }}
+                          className="flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[12px] hover:bg-[var(--bg-hover)]"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          <span>Export options…</span>
+                          <span className="text-[10.5px]">Ctrl+Shift+E</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
 
                   {onOpenInBrowser && (
                     <button
